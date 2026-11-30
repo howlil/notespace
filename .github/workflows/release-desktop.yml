@@ -217,7 +217,7 @@ jobs:
       - name: Configure isolated Bun package cache
         shell: pwsh
         run: '"BUN_INSTALL_CACHE_DIR=$env:RUNNER_TOOL_CACHE/notespace-bun-packages" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: native-packages
         with:
           path: ${{ env.BUN_INSTALL_CACHE_DIR }}
@@ -247,7 +247,7 @@ jobs:
         if: needs.release-credentials-preflight.outputs.authenticode_enabled == 'true'
         shell: pwsh
         run: '"ARTIFACT_SIGNING_ROOT=$env:RUNNER_TOOL_CACHE/notespace-artifact-signing-cli" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: needs.release-credentials-preflight.outputs.authenticode_enabled == 'true'
         id: signing-cli
         with:
@@ -294,7 +294,7 @@ jobs:
       - name: Configure isolated native driver root
         shell: pwsh
         run: '"TAURI_DRIVER_ROOT=$env:RUNNER_TOOL_CACHE/notespace-tauri-driver" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: native-driver
         with:
           path: ${{ env.TAURI_DRIVER_ROOT }}

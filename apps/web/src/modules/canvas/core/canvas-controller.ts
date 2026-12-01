@@ -20,9 +20,6 @@ export type CanvasOverlayMode =
   | { kind: "context-menu"; point: { x: number; y: number } }
   | { kind: "editing-code"; elementId: string }
   | { kind: "editing-note"; elementId: string }
-  | { kind: "expanded-note"; elementId: string }
-  | { kind: "note-info"; noteId: string }
-  | { kind: "note-picker" }
   | { kind: "diagram-quick-picker"; target: DiagramNodeQuickPickerTarget };
 
 export interface CanvasSelectionSlice {

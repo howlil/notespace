@@ -1,9 +1,29 @@
-import { ArrowUpRight, FolderKanban } from "lucide-react";
-import { useMemo, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { ArrowUpRight, CornerUpRight } from "lucide-react";
+import { useMemo, type CSSProperties } from "react";
+import { Link } from "@tanstack/react-router";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { readCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
+import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
+import { CardEntityIcon, Input, WorkspaceEntityIcon, cn } from "../../../../shared/ui";
 
 type ShortcutViewport = { scrollX: number; scrollY: number; zoom: number };
+
+export type WorkspaceShortcutTileDetail = {
+  workspace: {
+    id: string;
+    title: string;
+    updatedAt: string;
+    childCount: number;
+    hasCanvas?: boolean;
+  };
+  subWorkspaces: ReadonlyArray<{ id: string; title: string }>;
+  notes: ReadonlyArray<{ id: string; label: string }>;
+  editing?: boolean;
+  editingTitle?: string;
+  editLoading?: boolean;
+  onEditingTitleChange?: (value: string) => void;
+  onCommitTitle?: () => void;
+  onCancelTitle?: () => void;
+};
 
 function shortcutFrameStyle(element: OrderedExcalidrawElement, viewport: ShortcutViewport): CSSProperties {
   const zoom = viewport.zoom > 0 && Number.isFinite(viewport.zoom) ? viewport.zoom : 1;
@@ -27,6 +47,9 @@ export function CanvasWorkspaceShortcutLayer({
   elements,
   viewport,
   workspaceTitles,
+  workspaceParents,
+  currentWorkspaceId,
+  workspaceTileDetails,
   selectedElementId = null,
   onOpenWorkspace,
   onRemoveMissing,
@@ -34,6 +57,9 @@ export function CanvasWorkspaceShortcutLayer({
   elements: readonly OrderedExcalidrawElement[];
   viewport: ShortcutViewport;
   workspaceTitles: ReadonlyMap<string, string>;
+  workspaceParents?: ReadonlyMap<string, string | null>;
+  currentWorkspaceId?: string;
+  workspaceTileDetails?: ReadonlyMap<string, WorkspaceShortcutTileDetail>;
   selectedElementId?: string | null;
   onOpenWorkspace: (workspaceId: string, options?: { background?: boolean }) => void;
   onRemoveMissing?: (elementId: string) => void;
@@ -48,68 +74,201 @@ export function CanvasWorkspaceShortcutLayer({
   return (
     <div className="pointer-events-none absolute inset-0 z-[4] overflow-visible" aria-label="Workspace shortcuts">
       {shortcuts.map(({ element, reference }) => {
-        const title = workspaceTitles.get(reference.targetWorkspaceId);
+        const detail = workspaceTileDetails?.get(reference.targetWorkspaceId);
+        const title = detail?.workspace.title ?? workspaceTitles.get(reference.targetWorkspaceId);
         const isAvailable = typeof title === "string";
         const isSelected = selectedElementId === element.id;
         const style = shortcutFrameStyle(element, viewport);
 
-        const handleOpen = (event: MouseEvent | KeyboardEvent) => {
-          if (!isAvailable) return;
-          event.stopPropagation();
-          onOpenWorkspace(reference.targetWorkspaceId, {
-            background: event.ctrlKey || event.metaKey || event.altKey,
-          });
-        };
+        if (detail) {
+          const compactTile = element.height < 120;
+          const maxItems = element.height >= 260 ? 12 : element.height >= 200 ? 8 : 5;
+          const visibleSubs = detail.subWorkspaces.slice(0, maxItems);
+          const remainingSlots = Math.max(0, maxItems - visibleSubs.length);
+          const visibleNotes = detail.notes.slice(0, remainingSlots);
+          const totalItems = detail.subWorkspaces.length + detail.notes.length;
+          const overflowCount = Math.max(0, totalItems - (visibleSubs.length + visibleNotes.length));
+          return (
+            <article
+              key={element.id}
+              data-workspace-shortcut-element={element.id}
+              data-target-workspace-id={reference.targetWorkspaceId}
+              data-map-workspace-tile={detail.workspace.id}
+              style={style}
+              className={cn(
+                "pointer-events-none absolute flex select-none flex-col overflow-hidden rounded-lg border bg-sidebar/75 text-ink transition-colors",
+                isSelected ? "border-accent/80 ring-2 ring-accent/20" : "border-line/80",
+              )}
+            >
+              <header className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <WorkspaceEntityIcon size={14} className="shrink-0 text-accent" />
+                  {detail.editing ? (
+                    <Input
+                      autoFocus
+                      className="pointer-events-auto min-h-0 h-6 w-full rounded-md border-accent bg-surface px-1.5 py-0.5 text-nav font-semibold text-ink"
+                      aria-label="Workspace title"
+                      value={detail.editingTitle ?? ""}
+                      disabled={detail.editLoading}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onChange={(event) => detail.onEditingTitleChange?.(event.target.value)}
+                      onBlur={() => detail.onCommitTitle?.()}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === "Enter") { event.preventDefault(); detail.onCommitTitle?.(); }
+                        if (event.key === "Escape") { event.preventDefault(); detail.onCancelTitle?.(); }
+                      }}
+                    />
+                  ) : (
+                    <strong className="truncate text-nav font-semibold leading-tight text-ink">
+                      {detail.workspace.title}
+                    </strong>
+                  )}
+                </div>
+                {!detail.editing && (
+                  <Link
+                    to="/workspaces/$workspaceId"
+                    params={{ workspaceId: detail.workspace.id }}
+                    search={{ noteId: undefined }}
+                    aria-label={`Open ${detail.workspace.title}`}
+                    title={`Open ${detail.workspace.title}`}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (event.ctrlKey || event.metaKey || event.altKey) {
+                        event.preventDefault();
+                        onOpenWorkspace(detail.workspace.id, { background: true });
+                      }
+                    }}
+                    className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </Link>
+                )}
+              </header>
+
+              {!compactTile && (
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-2.5">
+                  {totalItems > 0 ? (
+                    <div className="flex flex-wrap content-start gap-1">
+                      {visibleSubs.map((sub) => (
+                        <Link
+                          key={`sub-${sub.id}`}
+                          to="/workspaces/$workspaceId"
+                          params={{ workspaceId: sub.id }}
+                          search={{ noteId: undefined }}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={(event) => event.stopPropagation()}
+                          className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
+                        >
+                          <WorkspaceEntityIcon size={11} className="shrink-0 text-accent/80" />
+                          <span className="truncate">{sub.title}</span>
+                        </Link>
+                      ))}
+                      {visibleNotes.map((note) => (
+                        <Link
+                          key={`note-${note.id}`}
+                          to="/cards/$noteId"
+                          params={{ noteId: note.id }}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={(event) => event.stopPropagation()}
+                          className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink/90 transition-colors hover:border-accent/50 hover:text-accent"
+                        >
+                          <CardEntityIcon size={11} className="shrink-0 text-muted" />
+                          <span className="truncate">{note.label}</span>
+                        </Link>
+                      ))}
+                      {overflowCount > 0 && (
+                        <span className="inline-flex items-center rounded-md border border-line/60 bg-surface/80 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
+                          +{overflowCount}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-1 items-center justify-center px-2 text-center text-xs text-muted/75">
+                      {detail.workspace.hasCanvas ? "Canvas objects" : "Empty workspace"}
+                    </div>
+                  )}
+                </div>
+              )}
+            </article>
+          );
+        }
+
+        const tileKind = classifyWorkspaceTileKind(reference.targetWorkspaceId, currentWorkspaceId, workspaceParents);
+        const isSubBoard = tileKind === "subboard";
 
         return (
           <div
             key={element.id}
-            role="button"
-            tabIndex={0}
             data-workspace-shortcut-element={element.id}
             data-target-workspace-id={reference.targetWorkspaceId}
-            aria-label={isAvailable ? `Open workspace ${title}` : "Unavailable workspace"}
+            data-workspace-tile-kind={tileKind}
+            aria-label={isAvailable ? `Open ${isSubBoard ? "sub-board" : "shortcut"} ${title}` : "Unavailable workspace"}
             style={style}
-            onDoubleClick={handleOpen}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                handleOpen(event);
-              }
-            }}
-            className={
-              "pointer-events-auto absolute flex select-none flex-col justify-between rounded-lg border bg-surface px-3.5 py-3 text-ink shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/40 "
-              + (isAvailable ? "cursor-pointer hover:bg-tint/40 " : "cursor-default ")
-              + (isSelected ? "border-accent/70 ring-2 ring-accent/15" : "border-line")
-            }
+            className={cn(
+              "pointer-events-none absolute flex select-none flex-col justify-between overflow-hidden rounded-lg border text-ink outline-none",
+              isSubBoard ? "bg-surface" : "bg-surface/95",
+              isSelected
+                ? "border-accent/70 ring-2 ring-accent/15"
+                : isSubBoard ? "border-accent/35" : "border-line/80",
+            )}
           >
-            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2 border-b px-3.5 py-2 text-xs font-medium",
+                isSubBoard
+                  ? "border-accent/20 bg-tint/70 text-accent"
+                  : "border-line/60 bg-sidebar/55 text-muted",
+              )}
+            >
               <span className="inline-flex items-center gap-1.5">
-                <FolderKanban className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                <span>Workspace</span>
+                {isSubBoard
+                  ? <WorkspaceEntityIcon size={13} className="text-accent" />
+                  : <CornerUpRight size={13} className="text-muted" aria-hidden="true" />}
+                <span>{isSubBoard ? "Sub-board" : "Shortcut"}</span>
               </span>
-              {isAvailable && <ArrowUpRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />}
-            </div>
-
-            {isAvailable ? (
-              <div className="line-clamp-2 text-[14px] font-medium leading-snug text-ink">
-                {title}
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-danger">Unavailable workspace</span>
+              {isAvailable && (
                 <button
                   type="button"
+                  aria-label={`Open workspace ${title}`}
+                  onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onRemoveMissing?.(element.id);
+                    onOpenWorkspace(reference.targetWorkspaceId, {
+                      background: event.ctrlKey || event.metaKey || event.altKey,
+                    });
                   }}
-                  className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-[12px] text-danger hover:bg-tint"
+                  className="pointer-events-auto grid size-5 place-items-center rounded text-muted hover:bg-tint hover:text-accent"
                 >
-                  Remove
+                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
+
+            <div className="flex flex-1 items-center px-3.5 py-2.5">
+              {isAvailable ? (
+                <div className="line-clamp-2 text-base font-medium leading-snug text-ink">
+                  {title}
+                </div>
+              ) : (
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="text-nav font-medium text-danger">Unavailable workspace</span>
+                  <button
+                    type="button"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onRemoveMissing?.(element.id);
+                    }}
+                    className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-danger hover:bg-tint"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         );
       })}

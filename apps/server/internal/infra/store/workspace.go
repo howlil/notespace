@@ -387,31 +387,71 @@ func (s *Store) TrashWorkspace(ctx context.Context, id string, expectedVersion i
 		return domain.ErrWorkspaceInvalid
 	}
 	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		envelope, err := snapshotWorkspaceEnvelopeTx(ctx, tx, id)
+		rootEnvelope, err := snapshotWorkspaceEnvelopeTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if envelope.Project.Version != expectedVersion {
+		if rootEnvelope.Project.Version != expectedVersion {
 			return domain.ErrWorkspaceConflict
 		}
-		var childCount int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM projects WHERE parent_id=?`, id).Scan(&childCount); err != nil {
+
+		rows, err := tx.QueryContext(ctx, `
+			WITH RECURSIVE subtree(id, depth) AS (
+				SELECT id, 0 FROM projects WHERE id = ?
+				UNION ALL
+				SELECT p.id, s.depth + 1 FROM projects p INNER JOIN subtree s ON p.parent_id = s.id
+			)
+			SELECT id FROM subtree ORDER BY depth DESC, id ASC`, id)
+		if err != nil {
 			return err
 		}
-		if childCount > 0 {
-			return domain.ErrWorkspaceHasChildren
+		defer func() { _ = rows.Close() }()
+		var orderedIDs []string
+		for rows.Next() {
+			var wsID string
+			if err := rows.Scan(&wsID); err != nil {
+				return err
+			}
+			orderedIDs = append(orderedIDs, wsID)
 		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+
+		envelopes := make([]domain.WorkspaceEnvelope, 0, len(orderedIDs))
+		for _, wsID := range orderedIDs {
+			if wsID == id {
+				envelopes = append(envelopes, rootEnvelope)
+				continue
+			}
+			env, err := snapshotWorkspaceEnvelopeTx(ctx, tx, wsID)
+			if err != nil {
+				return err
+			}
+			envelopes = append(envelopes, env)
+		}
+
 		now := sqlite.NowUTC()
-		if err := insertTrashTx(ctx, tx, envelope.Project.ID, envelope.Project.ParentID, envelope.Project.Title, now, envelope); err != nil {
-			return err
+		for _, env := range envelopes {
+			if err := insertTrashTx(ctx, tx, env.Project.ID, env.Project.ParentID, env.Project.Title, now, id, env); err != nil {
+				return err
+			}
 		}
-		return deleteProjectTx(ctx, tx, id)
+		for _, wsID := range orderedIDs {
+			if err := deleteProjectTx(ctx, tx, wsID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
 func (s *Store) ListTrash(ctx context.Context) ([]domain.TrashItem, error) {
 	rows, err := s.db.ReadPool().QueryContext(ctx, `
-		SELECT t.id,t.parent_id,COALESCE(p.title,''),t.title,t.deleted_at
+		SELECT t.id,t.parent_id,COALESCE(p.title,''),t.title,t.deleted_at,t.trash_group_id
 		FROM workspace_trash t
 		LEFT JOIN projects p ON p.id=t.parent_id
 		ORDER BY t.deleted_at DESC,t.id`)
@@ -423,7 +463,7 @@ func (s *Store) ListTrash(ctx context.Context) ([]domain.TrashItem, error) {
 	for rows.Next() {
 		var item domain.TrashItem
 		var parent sql.NullString
-		if err := rows.Scan(&item.ID, &parent, &item.ParentTitle, &item.Title, &item.DeletedAt); err != nil {
+		if err := rows.Scan(&item.ID, &parent, &item.ParentTitle, &item.Title, &item.DeletedAt, &item.TrashGroupID); err != nil {
 			return nil, err
 		}
 		if parent.Valid {
@@ -432,7 +472,46 @@ func (s *Store) ListTrash(ctx context.Context) ([]domain.TrashItem, error) {
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	childrenByGroup := map[string]map[string][]string{}
+	for _, item := range items {
+		if item.TrashGroupID == "" || item.ParentID == nil {
+			continue
+		}
+		byParent := childrenByGroup[item.TrashGroupID]
+		if byParent == nil {
+			byParent = map[string][]string{}
+			childrenByGroup[item.TrashGroupID] = byParent
+		}
+		byParent[*item.ParentID] = append(byParent[*item.ParentID], item.ID)
+	}
+	for i := range items {
+		if items[i].TrashGroupID == "" {
+			continue
+		}
+		byParent := childrenByGroup[items[i].TrashGroupID]
+		if len(byParent) == 0 {
+			continue
+		}
+		queue := append([]string(nil), byParent[items[i].ID]...)
+		visited := map[string]bool{items[i].ID: true}
+		count := 0
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			if visited[cur] {
+				continue
+			}
+			visited[cur] = true
+			count++
+			queue = append(queue, byParent[cur]...)
+		}
+		items[i].DescendantCount = count
+	}
+	return items, nil
 }
 
 func (s *Store) RestoreTrashedWorkspace(ctx context.Context, id string) (domain.Workspace, error) {
@@ -442,34 +521,45 @@ func (s *Store) RestoreTrashedWorkspace(ctx context.Context, id string) (domain.
 	}
 	restoredToRoot := false
 	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		record, err := readTrashTx(ctx, tx, id)
+		rootRecord, err := readTrashTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		parentID := record.ParentID
-		if parentID != nil {
-			exists, err := workspaceExistsTx(ctx, tx, *parentID)
+		subtree, err := collectTrashSubtreeTx(ctx, tx, rootRecord)
+		if err != nil {
+			return err
+		}
+		rootParentID := rootRecord.ParentID
+		if rootParentID != nil {
+			exists, err := workspaceExistsTx(ctx, tx, *rootParentID)
 			if err != nil {
 				return err
 			}
 			if !exists {
-				parentID = nil
+				rootParentID = nil
 				restoredToRoot = true
 			}
 		}
-		if err := restoreWorkspaceEnvelopeTx(ctx, tx, record.Payload, parentID); err != nil {
+		if err := restoreWorkspaceEnvelopeTx(ctx, tx, subtree[0].Payload, rootParentID); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_trash WHERE id=?`, id)
-		if err != nil {
-			return err
+		for _, child := range subtree[1:] {
+			if err := restoreWorkspaceEnvelopeTx(ctx, tx, child.Payload, child.ParentID); err != nil {
+				return err
+			}
 		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count != 1 {
-			return domain.ErrWorkspaceNotFound
+		for _, rec := range subtree {
+			result, err := tx.ExecContext(ctx, `DELETE FROM workspace_trash WHERE id=?`, rec.ID)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return domain.ErrWorkspaceNotFound
+			}
 		}
 		return nil
 	})
@@ -490,23 +580,31 @@ func (s *Store) DeleteTrashedWorkspace(ctx context.Context, id string) error {
 		return domain.ErrWorkspaceInvalid
 	}
 	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		record, err := readTrashTx(ctx, tx, id)
+		rootRecord, err := readTrashTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if err := rehomeNoteAssetsFromTrashTx(ctx, tx, record.Payload.Assets); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM workspace_trash WHERE id=?`, id)
+		subtree, err := collectTrashSubtreeTx(ctx, tx, rootRecord)
 		if err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
+		for _, rec := range subtree {
+			if err := rehomeNoteAssetsFromTrashTx(ctx, tx, rec.Payload.Assets); err != nil {
+				return err
+			}
 		}
-		if count == 0 {
-			return domain.ErrWorkspaceNotFound
+		for _, rec := range subtree {
+			result, err := tx.ExecContext(ctx, `DELETE FROM workspace_trash WHERE id=?`, rec.ID)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count == 0 {
+				return domain.ErrWorkspaceNotFound
+			}
 		}
 		return nil
 	})

@@ -33,9 +33,15 @@ export type CanvasNoteStore = {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => CanvasNoteStoreSnapshot;
   getDocuments: () => Record<string, NoteDocument>;
-  /** Loads every id that has no entry yet; missing/failed entries wait for an explicit retry. */
+  /** Ensures every id has an entry; missing/failed entries wait for an explicit retry. */
   ensure: (noteIds: Iterable<string>) => void;
+  /** Seeds an already-fetched Note if it is absent, not ready/trashed, newer, or changed trash state. */
+  seed: (note: Note) => void;
+  /** Silently re-fetches a Note without flashing loading for already-loaded entries. */
+  refresh: (noteId: string) => void;
   retry: (noteId: string) => void;
+  /** Immediately transitions a cached Note after external trash/deletion and cancels pending saves. */
+  markDeleted: (noteId: string) => void;
   /** Saves any pending draft, moves the Note to Trash, then re-reads it so every card shows the Trash state. */
   trash: (noteId: string) => Promise<void>;
   /** Restores a trashed Note, then re-reads it so every card shows it again. */
@@ -80,6 +86,8 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
   const clearTimer = deps.clearTimer ?? ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
   const listeners = new Set<() => void>();
   const loads = new Map<string, Promise<void>>();
+  const loadTokens = new Map<string, number>();
+  let nextLoadToken = 0;
   const pending = new Map<string, PendingSave>();
   const saveStates = new Map<string, NoteSaveStatus>();
   let entries: Record<string, CanvasNoteEntry> = {};
@@ -117,17 +125,23 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
   };
 
   const load = (noteId: string) => {
+    const token = ++nextLoadToken;
+    loadTokens.set(noteId, token);
     setEntry(noteId, { status: "loading" });
     publish();
     const request = deps.getNote(noteId).then((note) => {
+      if (loadTokens.get(noteId) !== token) return;
       setEntry(noteId, entryForNote(note));
     }, (error: unknown) => {
+      if (loadTokens.get(noteId) !== token) return;
       setEntry(noteId, errorStatus(error) === 404
         ? { status: "missing" }
         : { status: "failed", message: errorMessage(error, "Could not load this Note.") });
     }).finally(() => {
-      loads.delete(noteId);
-      publish();
+      if (loadTokens.get(noteId) === token) {
+        loads.delete(noteId);
+        publish();
+      }
     });
     loads.set(noteId, request);
   };
@@ -212,21 +226,99 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
         if (noteId && !entries[noteId] && !loads.has(noteId)) load(noteId);
       }
     },
+    seed(note) {
+      if (pending.has(note.id)) return;
+      const existing = entries[note.id];
+      const shouldUpdate = !existing
+        || (existing.status !== "ready" && existing.status !== "trashed")
+        || note.revision > existing.note.revision
+        || Boolean(note.deletedAt) !== (existing.status === "trashed");
+      if (!shouldUpdate) return;
+      setEntry(note.id, entryForNote(note));
+      publish();
+    },
+    refresh(noteId) {
+      if (!noteId || pending.has(noteId) || loads.has(noteId)) return;
+      const token = ++nextLoadToken;
+      loadTokens.set(noteId, token);
+      const existing = entries[noteId];
+      if (!existing) {
+        setEntry(noteId, { status: "loading" });
+        publish();
+      }
+      const request = deps.getNote(noteId).then((note) => {
+        if (loadTokens.get(noteId) !== token || pending.has(noteId)) return;
+        setEntry(noteId, entryForNote(note));
+        publish();
+      }, (error: unknown) => {
+        if (loadTokens.get(noteId) !== token || pending.has(noteId)) return;
+        if (errorStatus(error) === 404) {
+          setEntry(noteId, { status: "missing" });
+          publish();
+        } else if (!existing || (existing.status !== "ready" && existing.status !== "trashed")) {
+          setEntry(noteId, { status: "failed", message: errorMessage(error, "Could not load this Note.") });
+          publish();
+        }
+      }).finally(() => {
+        if (loadTokens.get(noteId) === token) {
+          loads.delete(noteId);
+        }
+      });
+      loads.set(noteId, request);
+    },
     retry(noteId) {
       const entry = entries[noteId];
       if (entry?.status === "missing" || entry?.status === "failed" || entry?.status === "trashed") load(noteId);
+    },
+    markDeleted(noteId) {
+      if (!noteId) return;
+      let changed = false;
+      const pendingEntry = pending.get(noteId);
+      if (pendingEntry) {
+        if (pendingEntry.timer !== undefined) {
+          clearTimer(pendingEntry.timer);
+          pendingEntry.timer = undefined;
+        }
+        pendingEntry.document = undefined;
+        pending.delete(noteId);
+        changed = true;
+      }
+      if (saveStates.delete(noteId)) {
+        changed = true;
+      }
+      if (loads.delete(noteId)) {
+        loadTokens.set(noteId, ++nextLoadToken);
+      }
+      const existing = entries[noteId];
+      if (existing) {
+        if (existing.status === "ready") {
+          setEntry(noteId, {
+            status: "trashed",
+            note: { ...existing.note, deletedAt: existing.note.deletedAt ?? new Date().toISOString() },
+          });
+          changed = true;
+        } else if (existing.status !== "missing") {
+          setEntry(noteId, { status: "missing" });
+          changed = true;
+        }
+      }
+      if (changed) publish();
     },
     async trash(noteId) {
       if (!deps.trashNote) throw new Error("Moving a Note to Trash is unavailable.");
       // A failed flush keeps the draft and aborts: Trash must never strand unsaved text.
       await flush(noteId);
       await deps.trashNote(noteId);
+      loadTokens.set(noteId, ++nextLoadToken);
+      loads.delete(noteId);
       setEntry(noteId, entryForNote(await deps.getNote(noteId)));
       publish();
     },
     async restore(noteId) {
       if (!deps.restoreNote) throw new Error("Restoring a Note is unavailable.");
       await deps.restoreNote(noteId);
+      loadTokens.set(noteId, ++nextLoadToken);
+      loads.delete(noteId);
       setEntry(noteId, entryForNote(await deps.getNote(noteId)));
       publish();
     },

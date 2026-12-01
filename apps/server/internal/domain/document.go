@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -245,19 +244,15 @@ func extractNoteReferences(text string) []ExtractedNoteReference {
 	for _, idx := range indices {
 		bang := stripped[idx[4]:idx[5]]
 		href := stripped[idx[6]:idx[7]]
-		query, ok := internalNoteQuery(href)
+		targetID, blockID, ok := internalNoteTarget(href)
 		if !ok {
-			continue
-		}
-		targetID := strings.TrimSpace(query.Get("noteId"))
-		if !ValidID(targetID, MaxNoteIDLength) {
 			continue
 		}
 		kind := BacklinkKindLink
 		switch {
 		case bang == "!":
 			kind = BacklinkKindEmbed
-		case query.Get("blockId") != "":
+		case blockID != "":
 			kind = BacklinkKindBlockRef
 		}
 		lineStart := strings.LastIndexByte(stripped[:idx[0]], '\n') + 1
@@ -284,14 +279,14 @@ func backlinkInfo(text, targetNoteID string) (string, []string) {
 	}
 	var hasLink, hasEmbed, hasBlockRef bool
 	for _, match := range markdownLink.FindAllStringSubmatch(stripCode(text), -1) {
-		query, ok := internalNoteQuery(match[3])
-		if !ok || !slices.Contains(query["noteId"], targetNoteID) {
+		noteID, blockID, ok := internalNoteTarget(match[3])
+		if !ok || noteID != targetNoteID {
 			continue
 		}
 		switch {
 		case match[2] == "!":
 			hasEmbed = true
-		case query.Get("blockId") != "":
+		case blockID != "":
 			hasBlockRef = true
 		default:
 			hasLink = true
@@ -313,13 +308,38 @@ func backlinkInfo(text, targetNoteID string) (string, []string) {
 	return summarizeMarkdown(text).Label, kinds
 }
 
-// internalNoteQuery parses a Note route such as /workspaces/<id>?noteId=<id>.
-func internalNoteQuery(href string) (url.Values, bool) {
+// internalNoteTarget parses a Note route such as /workspaces/<id>?noteId=<id> or /cards/<id>.
+func internalNoteTarget(href string) (string, string, bool) {
 	parsed, err := url.Parse(strings.TrimSpace(href))
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" || !strings.HasPrefix(parsed.Path, InternalWorkspaceRoutePrefix) {
-		return nil, false
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return "", "", false
 	}
-	return parsed.Query(), true
+	query := parsed.Query()
+	blockID := strings.TrimSpace(query.Get("blockId"))
+	if strings.HasPrefix(parsed.Path, InternalWorkspaceRoutePrefix) {
+		noteID := strings.TrimSpace(query.Get("noteId"))
+		if !ValidID(noteID, MaxNoteIDLength) {
+			return "", "", false
+		}
+		return noteID, blockID, true
+	}
+	escapedPath := parsed.EscapedPath()
+	if strings.HasPrefix(escapedPath, InternalCardRoutePrefix) {
+		rawID := strings.TrimPrefix(escapedPath, InternalCardRoutePrefix)
+		if rawID == "" || strings.Contains(rawID, "/") {
+			return "", "", false
+		}
+		noteID, err := url.PathUnescape(rawID)
+		if err != nil {
+			return "", "", false
+		}
+		noteID = strings.TrimSpace(noteID)
+		if !ValidID(noteID, MaxNoteIDLength) {
+			return "", "", false
+		}
+		return noteID, blockID, true
+	}
+	return "", "", false
 }
 
 func collapseWhitespace(value string) string {

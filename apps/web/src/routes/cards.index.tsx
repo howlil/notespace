@@ -1,6 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { ALLOWED_MEDIA_ACCEPT, uploadNoteMediaAsset } from "../platform/api/media-asset-api";
+import {
+  createNote,
+  getNote,
+  trashNote,
+  updateNote,
+} from "../platform/api/note-api";
 import { listAllWorkspaces } from "../platform/api/workspace-api";
-import { batchUpdateNoteTags, listTags } from "../platform/api/tag-api";
+import { listTags } from "../platform/api/tag-api";
 import { CardsPage } from "../app/pages/CardsPage";
 
 export const Route = createFileRoute("/cards/")({
@@ -16,7 +23,12 @@ function CardsRoute() {
         return page.items;
       }}
       loadTags={listTags}
-      batchUpdateTags={batchUpdateNoteTags}
+      createCard={createNote}
+      trashCard={trashNote}
+      getCard={getNote}
+      updateCard={updateNote}
+      uploadMediaAsset={uploadNoteMediaAsset}
+      mediaAccept={ALLOWED_MEDIA_ACCEPT}
     />
   );
 }

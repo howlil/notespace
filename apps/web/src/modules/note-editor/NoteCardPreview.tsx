@@ -1,7 +1,20 @@
-import type { PointerEvent } from "react";
-import { Plus } from "lucide-react";
+import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { ArrowUpRight, BookOpen, Copy, ExternalLink, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import type { NoteSummary } from "../../platform/api/note-api";
-import { Badge, Button, CardEntityIcon, cn } from "../../shared/ui";
+import {
+  AnchoredPopover,
+  Badge,
+  Button,
+  CardEntityIcon,
+  CardKindIcon,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+  MenuDivider,
+  MenuItem,
+  cn,
+} from "../../shared/ui";
 
 export type NoteCardPreviewProps = {
   note: NoteSummary;
@@ -10,6 +23,10 @@ export type NoteCardPreviewProps = {
   reserveTopRight?: boolean;
   onSelect: (note: NoteSummary) => void;
   onPlace?: (note: NoteSummary) => void;
+  onOpenSideCard?: (note: NoteSummary) => void;
+  onOpenNewTab?: (note: NoteSummary) => void;
+  onCopyMarkdown?: (note: NoteSummary) => void;
+  onTrash?: (note: NoteSummary) => void;
   onPointerDown?: (event: PointerEvent<HTMLElement>, note: NoteSummary) => void;
   placeLabel?: string;
 };
@@ -32,14 +49,148 @@ export function NoteCardPreview({
   reserveTopRight = false,
   onSelect,
   onPlace,
+  onOpenSideCard,
+  onOpenNewTab,
+  onCopyMarkdown,
+  onTrash,
   onPointerDown,
   placeLabel = "Place",
 }: NoteCardPreviewProps) {
   const title = note.label.trim() || "Untitled card";
   const preview = excerptText(note);
   const placementLabel = note.placementCount > 0
-    ? `${note.placementCount} ${note.placementCount === 1 ? "board" : "boards"}`
+    ? `${note.placementCount} ${note.placementCount === 1 ? "workspace" : "workspaces"}`
     : "Unplaced";
+  const hasContextActions = Boolean(onOpenNewTab || onCopyMarkdown || onTrash);
+  const hasMoreActions = Boolean(onOpenNewTab || onCopyMarkdown || onPlace || onTrash);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actionsTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const renderMoreActions = () => {
+    if (!hasMoreActions) return null;
+    const hasNonTrashActions = Boolean(onOpenNewTab || onCopyMarkdown || onPlace);
+    return (
+      <>
+        <Button
+          ref={actionsTriggerRef}
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          className={cn(
+            "text-muted transition-opacity duration-100 hover:text-ink",
+            actionsOpen
+              ? "bg-tint/50 text-ink opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+          )}
+          aria-label={`Card actions for ${title}`}
+          aria-haspopup="menu"
+          aria-expanded={actionsOpen}
+          title="Card actions"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            setActionsOpen((prev) => !prev);
+          }}
+        >
+          <MoreHorizontal size={14} aria-hidden="true" />
+        </Button>
+        <AnchoredPopover
+          open={actionsOpen}
+          anchorRef={actionsTriggerRef}
+          onClose={() => setActionsOpen(false)}
+          width={196}
+          height={180}
+          preferredAxis="vertical"
+          horizontalAlignment="end"
+          role="menu"
+          aria-label={`Card actions for ${title}`}
+          className="w-48 p-1"
+        >
+          {onOpenNewTab && (
+            <MenuItem
+              icon={<ArrowUpRight size={13} aria-hidden="true" />}
+              label="Open in new tab"
+              onClick={() => {
+                setActionsOpen(false);
+                onOpenNewTab(note);
+              }}
+            />
+          )}
+          {onCopyMarkdown && (
+            <MenuItem
+              icon={<Copy size={13} aria-hidden="true" />}
+              label="Copy Markdown"
+              onClick={() => {
+                setActionsOpen(false);
+                onCopyMarkdown(note);
+              }}
+            />
+          )}
+          {onPlace && (
+            <MenuItem
+              icon={<Plus size={13} aria-hidden="true" />}
+              label="Place in workspace…"
+              onClick={() => {
+                setActionsOpen(false);
+                onPlace(note);
+              }}
+            />
+          )}
+          {onTrash && hasNonTrashActions && <MenuDivider />}
+          {onTrash && (
+            <MenuItem
+              danger
+              icon={<Trash2 size={13} aria-hidden="true" />}
+              label="Move to Trash"
+              onClick={() => {
+                setActionsOpen(false);
+                onTrash(note);
+              }}
+            />
+          )}
+        </AnchoredPopover>
+      </>
+    );
+  };
+
+  const wrapWithContextMenu = (card: ReactNode) => {
+    if (!hasContextActions) return card;
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{card}</ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={() => onSelect(note)}>
+            <ExternalLink size={13} aria-hidden="true" />
+            <span>Open</span>
+          </ContextMenuItem>
+          {onOpenNewTab && (
+            <ContextMenuItem onSelect={() => onOpenNewTab(note)}>
+              <ArrowUpRight size={13} aria-hidden="true" />
+              <span>Open in new tab</span>
+            </ContextMenuItem>
+          )}
+          {onCopyMarkdown && (
+            <ContextMenuItem onSelect={() => onCopyMarkdown(note)}>
+              <Copy size={13} aria-hidden="true" />
+              <span>Copy Markdown</span>
+            </ContextMenuItem>
+          )}
+          {onPlace && (
+            <ContextMenuItem onSelect={() => onPlace(note)}>
+              <Plus size={13} aria-hidden="true" />
+              <span>Place in workspace…</span>
+            </ContextMenuItem>
+          )}
+          {onTrash && (
+            <ContextMenuItem className="text-danger" onSelect={() => onTrash(note)}>
+              <Trash2 size={13} aria-hidden="true" />
+              <span>Move to Trash</span>
+            </ContextMenuItem>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  };
 
   if (layout === "compact") {
     const metaParts: string[] = [placementLabel];
@@ -53,7 +204,7 @@ export function NoteCardPreview({
       <article
         data-note-card-id={note.id}
         className={cn(
-          "group relative flex items-start gap-1.5 rounded-lg border text-left transition-colors duration-100",
+          "group relative flex items-start gap-1.5 rounded-lg border text-left transition-[border-color,background-color] duration-150",
           selected
             ? "border-accent bg-tint/45"
             : "border-line/85 bg-surface hover:border-accent/45 hover:bg-tint/20",
@@ -62,13 +213,13 @@ export function NoteCardPreview({
       >
         <button
           type="button"
-          className="min-w-0 flex-1 rounded-lg px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           aria-label={`Open ${title}`}
           onClick={() => onSelect(note)}
         >
           <div className="flex items-center gap-1.5">
             <CardEntityIcon size={13} className="shrink-0 text-muted" />
-            <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-snug text-ink">
+            <div className="min-w-0 flex-1 truncate text-nav font-medium leading-snug text-ink">
               {title}
             </div>
           </div>
@@ -81,23 +232,42 @@ export function NoteCardPreview({
             {metaParts.join(" · ")}
           </div>
         </button>
-        {onPlace && (
-          <div className="shrink-0 pt-1.5 pr-1.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              className="text-muted hover:text-accent"
-              aria-label={`${placeLabel} ${title}`}
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation();
-                onPlace(note);
-              }}
-            >
-              <Plus size={11} aria-hidden="true" />
-              <span>{placeLabel}</span>
-            </Button>
+        {(onOpenSideCard || onPlace) && (
+          <div className="flex shrink-0 items-center gap-0.5 pt-1.5 pr-1.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100">
+            {onOpenSideCard && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                className="text-muted hover:text-accent"
+                aria-label={`Open ${title} in Side Cards`}
+                title="Open in Side Cards"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenSideCard(note);
+                }}
+              >
+                <BookOpen size={11} aria-hidden="true" />
+              </Button>
+            )}
+            {onPlace && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="text-muted hover:text-accent"
+                aria-label={`${placeLabel} ${title}`}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onPlace(note);
+                }}
+              >
+                <Plus size={11} aria-hidden="true" />
+                <span>{placeLabel}</span>
+              </Button>
+            )}
           </div>
         )}
       </article>
@@ -105,14 +275,14 @@ export function NoteCardPreview({
   }
 
   if (layout === "list") {
-    return (
+    return wrapWithContextMenu(
       <article
         data-note-card-id={note.id}
         className={cn(
-          "group relative flex items-center justify-between gap-2 rounded-lg border text-left transition-colors duration-100",
+          "group relative flex items-center justify-between gap-2 rounded-lg border text-left transition-[border-color,background-color] duration-150",
           selected
             ? "border-accent bg-tint/50"
-            : "border-line bg-surface hover:border-accent/50 hover:bg-tint/25",
+            : "border-line/85 bg-surface hover:border-accent/45 hover:bg-tint/25",
         )}
         onPointerDown={(event) => onPointerDown?.(event, note)}
       >
@@ -123,8 +293,10 @@ export function NoteCardPreview({
           onClick={() => onSelect(note)}
         >
           <div className="flex items-center gap-1.5">
-            <CardEntityIcon size={13} className="shrink-0 text-muted" />
-            <div className="truncate text-[13px] font-medium text-ink">{title}</div>
+            {note.kind && note.kind !== "note" && (
+              <CardKindIcon kind={note.kind} size={12} className="shrink-0 text-muted" />
+            )}
+            <div className="truncate text-nav font-medium text-ink">{title}</div>
             {note.relatedReason && (
               <Badge variant="subtle" className="max-w-[120px] truncate">
                 {note.relatedReason}
@@ -132,12 +304,12 @@ export function NoteCardPreview({
             )}
           </div>
           {preview && (
-            <div className="truncate pl-[19px] text-xs text-muted">
+            <div className="mt-0.5 truncate text-xs text-muted">
               {preview}
             </div>
           )}
           {note.tags && note.tags.length > 0 && (
-            <div className="mt-1 flex flex-wrap items-center gap-1 pl-[19px]">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
               {note.tags.slice(0, 3).map((tag) => (
                 <Badge key={tag.id} variant="neutral">
                   #{tag.name}
@@ -149,52 +321,36 @@ export function NoteCardPreview({
             </div>
           )}
         </button>
-        <div className="flex shrink-0 items-center gap-2 pr-3">
-          <Badge variant={note.placementCount > 0 ? "accent" : "outline"} className="tabular-nums">
-            {placementLabel}
-          </Badge>
-          {onPlace && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              aria-label={`${placeLabel} ${title}`}
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation();
-                onPlace(note);
-              }}
-            >
-              <Plus size={12} aria-hidden="true" />
-              <span>{placeLabel}</span>
-            </Button>
-          )}
+        <div className="flex shrink-0 items-center pr-2">
+          {renderMoreActions()}
         </div>
-      </article>
+      </article>,
     );
   }
 
-  return (
+  return wrapWithContextMenu(
     <article
       data-note-card-id={note.id}
       className={cn(
-        "group relative flex min-h-[104px] flex-col justify-between rounded-lg border text-left transition-colors duration-100",
+        "group relative flex min-h-[116px] flex-col rounded-lg border text-left transition-[border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-accent/45 hover:bg-tint/15",
         selected
           ? "border-accent bg-tint/40 ring-1 ring-inset ring-accent/25"
-          : "border-line bg-surface hover:border-accent/50",
+          : "border-line/85 bg-surface",
       )}
       onPointerDown={(event) => onPointerDown?.(event, note)}
     >
       <button
         type="button"
-        className="w-full min-w-0 flex-1 space-y-1.5 rounded-t-lg px-3 pt-3 pb-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="w-full min-w-0 flex-1 space-y-1.5 rounded-lg px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         aria-label={`Open ${title}`}
         onClick={() => onSelect(note)}
       >
-        <div className={cn("flex items-start justify-between gap-1.5", reserveTopRight && "pr-6")}>
+        <div className={cn("flex items-start justify-between gap-1.5", (reserveTopRight || hasMoreActions) && "pr-6")}>
           <div className="flex min-w-0 items-start gap-1.5">
-            <CardEntityIcon size={13} className="mt-0.5 shrink-0 text-muted" />
-            <div className="line-clamp-2 text-[13px] font-semibold leading-snug text-ink">{title}</div>
+            {note.kind && note.kind !== "note" && (
+              <CardKindIcon kind={note.kind} size={12} className="mt-[3px] shrink-0 text-muted" />
+            )}
+            <div className="line-clamp-2 text-nav font-semibold leading-snug text-ink">{title}</div>
           </div>
           {note.relatedReason && (
             <Badge variant="subtle" className="shrink-0 max-w-[110px] truncate">
@@ -220,28 +376,11 @@ export function NoteCardPreview({
           </div>
         )}
       </button>
-      <div className="flex items-center justify-between gap-1.5 px-3 pt-0.5 pb-2.5">
-        <span className="text-xs font-medium text-muted tabular-nums">
-          {placementLabel}
-        </span>
-        {onPlace && (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-accent"
-            aria-label={`${placeLabel} ${title}`}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              onPlace(note);
-            }}
-          >
-            <Plus size={11} aria-hidden="true" />
-            <span>{placeLabel}</span>
-          </Button>
-        )}
-      </div>
-    </article>
+      {hasMoreActions && (
+        <div className="absolute top-2 right-2">
+          {renderMoreActions()}
+        </div>
+      )}
+    </article>,
   );
 }

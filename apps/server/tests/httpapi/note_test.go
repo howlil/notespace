@@ -441,3 +441,127 @@ func TestNoteTrashRoutesCoexistWithWorkspaceTrash(t *testing.T) {
 	expect(t, call(t, api, http.MethodDelete, "/api/trash/notes/trash-note", nil), http.StatusNoContent)
 	expect(t, call(t, api, http.MethodGet, "/api/notes/trash-note", nil), http.StatusNotFound)
 }
+
+func TestCreateStandaloneNoteOverHTTP(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "standalone-note.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := newAPI(st)
+
+	// Empty body creates an empty unplaced markdown note.
+	emptyRes := call(t, api, http.MethodPost, "/api/notes", nil)
+	expect(t, emptyRes, http.StatusCreated)
+	var emptyNote domain.Note
+	if err := json.Unmarshal(emptyRes.Body.Bytes(), &emptyNote); err != nil {
+		t.Fatal(err)
+	}
+	if emptyNote.ID == "" || emptyNote.Revision != 1 || string(emptyNote.Document) != `{"type":"markdown","text":""}` {
+		t.Fatalf("empty standalone note = %+v", emptyNote)
+	}
+	expect(t, call(t, api, http.MethodGet, "/api/notes/"+emptyNote.ID, nil), http.StatusOK)
+
+	// Initial markdown document is validated, persisted, and discoverable via unplaced list + search.
+	doc := mdDoc("# Standalone Card\n\nInitial body")
+	createdRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{Document: doc})
+	expect(t, createdRes, http.StatusCreated)
+	var created domain.Note
+	if err := json.Unmarshal(createdRes.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.ID == emptyNote.ID || string(created.Document) != string(doc) {
+		t.Fatalf("created standalone note = %+v", created)
+	}
+
+	unplacedRes := call(t, api, http.MethodGet, "/api/notes?placed=unplaced&q=Standalone", nil)
+	expect(t, unplacedRes, http.StatusOK)
+	if !strings.Contains(unplacedRes.Body.String(), `"id":"`+created.ID+`"`) || !strings.Contains(unplacedRes.Body.String(), `"label":"Standalone Card"`) {
+		t.Fatalf("unplaced query after standalone create = %s", unplacedRes.Body.String())
+	}
+
+	// Invalid document payload is rejected with 400.
+	expect(t, call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Document: json.RawMessage(`{"type":"doc","content":[]}`),
+	}), http.StatusBadRequest)
+}
+
+func TestDeleteNoteHighlightClearsBacklinksOverHTTP(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "highlight-delete-http.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := newAPI(st)
+
+	sourceRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Source Document\n\nBody content"),
+	})
+	expect(t, sourceRes, http.StatusCreated)
+	var source domain.Note
+	if err := json.Unmarshal(sourceRes.Body.Bytes(), &source); err != nil {
+		t.Fatal(err)
+	}
+
+	hlRes := call(t, api, http.MethodPost, "/api/notes/"+source.ID+"/highlights", domain.CreateNoteHighlightRequest{
+		Kind:       "text",
+		Color:      "yellow",
+		Page:       1,
+		Rects:      []domain.NoteHighlightRect{{X: 0.1, Y: 0.2, Width: 0.5, Height: 0.05}},
+		Quote:      "hyperion highlight quote",
+		Annotation: "note for review",
+	})
+	expect(t, hlRes, http.StatusCreated)
+	var created domain.CreateNoteHighlightResult
+	if err := json.Unmarshal(hlRes.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm the highlight creates a backlink to the source note before deletion.
+	infoBeforeRes := call(t, api, http.MethodGet, "/api/notes/"+source.ID+"/info", nil)
+	expect(t, infoBeforeRes, http.StatusOK)
+	var infoBefore domain.NoteInfo
+	if err := json.Unmarshal(infoBeforeRes.Body.Bytes(), &infoBefore); err != nil {
+		t.Fatal(err)
+	}
+	if len(infoBefore.Backlinks) != 1 || infoBefore.Backlinks[0].NoteID != created.Note.ID {
+		t.Fatalf("source backlinks before delete = %+v, want highlight note %q", infoBefore.Backlinks, created.Note.ID)
+	}
+
+	// Delete the highlight over HTTP.
+	expect(t, call(t, api, http.MethodDelete, "/api/notes/"+source.ID+"/highlights/"+created.Highlight.ID, nil), http.StatusNoContent)
+
+	// Source info must return zero backlinks (no ghost resurrection).
+	infoAfterRes := call(t, api, http.MethodGet, "/api/notes/"+source.ID+"/info", nil)
+	expect(t, infoAfterRes, http.StatusOK)
+	var infoAfter domain.NoteInfo
+	if err := json.Unmarshal(infoAfterRes.Body.Bytes(), &infoAfter); err != nil {
+		t.Fatal(err)
+	}
+	if len(infoAfter.Backlinks) != 0 {
+		t.Fatalf("source backlinks after highlight delete = %+v, want empty", infoAfter.Backlinks)
+	}
+
+	// Highlight list is empty, highlight note is trashed, and search excludes it.
+	highlightsAfterRes := call(t, api, http.MethodGet, "/api/notes/"+source.ID+"/highlights", nil)
+	expect(t, highlightsAfterRes, http.StatusOK)
+	if strings.TrimSpace(highlightsAfterRes.Body.String()) != "[]" {
+		t.Fatalf("highlights after delete = %s, want []", highlightsAfterRes.Body.String())
+	}
+
+	hlNoteRes := call(t, api, http.MethodGet, "/api/notes/"+created.Note.ID, nil)
+	expect(t, hlNoteRes, http.StatusOK)
+	var hlNote domain.Note
+	if err := json.Unmarshal(hlNoteRes.Body.Bytes(), &hlNote); err != nil || hlNote.DeletedAt == "" {
+		t.Fatalf("deleted highlight note = %s, %v; want deletedAt set", hlNoteRes.Body.String(), err)
+	}
+
+	searchRes := call(t, api, http.MethodGet, "/api/search?q=hyperion", nil)
+	expect(t, searchRes, http.StatusOK)
+	if strings.TrimSpace(searchRes.Body.String()) != "[]" {
+		t.Fatalf("search after highlight delete = %s, want []", searchRes.Body.String())
+	}
+}

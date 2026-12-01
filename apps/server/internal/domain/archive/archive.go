@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	Version          = 6
-	SchemaVersion    = 18
+	Version          = 7
+	SchemaVersion    = 19
 	ManifestPath     = "manifest.json"
 	MaxManifestBytes = 16 << 20
 )
@@ -47,11 +47,12 @@ type WorkspaceEnvelope struct {
 }
 
 type TrashRecord struct {
-	ID        string            `json:"id"`
-	ParentID  *string           `json:"parentId"`
-	Title     string            `json:"title"`
-	DeletedAt string            `json:"deletedAt"`
-	Payload   WorkspaceEnvelope `json:"payload"`
+	ID           string            `json:"id"`
+	ParentID     *string           `json:"parentId"`
+	Title        string            `json:"title"`
+	DeletedAt    string            `json:"deletedAt"`
+	TrashGroupID string            `json:"trashGroupId,omitempty"`
+	Payload      WorkspaceEnvelope `json:"payload"`
 }
 
 type Manifest struct {
@@ -65,6 +66,7 @@ type Manifest struct {
 	Workspaces    []WorkspaceEnvelope       `json:"workspaces"`
 	Trash         []TrashRecord             `json:"trash"`
 	Redirects     []domain.CategoryRedirect `json:"redirects,omitempty"`
+	MapCanvas     *domain.CanvasState       `json:"mapCanvas,omitempty"`
 	Blobs         []Blob                    `json:"blobs"`
 }
 
@@ -177,6 +179,7 @@ func buildManifest(backup domain.LibraryBackup, blobs map[string][]byte) Manifes
 		Workspaces:    make([]WorkspaceEnvelope, 0, len(backup.Workspaces)),
 		Trash:         make([]TrashRecord, 0, len(backup.Trash)),
 		Redirects:     backup.Redirects,
+		MapCanvas:     backup.MapCanvas,
 	}
 	for _, ws := range backup.Workspaces {
 		manifest.Workspaces = append(manifest.Workspaces, archiveEnvelope(ws, blobs, catalog))
@@ -184,7 +187,8 @@ func buildManifest(backup domain.LibraryBackup, blobs map[string][]byte) Manifes
 	for _, record := range backup.Trash {
 		manifest.Trash = append(manifest.Trash, TrashRecord{
 			ID: record.ID, ParentID: record.ParentID, Title: record.Title, DeletedAt: record.DeletedAt,
-			Payload: archiveEnvelope(record.Payload, blobs, catalog),
+			TrashGroupID: record.TrashGroupID,
+			Payload:      archiveEnvelope(record.Payload, blobs, catalog),
 		})
 	}
 	for _, entry := range catalog {
@@ -336,17 +340,30 @@ func restoreArchiveEnvelope(value WorkspaceEnvelope, blobData map[string][]byte)
 	return domain.WorkspaceEnvelope{Project: value.Project, Assets: assets, NoteInstances: value.NoteInstances}, nil
 }
 
+func normalizeArchiveNotes(notes []domain.Note) []domain.Note {
+	if len(notes) == 0 {
+		return notes
+	}
+	out := make([]domain.Note, len(notes))
+	copy(out, notes)
+	for i := range out {
+		out[i].Kind = domain.NormalizeNoteKind(out[i].Kind)
+	}
+	return out
+}
+
 func buildBackupFromArchive(manifest Manifest, blobData map[string][]byte) (domain.LibraryBackup, error) {
 	result := domain.LibraryBackup{
 		Format:      domain.LibraryBackupFormat,
 		Version:     manifest.Version,
 		GeneratedAt: manifest.GeneratedAt,
-		Notes:       manifest.Notes,
+		Notes:       normalizeArchiveNotes(manifest.Notes),
 		Tags:        manifest.Tags,
 		NoteTags:    manifest.NoteTags,
 		Workspaces:  make([]domain.WorkspaceEnvelope, 0, len(manifest.Workspaces)),
 		Trash:       make([]domain.TrashRecord, 0, len(manifest.Trash)),
 		Redirects:   manifest.Redirects,
+		MapCanvas:   manifest.MapCanvas,
 	}
 	for _, ws := range manifest.Workspaces {
 		envelope, err := restoreArchiveEnvelope(ws, blobData)
@@ -361,7 +378,8 @@ func buildBackupFromArchive(manifest Manifest, blobData map[string][]byte) (doma
 			return domain.LibraryBackup{}, err
 		}
 		result.Trash = append(result.Trash, domain.TrashRecord{
-			ID: record.ID, ParentID: record.ParentID, Title: record.Title, DeletedAt: record.DeletedAt, Payload: envelope,
+			ID: record.ID, ParentID: record.ParentID, Title: record.Title, DeletedAt: record.DeletedAt,
+			TrashGroupID: record.TrashGroupID, Payload: envelope,
 		})
 	}
 	return result, nil
@@ -452,7 +470,7 @@ func buildBackupFromLegacyArchive(rawJSON []byte, blobData map[string][]byte) (d
 		Format:      domain.LibraryBackupFormat,
 		Version:     Version,
 		GeneratedAt: manifest.GeneratedAt,
-		Notes:       manifest.Notes,
+		Notes:       normalizeArchiveNotes(manifest.Notes),
 		Workspaces:  make([]domain.WorkspaceEnvelope, 0, len(convertedRoots)+len(manifest.Workspaces)),
 		Trash:       make([]domain.TrashRecord, 0, len(manifest.Trash)),
 		Redirects:   redirects,

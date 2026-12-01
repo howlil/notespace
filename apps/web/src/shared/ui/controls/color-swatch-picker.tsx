@@ -97,7 +97,7 @@ export function ColorSwatchPicker({
           <span className="flex items-center gap-2">
             <span className="font-mono text-2xs uppercase text-muted">{customHex}</span>
             <span
-              className="relative size-4 shrink-0 overflow-hidden rounded border border-black/15 shadow-xs"
+              className="relative size-4 shrink-0 overflow-hidden rounded border border-black/15"
               style={{ backgroundColor: customHex }}
             >
               <input

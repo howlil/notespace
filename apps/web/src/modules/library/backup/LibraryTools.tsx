@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Download, FileText, Folder, RotateCcw, Trash2, Upload } from "lucide-react";
-import { Button, IconButton, SettingRow, SettingSection } from "../../../shared/ui";
-import { ConfirmDialog } from "../../../shared/ui/overlays/confirm-dialog";
+import { Badge, Button, ConfirmDialog, IconButton, SettingRow, SettingSection } from "../../../shared/ui";
 import {
   deleteTrashedWorkspace,
   exportLibraryBackup,
@@ -23,7 +22,7 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
 }) {
   const { showToast } = useToast();
   const [loading, setLoading] = useState(false);
-  // Listing categories/Trash is read-only: a slow or failed fetch must never
+  // Listing Trash is read-only: a slow or failed fetch must never
   // trap the user inside Settings. Only mutations lock modal dismissal.
   const [mutationBusy, setMutationBusy] = useState(false);
   useEffect(() => {
@@ -78,7 +77,9 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
     setLoading(true);
     try {
       const restored = await restoreTrashedWorkspace(item.id);
-      setTrash((current) => current.filter((candidate) => candidate.id !== item.id));
+      setTrash((current) => current.filter((candidate) => (
+        candidate.id !== item.id && (!item.trashGroupId || candidate.trashGroupId !== item.trashGroupId)
+      )));
       notifyLibraryChanged();
       showToast({
         kind: "success",
@@ -103,7 +104,6 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
     try {
       await restoreTrashedNote(item.id);
       setTrashedNotes((current) => current.filter((candidate) => candidate.id !== item.id));
-      notifyLibraryChanged();
       showToast({ kind: "success", message: `Restored ${noteTitle(item)}.` });
     } catch (error) {
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not restore note." });
@@ -122,7 +122,6 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
     try {
       await deleteTrashedNote(item.id);
       setTrashedNotes((current) => current.filter((candidate) => candidate.id !== item.id));
-      notifyLibraryChanged();
       showToast({ kind: "success", message: `Permanently deleted ${noteTitle(item)}.` });
     } catch (error) {
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not permanently delete note." });
@@ -141,7 +140,10 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
     try {
       await deleteTrashedWorkspace(item.id);
       await clearImageCache(item.id);
-      setTrash((current) => current.filter((candidate) => candidate.id !== item.id));
+      setTrash((current) => current.filter((candidate) => (
+        candidate.id !== item.id && (!item.trashGroupId || candidate.trashGroupId !== item.trashGroupId)
+      )));
+      notifyLibraryChanged();
       showToast({ kind: "success", message: `Permanently deleted ${item.title}.` });
     } catch (error) {
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not permanently delete workspace." });
@@ -160,7 +162,7 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
           <div className="space-y-2.5">
             <SettingRow
               title="Export library"
-              description="Download a ZIP of workspaces, images, and Trash."
+              description="Download a ZIP of workspaces, cards, images, and Trash."
               control={(
                 <Button asChild variant="primary" size="xs" className="shrink-0">
                   <a href={exportLibraryBackup()} download aria-disabled={mutationBusy || disabled} onClick={(event) => { if (mutationBusy || disabled) event.preventDefault(); }}>
@@ -171,7 +173,7 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
             />
             <SettingRow
               title="Restore backup"
-              description="Replace your current library after confirmation."
+              description="Replace your current library from a ZIP backup after confirmation."
               control={(
                 <Button variant="secondary" size="xs" className="shrink-0" aria-label="Restore library backup" onClick={() => restoreInput.current?.click()} disabled={loading || disabled}>
                   <Upload size={12} /> Restore
@@ -179,7 +181,7 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
               )}
             />
           </div>
-          <input ref={restoreInput} className="hidden" type="file" accept=".zip,.json,application/zip,application/x-zip-compressed,application/json" onChange={(event) => setPendingBackupRestore(event.target.files?.[0] ?? null)} />
+          <input ref={restoreInput} className="hidden" type="file" accept=".zip,application/zip,application/x-zip-compressed" onChange={(event) => setPendingBackupRestore(event.target.files?.[0] ?? null)} />
         </SettingSection>
 
         <div className="pb-3">{deviceRecovery}</div>
@@ -208,7 +210,14 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
                 <li key={item.id} className="flex items-center gap-2 py-1.5">
                   <Folder size={13} className="shrink-0 text-muted" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <strong className="block truncate text-sm font-medium text-ink">{item.title}</strong>
+                    <div className="flex items-center gap-1.5">
+                      <strong className="truncate text-sm font-medium text-ink">{item.title}</strong>
+                      {typeof item.descendantCount === "number" && item.descendantCount > 0 && (
+                        <Badge variant="subtle" className="shrink-0 px-1.5 py-0 text-2xs font-medium">
+                          Includes {item.descendantCount} {item.descendantCount === 1 ? "sub-board" : "sub-boards"}
+                        </Badge>
+                      )}
+                    </div>
                     <span className="text-xs text-muted">{item.parentTitle || (item.parentId ? "Original parent removed" : "Top level")} · deleted {new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(item.deletedAt))}</span>
                   </div>
                   <Button variant="secondary" size="xs" aria-label={`Restore ${item.title}`} onClick={() => void restoreWorkspace(item)} disabled={loading || disabled}><RotateCcw size={11} /> Restore</Button>
@@ -229,7 +238,7 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
         open={pendingBackupRestore !== null}
         title="Replace the entire library?"
         description={pendingBackupRestore
-          ? `Restoring "${pendingBackupRestore.name}" will replace your current categories, workspaces, canvas, tasks, activity history and Trash. Download a backup of your current library first. This cannot be undone.`
+          ? `Restoring "${pendingBackupRestore.name}" will replace your current workspaces, canvases, cards, images, and Trash. Download a backup of your current library first. This cannot be undone.`
           : ""}
         confirmLabel="Replace library"
         onOpenChange={(next) => {
@@ -248,7 +257,7 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
       <ConfirmDialog
         open={permanentTarget !== null}
         title="Delete permanently?"
-        description={permanentTarget ? `${permanentTarget.title} and its recoverable authored history/images will be permanently removed. Activity history remains available as historical activity.` : ""}
+        description={permanentTarget ? `${permanentTarget.title} and its canvas and workspace-only images will be permanently removed. Your cards stay in the library. This cannot be undone.` : ""}
         confirmLabel="Delete permanently"
         onOpenChange={(next) => { if (!next) setPermanentTarget(null); }}
         onConfirm={() => void permanentlyDelete()}

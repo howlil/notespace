@@ -1,0 +1,1609 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowUpRight,
+  BookmarkPlus,
+  Clock,
+  ExternalLink,
+  MoreHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
+  Trash2,
+} from "lucide-react";
+import { NOTE_HIGHLIGHT_TONES, type NoteHighlightTone } from "../../entities/note";
+import { notifyEntityEvent } from "../../platform/api/library-invalidation";
+import { getNote, type Note, type NoteBacklinkInfo } from "../../platform/api/note-api";
+import { uploadNoteMediaAsset } from "../../platform/api/media-asset-api";
+import {
+  createNoteHighlight,
+  deleteNoteHighlight,
+  listNoteHighlights,
+  updateNoteHighlight,
+  type NoteHighlight as ApiNoteHighlight,
+  type NoteHighlightKind,
+} from "../../platform/api/note-highlight-api";
+import { AnchoredPopover, Button, IconButton, Input, cn } from "../../shared/ui";
+import { PdfInteractiveReader } from "./PdfInteractiveReader";
+import {
+  PDF_HIGHLIGHT_SWATCHES,
+  type NormalizedRect,
+  type NoteHighlight as PdfReaderHighlight,
+} from "./model/pdf-geometry";
+import {
+  formatTimestamp,
+  parseTimestampSeconds,
+  type NoteMediaItem,
+} from "./model/note-media";
+import type { SideCardOpenOptions } from "./note-surface-actions";
+import { useSharedNoteStore } from "./use-note-store";
+
+export type NoteSourcePanelProps = {
+  sourceNoteId: string;
+  sourceTitle: string;
+  media: NoteMediaItem;
+  initialPage?: number;
+  initialHighlightId?: string | null;
+  initialTimestamp?: number;
+  locateToken?: number;
+  compact?: boolean;
+  /** "split" renders Heptabase full-height split PDF workspace (reader left, collapsible Highlights/Notes right). */
+  layout?: "stacked" | "split";
+  /** Optional left slot merged into the single unified 40px top bar in split layout. */
+  headerLeftSlot?: ReactNode;
+  /** Optional right slot merged into the single unified 40px top bar in split layout. */
+  headerRightSlot?: ReactNode;
+  /** Optional Notes slot rendered inside the right pane ("split") or as a "Notes" tab ("compact"). */
+  notesSlot?: ReactNode;
+  highlights: NoteBacklinkInfo[];
+  onHighlightCreated: (note: Note) => void;
+  onHighlightDeleted?: (highlightId: string) => void;
+  onOpenCard: (noteId: string) => void;
+  onOpenInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
+  onPlaceNote?: (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => void;
+  onPlaceOnWorkspace?: (noteId: string) => void;
+};
+
+type DisplayHighlight = {
+  key: string;
+  highlightId?: string;
+  noteId: string;
+  kind?: NoteHighlightKind;
+  color?: NoteHighlightTone;
+  label: string;
+  annotation?: string;
+  excerpt?: string;
+  cropAssetSrc?: string;
+  page?: number;
+  timestampSeconds?: number;
+};
+
+type SplitPaneTab = "highlights" | "notes";
+type CompactPdfTab = "reader" | "highlights" | "notes";
+
+function parseLocateTargetFromBacklink(backlink: NoteBacklinkInfo): { page?: number; timestampSeconds?: number } {
+  const combined = `${backlink.label} ${backlink.excerpt ?? ""}`;
+  const pageMatch = /\bp\.\s*(\d+)\b/i.exec(combined);
+  if (pageMatch) {
+    const page = Number.parseInt(pageMatch[1], 10);
+    if (Number.isFinite(page) && page > 0) return { page };
+  }
+  const tsMatch = /\b(\d{1,2}:\d{2}(?::\d{2})?)\b/.exec(combined);
+  if (tsMatch) {
+    const secs = parseTimestampSeconds(tsMatch[1]);
+    if (secs !== null) return { timestampSeconds: secs };
+  }
+  return {};
+}
+
+/**
+ * Extracts only the user's annotation from a structured highlight summary's
+ * plain-text excerpt by stripping the leading quote / "Area highlight" label
+ * and the trailing "Source: ..." line.
+ */
+function extractAnnotationFromHighlightSummary(item: ApiNoteHighlight): string | undefined {
+  const rawExcerpt = item.excerpt?.trim();
+  if (!rawExcerpt) return undefined;
+
+  const lines = rawExcerpt
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  while (lines.length > 0 && /^Source:\s*/i.test(lines[lines.length - 1])) {
+    lines.pop();
+  }
+
+  if (item.kind === "area") {
+    if (lines.length > 0 && /^Area highlight$/i.test(lines[0])) {
+      lines.shift();
+    }
+  } else if (item.quote.trim()) {
+    const quoteLines = item.quote
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^>\s*/, "").trim().replace(/\s+/g, " "))
+      .filter(Boolean);
+    let qi = 0;
+    while (lines.length > 0 && qi < quoteLines.length) {
+      const normalizedLine = lines[0].replace(/\s+/g, " ");
+      const withoutEllipsis = normalizedLine.replace(/…$/, "").trim();
+      if (
+        normalizedLine === quoteLines[qi]
+        || (withoutEllipsis.length > 0 && quoteLines[qi].startsWith(withoutEllipsis))
+      ) {
+        lines.shift();
+        qi += 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const joined = lines.join("\n").trim();
+  return joined || undefined;
+}
+
+const STANDALONE_IMAGE_LINE_RE = /^!\[[^\]]*\]\([^)\s]+\)\s*$/;
+const SOURCE_LINK_LINE_RE = /^Source:\s*\[[^\]]+\]\([^)\s]+\)\s*$/i;
+
+/**
+ * Replaces or inserts the middle annotation paragraph of a highlight card's
+ * Markdown while preserving the leading quote (`> ...`) or area image
+ * (`![Area highlight](...)`) block and the trailing `Source: [...]` line.
+ */
+function updateHighlightNoteAnnotation(markdown: string, nextAnnotation: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+
+  let startIdx = 0;
+  while (startIdx < lines.length && lines[startIdx].trim() === "") {
+    startIdx += 1;
+  }
+
+  const leadingLines: string[] = [];
+  let bodyStartIdx = startIdx;
+  if (startIdx < lines.length) {
+    const firstTrimmed = lines[startIdx].trim();
+    if (firstTrimmed.startsWith(">")) {
+      while (bodyStartIdx < lines.length && lines[bodyStartIdx].trim().startsWith(">")) {
+        leadingLines.push(lines[bodyStartIdx]);
+        bodyStartIdx += 1;
+      }
+    } else if (STANDALONE_IMAGE_LINE_RE.test(firstTrimmed)) {
+      leadingLines.push(lines[startIdx]);
+      bodyStartIdx = startIdx + 1;
+    }
+  }
+
+  let endIdx = lines.length - 1;
+  while (endIdx >= bodyStartIdx && lines[endIdx].trim() === "") {
+    endIdx -= 1;
+  }
+
+  const trailingLines: string[] = [];
+  if (endIdx >= bodyStartIdx && SOURCE_LINK_LINE_RE.test(lines[endIdx].trim())) {
+    trailingLines.push(lines[endIdx]);
+  }
+
+  const parts: string[] = [];
+  if (leadingLines.length > 0) {
+    parts.push(leadingLines.join("\n"));
+  }
+  const trimmedNote = nextAnnotation.trim();
+  if (trimmedNote) {
+    parts.push(trimmedNote);
+  }
+  if (trailingLines.length > 0) {
+    parts.push(trailingLines.join("\n"));
+  }
+
+  return parts.join("\n\n");
+}
+
+const INTERACTIVE_HIGHLIGHT_TARGET = "button, input, textarea, a, [role='menu'], [role='menuitem']";
+
+type HighlightListItemProps = {
+  highlight: DisplayHighlight;
+  compact: boolean;
+  isSplit: boolean;
+  canLocate: boolean;
+  isLocated: boolean;
+  isEditingNote: boolean;
+  editingAnnotationDraft: string;
+  isSavingNote: boolean;
+  isDeleting: boolean;
+  menuOpen: boolean;
+  canDragToCanvas: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
+  onLocate: (highlight: DisplayHighlight) => void;
+  onStartEditNote: (highlight: DisplayHighlight) => void;
+  onChangeAnnotationDraft: (value: string) => void;
+  onCancelEditNote: () => void;
+  onSaveEditNote: (highlight: DisplayHighlight) => void;
+  onPlaceCard?: (noteId: string) => void;
+  onOpenCard: (noteId: string) => void;
+  onDeleteHighlight: (highlightId: string) => Promise<void>;
+  onCardPointerDown?: (
+    event: ReactPointerEvent<HTMLElement>,
+    noteId: string,
+    label: string,
+    onDragStart: () => void,
+    onDragFinish: (didDrag: boolean) => void,
+  ) => void;
+};
+
+function HighlightListItem({
+  highlight,
+  compact,
+  isSplit,
+  canLocate,
+  isLocated,
+  isEditingNote,
+  editingAnnotationDraft,
+  isSavingNote,
+  isDeleting,
+  menuOpen,
+  canDragToCanvas,
+  onToggleMenu,
+  onCloseMenu,
+  onLocate,
+  onStartEditNote,
+  onChangeAnnotationDraft,
+  onCancelEditNote,
+  onSaveEditNote,
+  onPlaceCard,
+  onOpenCard,
+  onDeleteHighlight,
+  onCardPointerDown,
+}: HighlightListItemProps) {
+  const menuAnchorRef = useRef<HTMLButtonElement>(null);
+  const didDragRef = useRef(false);
+  const swatch = highlight.color ? PDF_HIGHLIGHT_SWATCHES[highlight.color] : null;
+  const locationBadge = highlight.page !== undefined
+    ? `p. ${highlight.page}`
+    : highlight.timestampSeconds !== undefined
+      ? formatTimestamp(highlight.timestampSeconds)
+      : null;
+
+  const trimmedInitialAnnotation = (highlight.annotation ?? "").trim();
+  const isAnnotationUnchanged = editingAnnotationDraft.trim() === trimmedInitialAnnotation;
+
+  return (
+    <div
+      tabIndex={canLocate ? 0 : undefined}
+      onPointerDown={(event) => {
+        didDragRef.current = false;
+        if (!onCardPointerDown) return;
+        if (event.target instanceof Element && event.target.closest(INTERACTIVE_HIGHLIGHT_TARGET)) {
+          return;
+        }
+        onCardPointerDown(
+          event,
+          highlight.noteId,
+          highlight.label,
+          () => {
+            didDragRef.current = true;
+          },
+          (didDrag) => {
+            if (!didDrag) return;
+            window.setTimeout(() => {
+              didDragRef.current = false;
+            }, 0);
+          },
+        );
+      }}
+      onClick={(event) => {
+        if (didDragRef.current) {
+          didDragRef.current = false;
+          return;
+        }
+        if (event.target instanceof Element && event.target.closest(INTERACTIVE_HIGHLIGHT_TARGET)) {
+          return;
+        }
+        if (canLocate) {
+          onLocate(highlight);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget || !canLocate) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onLocate(highlight);
+        }
+      }}
+      className={cn(
+        "group relative rounded-lg border bg-surface transition-colors hover:border-accent/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        swatch
+          ? (compact || isSplit ? "py-2 pr-2.5 pl-3.5" : "py-2.5 pr-3 pl-4")
+          : (compact || isSplit ? "p-2.5" : "p-3"),
+        (canLocate || canDragToCanvas) && "cursor-pointer",
+        canDragToCanvas && !isEditingNote && "select-none",
+        isLocated ? "border-accent" : "border-line",
+      )}
+    >
+      {swatch && (
+        <span
+          className="pointer-events-none absolute inset-y-2 left-0 w-[3px] rounded-r-full"
+          style={{ backgroundColor: swatch.border }}
+          aria-hidden="true"
+        />
+      )}
+
+      <div className="flex min-h-6 items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {swatch && (
+            <span
+              className="size-2 shrink-0 rounded-full border"
+              style={{ backgroundColor: swatch.swatch, borderColor: swatch.border }}
+              aria-hidden="true"
+            />
+          )}
+          {locationBadge && (
+            <span className="shrink-0 rounded bg-canvas px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted">
+              {locationBadge}
+            </span>
+          )}
+        </div>
+
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-0.5 transition-opacity",
+            menuOpen
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+          )}
+        >
+          {onPlaceCard && (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label="Place highlight on Canvas"
+              title="Add to Whiteboard"
+              onClick={(event) => {
+                event.stopPropagation();
+                onPlaceCard(highlight.noteId);
+              }}
+            >
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            </IconButton>
+          )}
+          <IconButton
+            ref={menuAnchorRef}
+            type="button"
+            variant="ghost"
+            size="xs"
+            active={menuOpen}
+            aria-label="Highlight actions"
+            title="Highlight actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleMenu();
+            }}
+          >
+            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+          </IconButton>
+          <AnchoredPopover
+            open={menuOpen}
+            anchorRef={menuAnchorRef}
+            onClose={onCloseMenu}
+            width={168}
+            height={highlight.highlightId ? 76 : 40}
+            horizontalAlignment="end"
+            role="menu"
+            aria-label="Highlight actions"
+            className="p-1"
+          >
+            <div className="grid gap-0.5 text-xs">
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink transition-colors hover:bg-tint"
+                onClick={() => {
+                  onCloseMenu();
+                  onOpenCard(highlight.noteId);
+                }}
+              >
+                <ExternalLink className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+                <span>Open as card</span>
+              </button>
+              {highlight.highlightId && (
+                <>
+                  <div className="my-0.5 h-px bg-line/70" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isDeleting}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"
+                    onClick={() => {
+                      const targetId = highlight.highlightId;
+                      onCloseMenu();
+                      if (targetId) {
+                        void onDeleteHighlight(targetId).catch(() => undefined);
+                      }
+                    }}
+                  >
+                    <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Delete highlight</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </AnchoredPopover>
+        </div>
+      </div>
+
+      {highlight.cropAssetSrc ? (
+        <img
+          src={highlight.cropAssetSrc}
+          alt={highlight.label}
+          className="mt-1.5 max-h-28 rounded border border-line object-contain"
+        />
+      ) : (
+        <p className="mt-1 mb-0 line-clamp-3 text-nav leading-snug font-medium text-ink">
+          {highlight.label}
+        </p>
+      )}
+
+      {!isEditingNote && highlight.highlightId && (
+        highlight.annotation ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onStartEditNote(highlight);
+            }}
+            className="mt-1.5 -mx-1 block w-[calc(100%+8px)] cursor-text rounded px-1 py-0.5 text-left text-xs leading-relaxed text-muted transition-colors hover:bg-tint/60 hover:text-ink"
+          >
+            <span className="line-clamp-3">{highlight.annotation}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onStartEditNote(highlight);
+            }}
+            className="mt-1.5 block text-left text-xs text-muted/55 transition-colors hover:text-muted focus-visible:text-ink"
+          >
+            Add a note…
+          </button>
+        )
+      )}
+
+      {!isEditingNote && !highlight.highlightId && highlight.excerpt && (
+        <p className="mt-1.5 mb-0 line-clamp-3 text-xs leading-relaxed text-muted">
+          {highlight.excerpt}
+        </p>
+      )}
+
+      {isEditingNote && highlight.highlightId && (
+        <div
+          className="mt-2 space-y-1.5"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Input
+            inputSize="sm"
+            value={editingAnnotationDraft}
+            disabled={isSavingNote}
+            onChange={(event) => onChangeAnnotationDraft(event.target.value)}
+            onBlur={() => {
+              if (isAnnotationUnchanged && !isSavingNote) {
+                onCancelEditNote();
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (isAnnotationUnchanged) {
+                  onCancelEditNote();
+                  return;
+                }
+                onSaveEditNote(highlight);
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onCancelEditNote();
+              }
+            }}
+            placeholder="Write a note…"
+            aria-label="Highlight note"
+            autoFocus
+            className="h-7 text-xs"
+          />
+          {!isAnnotationUnchanged && (
+            <div className="flex items-center justify-end gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onCancelEditNote}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                disabled={isSavingNote}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onSaveEditNote(highlight)}
+              >
+                {isSavingNote ? "Saving…" : "Save"}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function NoteSourcePanel({
+  sourceNoteId,
+  sourceTitle,
+  media,
+  initialPage,
+  initialHighlightId = null,
+  initialTimestamp,
+  locateToken,
+  compact = false,
+  layout = "stacked",
+  headerLeftSlot,
+  headerRightSlot,
+  notesSlot,
+  highlights,
+  onHighlightCreated,
+  onHighlightDeleted,
+  onOpenCard,
+  onPlaceNote,
+  onPlaceOnWorkspace,
+}: NoteSourcePanelProps) {
+  const store = useSharedNoteStore();
+  const isPdf = media.mediaType === "pdf";
+  const isYoutube = media.mediaType === "youtube";
+
+  const [page, setPage] = useState<number>(() => Math.max(1, initialPage ?? media.page ?? 1));
+  const [locatedHighlightId, setLocatedHighlightId] = useState<string | null>(() => initialHighlightId ?? null);
+  const [internalLocateToken, setInternalLocateToken] = useState<number>(0);
+  const [structuredHighlights, setStructuredHighlights] = useState<ApiNoteHighlight[]>([]);
+  const structuredHighlightsRef = useRef<ApiNoteHighlight[]>([]);
+  const pendingHighlightLocateRef = useRef<string | null>(initialHighlightId && initialPage === undefined ? initialHighlightId : null);
+
+  const [colorFilter, setColorFilter] = useState<NoteHighlightTone | null>(null);
+  const [splitTab, setSplitTab] = useState<SplitPaneTab>("highlights");
+  const [rightPaneCollapsed, setRightPaneCollapsed] = useState<boolean>(false);
+  const [compactTab, setCompactTab] = useState<CompactPdfTab>("reader");
+
+  const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null);
+  const [editingAnnotationDraft, setEditingAnnotationDraft] = useState<string>("");
+  const [savingHighlightNoteId, setSavingHighlightNoteId] = useState<string | null>(null);
+  const [deletingHighlightId, setDeletingHighlightId] = useState<string | null>(null);
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+
+  const startSecs = initialTimestamp ?? media.startSeconds ?? 0;
+  const [currentTime, setCurrentTime] = useState<number>(startSecs);
+  const [ytSeek, setYtSeek] = useState<{ start: number; key: number }>({ start: startSecs, key: 0 });
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const [quote, setQuote] = useState("");
+  const [annotation, setAnnotation] = useState("");
+  const [locationInput, setLocationInput] = useState<string>(() => {
+    if (isPdf) return String(Math.max(1, initialPage ?? media.page ?? 1));
+    return startSecs > 0 ? formatTimestamp(startSecs) : "";
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ noteId: string; label: string; x: number; y: number } | null>(null);
+
+  const seekMediaTo = useCallback((seconds: number) => {
+    const safe = Math.max(0, Math.floor(seconds));
+    setCurrentTime(safe);
+    setLocationInput(formatTimestamp(safe));
+    if (isYoutube) {
+      setYtSeek((prev) => ({ start: safe, key: prev.key + 1 }));
+      return;
+    }
+    const el = videoRef.current ?? audioRef.current;
+    if (el) {
+      el.currentTime = safe;
+      void el.play().catch(() => {});
+    }
+  }, [isYoutube]);
+
+  // Reset per-source transient UI state and fetch structured highlights when switching sources
+  useEffect(() => {
+    setColorFilter(null);
+    setEditingHighlightId(null);
+    setEditingAnnotationDraft("");
+    setOpenMenuKey(null);
+    setError(null);
+    setPage(Math.max(1, initialPage ?? media.page ?? 1));
+    setLocatedHighlightId(initialHighlightId ?? null);
+    pendingHighlightLocateRef.current = initialHighlightId && initialPage === undefined ? initialHighlightId : null;
+
+    let cancelled = false;
+    void listNoteHighlights(sourceNoteId)
+      .then((items) => {
+        if (cancelled) return;
+        structuredHighlightsRef.current = items;
+        setStructuredHighlights(items);
+        const pendingId = pendingHighlightLocateRef.current;
+        if (pendingId) {
+          const match = items.find((item) => item.id === pendingId);
+          if (match) {
+            if (isPdf && match.page > 0) {
+              setPage(match.page);
+            }
+            setLocatedHighlightId(match.id);
+            setInternalLocateToken((prev) => prev + 1);
+            if (compact) {
+              setCompactTab("reader");
+            }
+          }
+          pendingHighlightLocateRef.current = null;
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        structuredHighlightsRef.current = [];
+        setStructuredHighlights([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Only re-fetch when the source note itself changes; incoming locate props are handled below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceNoteId]);
+
+  useEffect(() => {
+    structuredHighlightsRef.current = structuredHighlights;
+  }, [structuredHighlights]);
+
+  // Sync external locate props (`initialPage`, `initialHighlightId`, `initialTimestamp`, `locateToken`)
+  useEffect(() => {
+    const hasPdfLocate =
+      (initialPage !== undefined && Number.isFinite(initialPage) && initialPage > 0)
+      || Boolean(initialHighlightId)
+      || locateToken !== undefined;
+
+    if (isPdf) {
+      if (!hasPdfLocate) return;
+      let resolvedPage =
+        initialPage !== undefined && Number.isFinite(initialPage) && initialPage > 0
+          ? Math.max(1, Math.floor(initialPage))
+          : undefined;
+
+      if (initialHighlightId) {
+        const match = structuredHighlightsRef.current.find((item) => item.id === initialHighlightId);
+        if (match && match.page > 0) {
+          resolvedPage = resolvedPage ?? match.page;
+          pendingHighlightLocateRef.current = null;
+        } else if (resolvedPage === undefined) {
+          pendingHighlightLocateRef.current = initialHighlightId;
+        } else {
+          pendingHighlightLocateRef.current = null;
+        }
+        setLocatedHighlightId(initialHighlightId);
+      } else {
+        pendingHighlightLocateRef.current = null;
+      }
+
+      if (resolvedPage !== undefined) {
+        setPage(resolvedPage);
+      }
+      setInternalLocateToken((prev) => prev + 1);
+      if (compact) {
+        setCompactTab("reader");
+      }
+      return;
+    }
+
+    if (initialTimestamp !== undefined && Number.isFinite(initialTimestamp) && initialTimestamp >= 0) {
+      seekMediaTo(initialTimestamp);
+    }
+  }, [compact, initialHighlightId, initialPage, initialTimestamp, isPdf, locateToken, seekMediaTo]);
+
+  useEffect(() => {
+    if (isPdf) {
+      setLocationInput(String(page));
+    }
+  }, [isPdf, page]);
+
+  const handleCaptureCurrentTime = () => {
+    const el = videoRef.current ?? audioRef.current;
+    const liveSecs = el ? Math.floor(el.currentTime) : Math.floor(currentTime);
+    setCurrentTime(liveSecs);
+    setLocationInput(formatTimestamp(liveSecs));
+  };
+
+  const pdfHighlights = useMemo<PdfReaderHighlight[]>(() => {
+    return structuredHighlights
+      .filter((item) => item.kind === "text" || item.kind === "area")
+      .map((item) => ({
+        id: item.id,
+        sourceNoteId: item.sourceNoteId,
+        highlightNoteId: item.highlightNoteId,
+        kind: item.kind,
+        page: item.page,
+        color: item.color,
+        quote: item.quote,
+        annotation: extractAnnotationFromHighlightSummary(item),
+        cropAssetSrc: item.cropAssetSrc || undefined,
+        rects: item.kind === "text" ? item.rects : undefined,
+        rect: item.kind === "area" ? item.rects[0] : undefined,
+      }));
+  }, [structuredHighlights]);
+
+  const displayHighlights = useMemo<DisplayHighlight[]>(() => {
+    const items: DisplayHighlight[] = structuredHighlights.map((item) => {
+      const parsedAnnotation = extractAnnotationFromHighlightSummary(item);
+      const quoteLabel = item.quote?.trim();
+      const label = item.kind === "area"
+        ? (item.label && !/^Area highlight$/i.test(item.label) ? item.label : `Area highlight`)
+        : (quoteLabel || item.label || "Highlight");
+      return {
+        key: item.id,
+        highlightId: item.id,
+        noteId: item.highlightNoteId,
+        kind: item.kind,
+        color: item.color,
+        label,
+        annotation: parsedAnnotation,
+        excerpt: parsedAnnotation,
+        cropAssetSrc: item.cropAssetSrc || undefined,
+        page: item.page > 0 ? item.page : undefined,
+        timestampSeconds: item.kind === "timestamp" ? item.timestampSeconds : undefined,
+      };
+    });
+
+    const representedNoteIds = new Set(structuredHighlights.map((item) => item.highlightNoteId));
+    for (const backlink of highlights) {
+      if (representedNoteIds.has(backlink.noteId)) continue;
+      const target = parseLocateTargetFromBacklink(backlink);
+      items.push({
+        key: `legacy-${backlink.noteId}`,
+        noteId: backlink.noteId,
+        label: backlink.label,
+        excerpt: backlink.excerpt,
+        page: target.page,
+        timestampSeconds: target.timestampSeconds,
+      });
+    }
+    return items;
+  }, [highlights, structuredHighlights]);
+
+  const colorCounts = useMemo(() => {
+    const counts: Record<NoteHighlightTone, number> = {
+      yellow: 0,
+      green: 0,
+      blue: 0,
+      pink: 0,
+      purple: 0,
+      orange: 0,
+    };
+    for (const item of displayHighlights) {
+      if (item.color) {
+        counts[item.color] += 1;
+      }
+    }
+    return counts;
+  }, [displayHighlights]);
+
+  const presentTones = useMemo(
+    () => NOTE_HIGHLIGHT_TONES.filter((tone) => colorCounts[tone] > 0),
+    [colorCounts],
+  );
+
+  const effectiveColorFilter = presentTones.length >= 2 && colorFilter && colorCounts[colorFilter] > 0
+    ? colorFilter
+    : null;
+
+  const filteredHighlights = useMemo(() => {
+    if (!effectiveColorFilter) return displayHighlights;
+    return displayHighlights.filter((item) => item.color === effectiveColorFilter);
+  }, [displayHighlights, effectiveColorFilter]);
+
+  const formatHighlightApiError = useCallback((err: unknown, fallback: string) => {
+    const msg = err instanceof Error ? err.message : fallback;
+    if (/not found|\b404\b/i.test(msg)) {
+      return "Highlights API unavailable — please restart the Notespace Go server to apply the latest backend migration.";
+    }
+    return msg;
+  }, []);
+
+  const handleCreateTextHighlight = useCallback(async (input: {
+    page: number;
+    quote: string;
+    rects: NormalizedRect[];
+    color: NoteHighlightTone;
+    annotation?: string;
+    placeOnCanvas?: boolean;
+  }) => {
+    setError(null);
+    try {
+      const result = await createNoteHighlight(sourceNoteId, {
+        kind: "text",
+        page: input.page,
+        quote: input.quote,
+        rects: input.rects,
+        color: input.color,
+        annotation: input.annotation,
+      });
+      store.seed(result.note);
+      if (input.placeOnCanvas) {
+        onPlaceNote?.(result.note.id);
+      }
+      setStructuredHighlights((prev) => (prev.some((h) => h.id === result.highlight.id) ? prev : [...prev, result.highlight]));
+      setLocatedHighlightId(result.highlight.id);
+      onHighlightCreated(result.note);
+    } catch (err) {
+      setError(formatHighlightApiError(err, "Could not save highlight."));
+      throw err;
+    }
+  }, [formatHighlightApiError, onHighlightCreated, onPlaceNote, sourceNoteId, store]);
+
+  const handleCreateAreaHighlight = useCallback(async (input: {
+    page: number;
+    rect: NormalizedRect;
+    cropBlob: Blob;
+    color: NoteHighlightTone;
+    annotation?: string;
+    placeOnCanvas?: boolean;
+  }) => {
+    setError(null);
+    try {
+      const cropFile = new File([input.cropBlob], `area-p${input.page}.png`, { type: "image/png" });
+      const uploaded = await uploadNoteMediaAsset(sourceNoteId, cropFile);
+      const result = await createNoteHighlight(sourceNoteId, {
+        kind: "area",
+        page: input.page,
+        rects: [input.rect],
+        color: input.color,
+        cropAssetSrc: uploaded.src,
+        annotation: input.annotation,
+      });
+      store.seed(result.note);
+      if (input.placeOnCanvas) {
+        onPlaceNote?.(result.note.id);
+      }
+      setStructuredHighlights((prev) => (prev.some((h) => h.id === result.highlight.id) ? prev : [...prev, result.highlight]));
+      setLocatedHighlightId(result.highlight.id);
+      onHighlightCreated(result.note);
+    } catch (err) {
+      setError(formatHighlightApiError(err, "Could not save area highlight."));
+      throw err;
+    }
+  }, [formatHighlightApiError, onHighlightCreated, onPlaceNote, sourceNoteId, store]);
+
+  const handleUpdateHighlightColor = useCallback(async (highlightId: string, color: NoteHighlightTone) => {
+    setError(null);
+    const previous = structuredHighlightsRef.current;
+    setStructuredHighlights((prev) => prev.map((item) => (
+      item.id === highlightId ? { ...item, color } : item
+    )));
+    try {
+      const updated = await updateNoteHighlight(sourceNoteId, highlightId, { color });
+      setStructuredHighlights((prev) => prev.map((item) => (
+        item.id === updated.id ? updated : item
+      )));
+    } catch (err) {
+      setStructuredHighlights(previous);
+      setError(formatHighlightApiError(err, "Could not update highlight color."));
+      throw err;
+    }
+  }, [formatHighlightApiError, sourceNoteId]);
+
+  const handleDeleteHighlight = useCallback(async (highlightId: string) => {
+    setError(null);
+    setDeletingHighlightId(highlightId);
+    const highlightNoteId = structuredHighlightsRef.current.find((item) => item.id === highlightId)?.highlightNoteId;
+    try {
+      await deleteNoteHighlight(sourceNoteId, highlightId);
+      if (highlightNoteId) {
+        notifyEntityEvent({ kind: "card-deleted", noteId: highlightNoteId });
+      }
+      setStructuredHighlights((prev) => prev.filter((item) => item.id !== highlightId));
+      setLocatedHighlightId((prev) => (prev === highlightId ? null : prev));
+      setEditingHighlightId((prev) => (prev === highlightId ? null : prev));
+      setOpenMenuKey((prev) => (prev === highlightId ? null : prev));
+      onHighlightDeleted?.(highlightId);
+    } catch (err) {
+      setError(formatHighlightApiError(err, "Could not delete highlight."));
+      throw err;
+    } finally {
+      setDeletingHighlightId((prev) => (prev === highlightId ? null : prev));
+    }
+  }, [formatHighlightApiError, onHighlightDeleted, sourceNoteId]);
+
+  const handleUpdateHighlightNote = useCallback(async (
+    highlight: Pick<PdfReaderHighlight, "id" | "highlightNoteId">,
+    nextAnnotation: string,
+  ) => {
+    const highlightNoteId =
+      highlight.highlightNoteId
+      ?? structuredHighlightsRef.current.find((item) => item.id === highlight.id)?.highlightNoteId;
+    if (!highlightNoteId) return;
+
+    setError(null);
+    setSavingHighlightNoteId(highlight.id);
+    try {
+      let currentText = store.readDocument(highlightNoteId)?.text;
+      if (currentText === undefined) {
+        const loaded = await getNote(highlightNoteId);
+        store.seed(loaded);
+        if (loaded.deletedAt) {
+          throw new Error("Cannot edit a trashed highlight card.");
+        }
+        currentText = loaded.document.text;
+      }
+      const nextText = updateHighlightNoteAnnotation(currentText, nextAnnotation);
+      store.queue(highlightNoteId, { type: "markdown", text: nextText });
+      await store.flush(highlightNoteId);
+      const refreshed = await listNoteHighlights(sourceNoteId);
+      setStructuredHighlights(refreshed);
+    } catch (err) {
+      setError(formatHighlightApiError(err, "Could not update highlight note."));
+      throw err;
+    } finally {
+      setSavingHighlightNoteId((prev) => (prev === highlight.id ? null : prev));
+    }
+  }, [formatHighlightApiError, sourceNoteId, store]);
+
+  const handleLocateHighlight = useCallback((item: DisplayHighlight) => {
+    if (isPdf) {
+      if (item.page !== undefined) {
+        setPage(item.page);
+      }
+      setLocatedHighlightId(item.highlightId ?? null);
+      setInternalLocateToken((prev) => prev + 1);
+      if (compact) {
+        setCompactTab("reader");
+      }
+      return;
+    }
+    if (item.timestampSeconds !== undefined) {
+      seekMediaTo(item.timestampSeconds);
+    }
+  }, [compact, isPdf, seekMediaTo]);
+
+  const handleHighlightPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>, noteId: string, label: string) => {
+    if (event.button !== 0 || !onPlaceNote) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dragging = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const distance = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
+      if (!dragging && distance >= 6) {
+        dragging = true;
+      }
+      if (dragging) {
+        setDragGhost({ noteId, label, x: moveEvent.clientX, y: moveEvent.clientY });
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      setDragGhost(null);
+    };
+
+    const onUp = (upEvent: PointerEvent) => {
+      cleanup();
+      setDragGhost(null);
+      if (!dragging) return;
+      const target = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+      if (target instanceof Element && target.closest("[data-notespace-canvas-surface]")) {
+        onPlaceNote(noteId, { clientPoint: { x: upEvent.clientX, y: upEvent.clientY } });
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }, [onPlaceNote]);
+
+  const handleCardPointerDown = useCallback((
+    event: ReactPointerEvent<HTMLElement>,
+    noteId: string,
+    label: string,
+    onDragStart: () => void,
+    onDragFinish: (didDrag: boolean) => void,
+  ) => {
+    if (event.button !== 0 || !onPlaceNote) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dragging = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const distance = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
+      if (!dragging && distance >= 6) {
+        dragging = true;
+        onDragStart();
+      }
+      if (dragging) {
+        setDragGhost({ noteId, label, x: moveEvent.clientX, y: moveEvent.clientY });
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      setDragGhost(null);
+      onDragFinish(false);
+    };
+
+    const onUp = (upEvent: PointerEvent) => {
+      cleanup();
+      setDragGhost(null);
+      const didDrag = dragging;
+      onDragFinish(didDrag);
+      if (!didDrag) return;
+      const target = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+      if (target instanceof Element && target.closest("[data-notespace-canvas-surface]")) {
+        onPlaceNote(noteId, { clientPoint: { x: upEvent.clientX, y: upEvent.clientY } });
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }, [onPlaceNote]);
+
+  const handleSaveHighlight = async () => {
+    const trimmedQuote = quote.trim();
+    if (!trimmedQuote || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const parsedTimestamp = !isPdf && locationInput.trim()
+        ? parseTimestampSeconds(locationInput.trim())
+        : null;
+
+      const result = await createNoteHighlight(sourceNoteId, {
+        kind: "timestamp",
+        timestampSeconds: parsedTimestamp ?? 0,
+        quote: trimmedQuote,
+        annotation: annotation.trim() || undefined,
+        color: "yellow",
+      });
+      store.seed(result.note);
+      setStructuredHighlights((prev) => (prev.some((h) => h.id === result.highlight.id) ? prev : [...prev, result.highlight]));
+      onHighlightCreated(result.note);
+      setQuote("");
+      setAnnotation("");
+    } catch (err) {
+      setError(formatHighlightApiError(err, "Could not save highlight card."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const basePdfSrc = media.src.split("#")[0];
+  const effectiveLocateToken = (locateToken ?? 0) + internalLocateToken;
+  const effectiveSplitTab: SplitPaneTab = splitTab === "notes" && notesSlot ? "notes" : "highlights";
+  const effectiveCompactTab: CompactPdfTab = compactTab === "notes" && !notesSlot ? "reader" : compactTab;
+  const placeHighlightAction = onPlaceNote
+    ? (noteId: string) => onPlaceNote(noteId)
+    : onPlaceOnWorkspace;
+
+  const renderPdfReader = () => (
+    <PdfInteractiveReader
+      src={basePdfSrc}
+      sourceNoteId={sourceNoteId}
+      sourceTitle={sourceTitle}
+      page={page}
+      onPageChange={setPage}
+      highlights={pdfHighlights}
+      locatedHighlightId={locatedHighlightId}
+      locateToken={effectiveLocateToken}
+      compact={compact}
+      canPlaceOnCanvas={Boolean(onPlaceNote)}
+      hasExplicitInitialPage={initialPage !== undefined}
+      headerLeftSlot={layout === "split" ? headerLeftSlot : undefined}
+      headerRightSlot={layout === "split" ? headerRightSlot : undefined}
+      onCreateTextHighlight={handleCreateTextHighlight}
+      onCreateAreaHighlight={handleCreateAreaHighlight}
+      onSelectHighlight={(highlight) => setLocatedHighlightId(highlight.id)}
+      onUpdateHighlightColor={handleUpdateHighlightColor}
+      onUpdateHighlightNote={handleUpdateHighlightNote}
+      onDeleteHighlight={handleDeleteHighlight}
+      onOpenHighlightCard={onOpenCard}
+      onPlaceHighlightOnCanvas={onPlaceNote ? (noteId) => onPlaceNote(noteId) : undefined}
+      onDragHighlightPointerDown={onPlaceNote ? handleHighlightPointerDown : undefined}
+    />
+  );
+
+  const renderColorFilterRow = () => {
+    if (!isPdf || presentTones.length < 2) return null;
+    return (
+      <div
+        role="group"
+        aria-label="Filter highlights by color"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <button
+          type="button"
+          aria-pressed={effectiveColorFilter === null}
+          onClick={() => setColorFilter(null)}
+          className={cn(
+            "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs font-medium transition-colors",
+            effectiveColorFilter === null
+              ? "border-accent bg-tint text-accent"
+              : "border-line bg-canvas text-muted hover:text-ink",
+          )}
+        >
+          <span>All</span>
+          <span className="tabular-nums opacity-75">{displayHighlights.length}</span>
+        </button>
+        {presentTones.map((tone) => {
+          const swatch = PDF_HIGHLIGHT_SWATCHES[tone];
+          const count = colorCounts[tone];
+          const isActive = effectiveColorFilter === tone;
+          return (
+            <button
+              key={tone}
+              type="button"
+              aria-label={`Filter by ${swatch.label} (${count})`}
+              aria-pressed={isActive}
+              title={`${swatch.label} (${count})`}
+              onClick={() => setColorFilter((prev) => (prev === tone ? null : tone))}
+              className={cn(
+                "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-xs font-medium tabular-nums transition-colors",
+                isActive
+                  ? "border-accent bg-tint text-accent"
+                  : "border-line bg-canvas text-muted hover:text-ink",
+              )}
+            >
+              <span
+                className="size-2.5 shrink-0 rounded-full border"
+                style={{ backgroundColor: swatch.swatch, borderColor: swatch.border }}
+                aria-hidden="true"
+              />
+              <span>{count}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderHighlightsList = (showHeading: boolean) => (
+    <div className="space-y-2.5">
+      {showHeading && (
+        <div className="flex items-center justify-between">
+          <h3 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted">
+            Highlights ({displayHighlights.length})
+          </h3>
+        </div>
+      )}
+
+      {error && isPdf && (
+        <div role="alert" className="rounded-md border border-danger/30 bg-canvas px-2.5 py-1.5 text-xs text-danger">
+          {error}
+        </div>
+      )}
+
+      {renderColorFilterRow()}
+
+      {displayHighlights.length === 0 ? (
+        <p className="m-0 rounded-lg border border-dashed border-line px-3 py-4 text-center text-xs text-muted">
+          {isPdf
+            ? "Select text or drag an area on the PDF to create a highlight card."
+            : "No highlights captured from this source yet."}
+        </p>
+      ) : filteredHighlights.length === 0 ? (
+        <p className="m-0 rounded-lg border border-dashed border-line px-3 py-4 text-center text-xs text-muted">
+          No highlights match this color filter.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {filteredHighlights.map((highlight) => {
+            const canLocate = isPdf
+              ? (highlight.page !== undefined || Boolean(highlight.highlightId))
+              : highlight.timestampSeconds !== undefined;
+            const isLocated = Boolean(highlight.highlightId && locatedHighlightId === highlight.highlightId);
+            const isEditingNote = Boolean(highlight.highlightId && editingHighlightId === highlight.highlightId);
+            const isSavingNote = Boolean(highlight.highlightId && savingHighlightNoteId === highlight.highlightId);
+            const isDeleting = Boolean(highlight.highlightId && deletingHighlightId === highlight.highlightId);
+
+            return (
+              <HighlightListItem
+                key={highlight.key}
+                highlight={highlight}
+                compact={compact}
+                isSplit={layout === "split"}
+                canLocate={canLocate}
+                isLocated={isLocated}
+                isEditingNote={isEditingNote}
+                editingAnnotationDraft={editingAnnotationDraft}
+                isSavingNote={isSavingNote}
+                isDeleting={isDeleting}
+                menuOpen={openMenuKey === highlight.key}
+                canDragToCanvas={Boolean(onPlaceNote)}
+                onToggleMenu={() => setOpenMenuKey((prev) => (prev === highlight.key ? null : highlight.key))}
+                onCloseMenu={() => setOpenMenuKey((prev) => (prev === highlight.key ? null : prev))}
+                onLocate={handleLocateHighlight}
+                onStartEditNote={(target) => {
+                  if (!target.highlightId) return;
+                  setEditingHighlightId(target.highlightId);
+                  setEditingAnnotationDraft(target.annotation ?? "");
+                }}
+                onChangeAnnotationDraft={setEditingAnnotationDraft}
+                onCancelEditNote={() => setEditingHighlightId(null)}
+                onSaveEditNote={(target) => {
+                  if (!target.highlightId) return;
+                  void handleUpdateHighlightNote(
+                    { id: target.highlightId, highlightNoteId: target.noteId },
+                    editingAnnotationDraft,
+                  ).then(() => setEditingHighlightId(null)).catch(() => undefined);
+                }}
+                onPlaceCard={placeHighlightAction}
+                onOpenCard={onOpenCard}
+                onDeleteHighlight={handleDeleteHighlight}
+                onCardPointerDown={onPlaceNote ? handleCardPointerDown : undefined}
+              />
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderDragGhost = () => (
+    dragGhost ? (
+      <div
+        className="pointer-events-none fixed z-[var(--z-popover)] w-52 rounded-lg border border-accent bg-surface p-2.5"
+        style={{ left: dragGhost.x + 12, top: dragGhost.y + 12 }}
+      >
+        <div className="truncate text-xs font-semibold text-ink">
+          {dragGhost.label}
+        </div>
+        <div className="text-xs text-muted">Drop on Canvas to place linked</div>
+      </div>
+    ) : null
+  );
+
+  // Full-Page Heptabase Split PDF Workspace
+  if (isPdf && layout === "split") {
+    return (
+      <div className="flex h-full min-h-0 w-full overflow-hidden">
+        <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+          {renderPdfReader()}
+          {rightPaneCollapsed && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={() => setRightPaneCollapsed(false)}
+              aria-label="Open Highlights panel"
+              className="absolute top-12 right-3 z-20"
+            >
+              <PanelRightOpen className="size-3.5" aria-hidden="true" />
+              <span>Highlights ({displayHighlights.length})</span>
+            </Button>
+          )}
+        </div>
+
+        {!rightPaneCollapsed && (
+          <aside
+            aria-label="PDF highlights and notes"
+            className="flex h-full w-[300px] max-w-[36%] shrink-0 flex-col border-l border-line bg-surface"
+          >
+            <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-line px-2">
+              <div
+                role="tablist"
+                aria-label="PDF workspace side pane"
+                className="flex min-w-0 items-center gap-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveSplitTab === "highlights"}
+                  onClick={() => setSplitTab("highlights")}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                    effectiveSplitTab === "highlights"
+                      ? "bg-tint text-accent"
+                      : "text-muted hover:bg-tint hover:text-ink",
+                  )}
+                >
+                  Highlights ({displayHighlights.length})
+                </button>
+                {notesSlot && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveSplitTab === "notes"}
+                    onClick={() => setSplitTab("notes")}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                      effectiveSplitTab === "notes"
+                        ? "bg-tint text-accent"
+                        : "text-muted hover:bg-tint hover:text-ink",
+                    )}
+                  >
+                    Notes
+                  </button>
+                )}
+              </div>
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label="Collapse side panel"
+                title="Collapse side panel"
+                onClick={() => setRightPaneCollapsed(true)}
+              >
+                <PanelRightClose className="size-3.5" aria-hidden="true" />
+              </IconButton>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar">
+              {effectiveSplitTab === "notes" && notesSlot ? (
+                notesSlot
+              ) : (
+                renderHighlightsList(false)
+              )}
+            </div>
+          </aside>
+        )}
+
+        {renderDragGhost()}
+      </div>
+    );
+  }
+
+  // Compact PDF Workspace (Side Cards next to Whiteboard)
+  if (isPdf && compact) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div
+          role="tablist"
+          aria-label="PDF side card views"
+          className="flex h-8 shrink-0 items-center gap-1 border-b border-line bg-surface"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveCompactTab === "reader"}
+            onClick={() => setCompactTab("reader")}
+            className={cn(
+              "relative flex h-full items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+              effectiveCompactTab === "reader"
+                ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent"
+                : "text-muted hover:text-ink",
+            )}
+          >
+            Reader
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveCompactTab === "highlights"}
+            onClick={() => setCompactTab("highlights")}
+            className={cn(
+              "relative flex h-full items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+              effectiveCompactTab === "highlights"
+                ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent"
+                : "text-muted hover:text-ink",
+            )}
+          >
+            Highlights ({displayHighlights.length})
+          </button>
+          {notesSlot && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveCompactTab === "notes"}
+              onClick={() => setCompactTab("notes")}
+              className={cn(
+                "relative flex h-full items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+                effectiveCompactTab === "notes"
+                  ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent"
+                  : "text-muted hover:text-ink",
+              )}
+            >
+              Notes
+            </button>
+          )}
+        </div>
+
+        {effectiveCompactTab === "reader" && (
+          <div className="flex h-[calc(100vh-148px)] min-h-[420px] flex-1 flex-col overflow-hidden">
+            <div className="min-h-0 flex-1 overflow-hidden">
+              {renderPdfReader()}
+            </div>
+            {error && (
+              <p role="alert" className="m-0 shrink-0 border-t border-line bg-surface px-2.5 py-1.5 text-xs text-danger">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+
+        {effectiveCompactTab === "highlights" && (
+          <div className="pt-2.5">
+            {renderHighlightsList(false)}
+          </div>
+        )}
+
+        {effectiveCompactTab === "notes" && (
+          <div className="pt-2.5">
+            {notesSlot}
+          </div>
+        )}
+
+        {renderDragGhost()}
+      </div>
+    );
+  }
+
+  // Stacked fallback (non-PDF video/audio/YouTube sources, or non-compact stacked PDF)
+  return (
+    <div className={compact ? "space-y-3" : "space-y-5"}>
+      {/* Primary Media Reader */}
+      <div className="space-y-2.5">
+        {isPdf && (
+          <div className="h-[70vh] min-h-[520px] overflow-hidden rounded-lg border border-line">
+            {renderPdfReader()}
+          </div>
+        )}
+
+        {isYoutube && media.youtubeId && (
+          <div className="overflow-hidden rounded-lg border border-line bg-canvas">
+            <div className="aspect-video w-full">
+              <iframe
+                key={ytSeek.key}
+                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(media.youtubeId)}?start=${ytSeek.start}`}
+                title={sourceTitle}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+                className="h-full w-full border-0"
+              />
+            </div>
+          </div>
+        )}
+
+        {media.mediaType === "video" && (
+          <video
+            ref={videoRef}
+            controls
+            preload="metadata"
+            src={media.src}
+            onLoadedMetadata={() => {
+              if (startSecs > 0 && videoRef.current) {
+                videoRef.current.currentTime = startSecs;
+              }
+            }}
+            onTimeUpdate={() => {
+              if (videoRef.current) setCurrentTime(Math.floor(videoRef.current.currentTime));
+            }}
+            className={cn(
+              "w-full rounded-lg border border-line bg-canvas",
+              compact ? "max-h-[260px]" : "max-h-[420px]",
+            )}
+          />
+        )}
+
+        {media.mediaType === "audio" && (
+          <div className="rounded-lg border border-line bg-surface p-3">
+            <audio
+              ref={audioRef}
+              controls
+              preload="metadata"
+              src={media.src}
+              onLoadedMetadata={() => {
+                if (startSecs > 0 && audioRef.current) {
+                  audioRef.current.currentTime = startSecs;
+                }
+              }}
+              onTimeUpdate={() => {
+                if (audioRef.current) setCurrentTime(Math.floor(audioRef.current.currentTime));
+              }}
+              className="w-full"
+            />
+          </div>
+        )}
+
+        {!isPdf && (
+          <div className="flex items-center justify-between gap-2 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5 font-mono">
+              <Clock className="size-3.5" aria-hidden="true" />
+              <span>{formatTimestamp(currentTime)}</span>
+            </span>
+            {!isYoutube && (
+              <Button type="button" variant="secondary" size="xs" onClick={handleCaptureCurrentTime}>
+                Capture current time
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Capture Highlight Panel (Video & Audio timestamp capture) */}
+      {!isPdf && (
+        <div className={cn("space-y-3 rounded-lg border border-line bg-surface", compact ? "p-3" : "p-4")}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
+              <BookmarkPlus className="size-4 text-accent" aria-hidden="true" />
+              <span>Capture Highlight</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-muted">Timestamp</span>
+              <Input
+                inputSize="sm"
+                value={locationInput}
+                onChange={(event) => setLocationInput(event.target.value)}
+                placeholder="00:00"
+                className="w-24 font-mono"
+                aria-label="Highlight timestamp"
+              />
+            </div>
+          </div>
+
+          <textarea
+            rows={compact ? 2 : 3}
+            value={quote}
+            onChange={(event) => setQuote(event.target.value)}
+            placeholder="Paste or type a quote from this source..."
+            className="w-full resize-y rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none placeholder:text-muted focus:border-accent"
+          />
+
+          <Input
+            inputSize="sm"
+            value={annotation}
+            onChange={(event) => setAnnotation(event.target.value)}
+            placeholder="Add an annotation or note (optional)..."
+          />
+
+          {error && <p className="m-0 text-xs text-danger">{error}</p>}
+
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={!quote.trim() || saving}
+              onClick={() => {
+                void handleSaveHighlight();
+              }}
+            >
+              {saving ? "Saving..." : "Save Highlight Card"}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Source Highlights List */}
+      {renderHighlightsList(true)}
+
+      {renderDragGhost()}
+    </div>
+  );
+}

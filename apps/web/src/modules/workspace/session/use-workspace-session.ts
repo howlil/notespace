@@ -1,7 +1,14 @@
 import { useCallback, useRef, useState } from "react";
 import type { WorkspaceContent, Snapshot } from "../../../entities/workspace";
 import type { GranularConflictDraft } from "../model/conflict";
-import { acknowledgeCanvasSnapshot, applyCanvasSnapshot, isStaleWorkspaceCanvasVersion } from "../model/workspace-session-state";
+import {
+  acknowledgeCanvasSnapshot,
+  advanceCanvasVersion,
+  applyCanvasSnapshot,
+  hasUnpersistedCanvasEdits,
+  isStaleWorkspaceCanvasVersion,
+  sameCanvasSnapshot,
+} from "../model/workspace-session-state";
 import { useGranularWorkspaceAutosave } from "./use-granular-workspace-autosave";
 import { getWorkspaceCanvas, type CanvasState } from "../../../platform/api/workspace-api";
 
@@ -23,6 +30,7 @@ export function useWorkspaceSession({
   const canvasExport = useRef<(() => string) | null>(null);
 
   const touch = useCallback(() => setRevision((value) => value + 1), []);
+  const getCanvasVersion = useCallback(() => identity.current.canvasVersion, []);
 
   const registerCanvasExport = useCallback((read: () => string) => {
     canvasExport.current = read;
@@ -46,9 +54,9 @@ export function useWorkspaceSession({
   }, []);
 
   const onCanvasSaved = useCallback((saved: CanvasState) => {
-    identity.current.canvasVersion = saved.version;
+    identity.current.canvasVersion = advanceCanvasVersion(identity.current.canvasVersion, saved.version);
     const next = acknowledgeCanvasSnapshot(current.current, saved.canvas);
-    if (JSON.stringify(next.canvas) !== JSON.stringify(current.current.canvas)) {
+    if (!sameCanvasSnapshot(next.canvas, current.current.canvas)) {
       current.current = next;
     }
     touch();
@@ -74,18 +82,31 @@ export function useWorkspaceSession({
   });
 
   const acknowledgeCanvas = useCallback((saved: CanvasState) => {
-    identity.current.canvasVersion = Math.max(identity.current.canvasVersion, saved.version);
+    const nextVersion = advanceCanvasVersion(identity.current.canvasVersion, saved.version);
+    identity.current.canvasVersion = nextVersion;
     const next = acknowledgeCanvasSnapshot(current.current, saved.canvas);
     current.current = next;
-    if (!rebaseVersion(saved.version)) {
-      const hasUnpersistedLocalEdits = JSON.stringify(next.canvas) !== JSON.stringify(saved.canvas);
-      acknowledgeExternalVersion(saved.version, hasUnpersistedLocalEdits ? next.canvas : undefined);
+    if (!rebaseVersion(nextVersion)) {
+      const hasUnpersistedLocalEdits = hasUnpersistedCanvasEdits(next.canvas, saved.canvas);
+      // Always rebase any queued pending snapshot and advance the autosave version
+      // first so an in-flight save cannot regress the version or resurrect removed items.
+      acknowledgeExternalVersion(nextVersion, next.canvas);
       if (!hasUnpersistedLocalEdits) {
-        void recoverCanvas(saved.version).catch(() => {});
+        void recoverCanvas(nextVersion).catch(() => {});
       }
     }
+    touch();
     return current.current.canvas;
-  }, [acknowledgeExternalVersion, rebaseVersion, recoverCanvas]);
+  }, [acknowledgeExternalVersion, rebaseVersion, recoverCanvas, touch]);
+
+  const flushCanvas = useCallback(async (): Promise<boolean> => {
+    try {
+      await flushGranular();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [flushGranular]);
 
   const flushAll = useCallback(async () => {
     await flushRegisteredAuthoring();
@@ -99,14 +120,17 @@ export function useWorkspaceSession({
 
   const retryConflict = useCallback(async () => {
     const latest = await getWorkspaceCanvas(workspaceId);
+    identity.current.canvasVersion = advanceCanvasVersion(identity.current.canvasVersion, latest.version);
     current.current = acknowledgeCanvasSnapshot(current.current, latest.canvas);
     touch();
-    await recoverCanvas(latest.version, current.current.canvas);
+    await recoverCanvas(identity.current.canvasVersion, current.current.canvas);
   }, [recoverCanvas, touch, workspaceId]);
 
   const useSavedCanvas = useCallback(async () => {
     const latest = await getWorkspaceCanvas(workspaceId);
-    await recoverCanvas(latest.version);
+    const nextVersion = advanceCanvasVersion(identity.current.canvasVersion, latest.version);
+    await recoverCanvas(nextVersion);
+    identity.current.canvasVersion = nextVersion;
     current.current = applyCanvasSnapshot(current.current, latest.canvas);
     touch();
   }, [recoverCanvas, touch, workspaceId]);
@@ -153,9 +177,10 @@ export function useWorkspaceSession({
   return {
     current,
     canvasVersion: identity.current.canvasVersion,
-    getCanvasVersion: () => identity.current.canvasVersion,
+    getCanvasVersion,
     status,
     dirty: granularDirty,
+    flushCanvas,
     flushAll,
     registerAuthoringFlush,
     reconcileWorkspace,

@@ -24,6 +24,11 @@ type UseCanvasSectionsParams = {
   setSelectedElementCount?: (count: number) => void;
   setSelectedElementId?: (id: string | null) => void;
   emitSnapshot?: (elements: readonly OrderedExcalidrawElement[], state: AppState) => void;
+  onTurnSectionIntoSubWorkspace?: (
+    frameId: string,
+    sectionTitle: string,
+    memberElements: readonly OrderedExcalidrawElement[],
+  ) => Promise<string | null>;
 };
 
 export function useCanvasSections({
@@ -36,6 +41,7 @@ export function useCanvasSections({
   setSelectedElementCount,
   setSelectedElementId,
   emitSnapshot,
+  onTurnSectionIntoSubWorkspace,
 }: UseCanvasSectionsParams) {
   const commitScene = useCallback((
     api: ExcalidrawImperativeAPI,
@@ -183,32 +189,17 @@ export function useCanvasSections({
     return true;
   }, [apiRef, commitScene]);
 
-  const insertWorkspaceShortcut = useCallback((targetWorkspaceId: string): string | null => {
-    if (!targetWorkspaceId.trim()) return null;
-    const api = apiRef.current;
-    if (!api) return null;
-
-    const state = api.getAppState();
-    const allElements = api.getSceneElementsIncludingDeleted();
-    const width = 240;
-    const height = 112;
-    const placement = notePlacement({
-      viewportWidth: surfaceRef?.current?.clientWidth || state.width || 960,
-      viewportHeight: surfaceRef?.current?.clientHeight || state.height || 640,
-      zoom: state.zoom.value || 1,
-      scrollX: state.scrollX,
-      scrollY: state.scrollY,
-      width,
-      height,
-      occupied: allElements,
-    });
-
+  const createWorkspaceShortcutElement = useCallback((
+    x: number,
+    y: number,
+    targetWorkspaceId: string,
+  ): OrderedExcalidrawElement | null => {
     const skeleton: ExcalidrawElementSkeleton = {
       type: "rectangle",
-      x: placement.x,
-      y: placement.y,
-      width,
-      height,
+      x,
+      y,
+      width: 240,
+      height: 112,
       strokeColor: dark ? "#68707a" : "#b8bec7",
       backgroundColor: dark ? "#25282d" : "#ffffff",
       fillStyle: "solid",
@@ -221,12 +212,65 @@ export function useCanvasSections({
     const provisional = converted[0];
     if (!provisional) return null;
 
-    const shortcutElement = newElementWith(provisional, {
+    return newElementWith(provisional, {
       customData: withCanvasWorkspaceShortcut(provisional.customData, { targetWorkspaceId }),
     });
+  }, [dark]);
+
+  const insertWorkspaceShortcut = useCallback((targetWorkspaceId: string): string | null => {
+    if (!targetWorkspaceId.trim()) return null;
+    const api = apiRef.current;
+    if (!api) return null;
+
+    const state = api.getAppState();
+    const allElements = api.getSceneElementsIncludingDeleted();
+    const placement = notePlacement({
+      viewportWidth: surfaceRef?.current?.clientWidth || state.width || 960,
+      viewportHeight: surfaceRef?.current?.clientHeight || state.height || 640,
+      zoom: state.zoom.value || 1,
+      scrollX: state.scrollX,
+      scrollY: state.scrollY,
+      width: 240,
+      height: 112,
+      occupied: allElements,
+    });
+
+    const shortcutElement = createWorkspaceShortcutElement(placement.x, placement.y, targetWorkspaceId);
+    if (!shortcutElement) return null;
     commitScene(api, [...allElements, shortcutElement], { [shortcutElement.id]: true });
     return shortcutElement.id;
-  }, [apiRef, commitScene, dark, surfaceRef]);
+  }, [apiRef, commitScene, createWorkspaceShortcutElement, surfaceRef]);
+
+  const turnSectionIntoSubWorkspace = useCallback(async (frameId: string): Promise<string | null> => {
+    if (!onTurnSectionIntoSubWorkspace) return null;
+    const api = apiRef.current;
+    if (!api) return null;
+
+    const allElements = api.getSceneElementsIncludingDeleted();
+    const frame = allElements.find((element) => element.id === frameId && !element.isDeleted && isFrameElement(element));
+    if (!frame) return null;
+
+    const members = allElements.filter((element) => !element.isDeleted && element.frameId === frameId);
+    const sectionTitle = ("name" in frame && typeof frame.name === "string" ? frame.name.trim() : "") || "Section";
+    const workspaceId = await onTurnSectionIntoSubWorkspace(frameId, sectionTitle, members);
+    if (!workspaceId) return null;
+
+    const latestApi = apiRef.current;
+    if (!latestApi) return null;
+    const shortcutElement = createWorkspaceShortcutElement(frame.x, frame.y, workspaceId);
+    if (!shortcutElement) return null;
+
+    const memberIds = new Set(members.map((member) => member.id));
+    const latestElements = latestApi.getSceneElementsIncludingDeleted();
+    const nextElements = latestElements.map((element) => (
+      element.id === frameId || memberIds.has(element.id)
+        ? newElementWith(element, { isDeleted: true })
+        : element
+    )) as OrderedExcalidrawElement[];
+
+    commitScene(latestApi, [...nextElements, shortcutElement], { [shortcutElement.id]: true });
+    return workspaceId;
+  }, [apiRef, commitScene, createWorkspaceShortcutElement, onTurnSectionIntoSubWorkspace]);
 
   return {
     createSectionAroundSelection,
@@ -235,5 +279,6 @@ export function useCanvasSections({
     ungroupSection,
     syncElementFrameMembership,
     insertWorkspaceShortcut,
+    turnSectionIntoSubWorkspace,
   };
 }

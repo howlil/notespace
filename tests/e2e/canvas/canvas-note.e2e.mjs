@@ -871,10 +871,10 @@ test("read-mode checklist and toggle stay interactive without editing and Delete
   }
 });
 
-test("Note supports Expand modal, Info & backlinks, and the Place existing picker", { timeout: 180_000 }, async () => {
+test("Note supports Side Panel editing, Info & backlinks, and Cards library placement via Right Dock", { timeout: 180_000 }, async () => {
   const token = `Slice23${Date.now()}`;
-  const workspaceA = await createWorkspace(`Note Modal A ${token}`);
-  const workspaceB = await createWorkspace(`Note Modal B ${token}`);
+  const workspaceA = await createWorkspace(`Note Dock A ${token}`);
+  const workspaceB = await createWorkspace(`Note Dock B ${token}`);
   try {
     await openWorkspace(workspaceA.id);
     const sourceNoteId = await createNoteOnCanvas(workspaceA.id);
@@ -903,40 +903,44 @@ test("Note supports Expand modal, Info & backlinks, and the Place existing picke
     const sourceEl = elements.find((candidate) => candidate.customData.notespaceNote.noteId === sourceNoteId);
     const linkedEl = elements.find((candidate) => candidate.customData.notespaceNote.noteId === linkedNoteId);
 
-    await click(role("menuitem", "Expand", { exact: true, scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
-    await visible("[data-note-focus-modal]");
-    await visible("[data-note-focus-modal] .cm-content");
+    await click(role("menuitem", "Open in Side Panel", { exact: true, scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
+    const sideCardsDrawer = "[data-notespace-right-drawer='sidecards']";
+    await visible(sideCardsDrawer);
+    await click(`${sideCardsDrawer} button[aria-label="Edit card"]`);
+    await visible(`${sideCardsDrawer} .cm-content`);
     await expectCount(`${card} .cm-content`, 0);
 
-    await click("[data-note-focus-modal] .cm-content");
+    await click(`${sideCardsDrawer} .cm-content`);
     await press("Control+End");
-    await typeText(" modal-edit");
+    await typeText(" side-panel-edit");
     await waitSaved();
-    await click(role("button", "Close focused Note"));
-    await expectCount("[data-note-focus-modal]", 0);
-    await containsText(`[data-note-element="${sourceEl.id}"]`, "modal-edit");
+    await click(`${sideCardsDrawer} button[aria-label="Finish editing"]`);
+    await expectCount(`${sideCardsDrawer} .cm-content`, 0);
+    await containsText(`[data-note-element="${sourceEl.id}"]`, "side-panel-edit");
 
     await click(role("menuitem", "Info & backlinks", { exact: true, scope: await openNoteMenu(`[data-note-element="${linkedEl.id}"]`) }));
-    await visible("[data-note-info-popover]");
-    await containsText("[data-note-info-popover]", workspaceA.title);
-    await containsText("[data-note-info-popover]", primaryHeading);
-    await click(role("button", "Close Note info"));
-    await expectCount("[data-note-info-popover]", 0);
+    const infoDrawer = "[data-notespace-right-drawer='info']";
+    await visible(infoDrawer);
+    await containsText(infoDrawer, workspaceA.title);
+    await containsText(infoDrawer, primaryHeading);
+    await click(role("button", "Close right drawer", { exact: true }));
+    await expectCount("[data-notespace-right-drawer]", 0);
 
     await openWorkspace(workspaceB.id);
     await expectCount(card, 0);
-    await createNoteOnCanvas(workspaceB.id);
-    await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
-    await click(role("menuitem", "Place existing Note", { exact: true, scope: await openNoteMenu(card) }));
-    await visible("[data-note-picker-popover]");
-    await fill(ariaLabel("Search Notes to place"), primaryHeading);
-    // The picker clears its options while a search is in flight and then re-renders them.
-    // Wait for the filtered ready summary so the option click targets the final list, not a replaced node.
-    await containsText("[data-note-picker-popover]", "1 Note");
-    await expectCount(`[aria-label="Loading Notes"]`, 0);
-    await click(role("option", new RegExp(primaryHeading)));
-    await expectCount(card, 2);
+    await click(role("button", "Toggle side panel", { exact: true }));
+    await visible("[data-notespace-right-rail]");
+    await click('[data-right-rail-mode="library"]');
+    const libDrawer = "[data-notespace-right-drawer='library']";
+    await visible(libDrawer);
+    await click(role("tab", "All", { exact: true }));
+    await fill(ariaLabel("Search cards"), primaryHeading);
+    const drawerCard = `${libDrawer} [data-note-card-id="${sourceNoteId}"]`;
+    await visible(drawerCard);
+    await click(drawerCard);
+    await visible(sideCardsDrawer);
+    await click(role("button", `Place ${primaryHeading}`, { exact: true, scope: sideCardsDrawer }));
+    await expectCount(card, 1);
     await waitFor(async () => (await canvasNoteIds(workspaceB.id)).includes(sourceNoteId), "Placed existing Note persists on Workspace B");
     await waitSaved();
   } finally {

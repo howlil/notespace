@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import type { Workspace } from "../../entities/workspace";
@@ -23,18 +23,20 @@ import { useWorkspaceAuthoring } from "../../modules/workspace";
 type Props = {
   workspace: Workspace;
   workspaceTitles?: Record<string, string>;
+  workspaceParents?: Record<string, string | null>;
   focusNoteId?: string;
   focusBlockId?: string;
   focusSectionId?: string;
   focusNonce?: string;
 };
 
-export function WorkspacePage({ workspace, workspaceTitles, focusNoteId, focusBlockId, focusSectionId, focusNonce }: Props) {
+export function WorkspacePage({ workspace, workspaceTitles, workspaceParents, focusNoteId, focusBlockId, focusSectionId, focusNonce }: Props) {
   return (
     <WorkspaceAuthoringSession
       key={workspace.id}
       workspace={workspace}
       workspaceTitles={workspaceTitles}
+      workspaceParents={workspaceParents}
       focusNoteId={focusNoteId}
       focusBlockId={focusBlockId}
       focusSectionId={focusSectionId}
@@ -55,9 +57,19 @@ function CanvasBreadcrumb({
   const ancestors = workspace.ancestors ?? [];
   const { leading, collapsed, trailing } = collapseAncestors(ancestors, 2);
 
+  const handleAncestorClick = (
+    event: MouseEvent<HTMLAnchorElement>,
+    item: { id: string; title: string },
+    closePopover = false,
+  ) => {
+    if (closePopover) setOpen(false);
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.button !== 0) return;
+    openWorkspaceFromCanvas(item.id, item.title, false, { replaceCurrentTab: true });
+  };
+
   return (
     <div
-      className="pointer-events-auto absolute top-0 z-10 flex h-8 max-w-[calc(100%-160px)] items-center gap-1 bg-transparent px-0.5 text-[12px] text-muted max-[760px]:left-11"
+      className="pointer-events-auto absolute top-0 z-10 flex h-10 max-w-[calc(100%-160px)] items-center gap-1 bg-transparent px-0.5 text-sm text-muted max-[760px]:left-11"
       style={{ left: "calc(12px + var(--desktop-top-left-inset, 0px))" }}
     >
       <TabHistoryControls />
@@ -68,7 +80,7 @@ function CanvasBreadcrumb({
           search={{}}
           className="shrink-0 rounded px-1 py-0.5 text-muted transition-colors hover:bg-ink/[0.06] hover:text-ink"
         >
-          Workspace Map
+          Map
         </Link>
       {leading.map((item) => (
         <span key={item.id} className="flex min-w-0 items-center gap-0.5">
@@ -77,6 +89,7 @@ function CanvasBreadcrumb({
             to="/workspaces/$workspaceId"
             params={{ workspaceId: item.id }}
             search={{ noteId: undefined }}
+            onClick={(event) => handleAncestorClick(event, item)}
             className="max-w-[140px] truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-tint hover:text-ink"
           >
             {item.title}
@@ -113,8 +126,8 @@ function CanvasBreadcrumb({
                   to="/workspaces/$workspaceId"
                   params={{ workspaceId: item.id }}
                   search={{ noteId: undefined }}
-                  onClick={() => setOpen(false)}
-                  className="truncate rounded-md px-2 py-1 text-[12px] text-ink hover:bg-tint hover:text-accent"
+                  onClick={(event) => handleAncestorClick(event, item, true)}
+                  className="truncate rounded-md px-2 py-1 text-sm text-ink hover:bg-tint hover:text-accent"
                 >
                   {item.title}
                 </Link>
@@ -130,6 +143,7 @@ function CanvasBreadcrumb({
             to="/workspaces/$workspaceId"
             params={{ workspaceId: item.id }}
             search={{ noteId: undefined }}
+            onClick={(event) => handleAncestorClick(event, item)}
             className="max-w-[140px] truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-tint hover:text-ink"
           >
             {item.title}
@@ -145,9 +159,10 @@ function CanvasBreadcrumb({
   );
 }
 
-function WorkspaceAuthoringSession({ workspace, workspaceTitles, focusNoteId, focusBlockId, focusSectionId, focusNonce }: {
+function WorkspaceAuthoringSession({ workspace, workspaceTitles, workspaceParents, focusNoteId, focusBlockId, focusSectionId, focusNonce }: {
   workspace: Workspace;
   workspaceTitles?: Record<string, string>;
+  workspaceParents?: Record<string, string | null>;
   focusNoteId?: string;
   focusBlockId?: string;
   focusSectionId?: string;
@@ -161,7 +176,20 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, focusNoteId, fo
     if (snap.open) closeRightDock();
     else openRightDockMode(snap.mode);
   }, []);
-  const titleMap = useMemo(() => new Map(Object.entries(workspaceTitles ?? {})), [workspaceTitles]);
+  const [createdWorkspaces, setCreatedWorkspaces] = useState<Array<{ id: string; title: string; parentId: string | null }>>([]);
+  const titleMap = useMemo(() => {
+    const next = new Map(Object.entries(workspaceTitles ?? {}));
+    for (const item of createdWorkspaces) next.set(item.id, item.title);
+    return next;
+  }, [createdWorkspaces, workspaceTitles]);
+  const parentMap = useMemo(() => {
+    const next = new Map<string, string | null>(Object.entries(workspaceParents ?? {}));
+    for (const item of createdWorkspaces) next.set(item.id, item.parentId);
+    return next;
+  }, [createdWorkspaces, workspaceParents]);
+  const handleWorkspaceCreated = useCallback((created: { id: string; title: string; parentId: string | null }) => {
+    setCreatedWorkspaces((current) => [...current, created]);
+  }, []);
   const handleRegisterNotePlacer = useCallback((placer: Parameters<typeof registerActiveCanvasNotePlacer>[0]) => {
     const cleanup = registerActiveCanvasNotePlacer(placer);
     const pendingNoteId = consumePendingPlaceNote(workspace.id);
@@ -175,9 +203,19 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, focusNoteId, fo
   const handleOpenInSideCards = useCallback((noteId: string) => {
     openNoteInSideCards(noteId, { focusDock: true });
   }, []);
+  const handleOpenNoteInfo = useCallback((noteId: string) => {
+    selectDockNote(noteId);
+    openRightDockMode("info");
+  }, []);
   const handleOpenWorkspaceShortcut = useCallback((targetWorkspaceId: string, options?: { background?: boolean }) => {
     const title = titleMap.get(targetWorkspaceId);
-    const shouldNavigate = openWorkspaceFromCanvas(targetWorkspaceId, title, Boolean(options?.background));
+    const background = Boolean(options?.background);
+    const shouldNavigate = openWorkspaceFromCanvas(
+      targetWorkspaceId,
+      title,
+      background,
+      background ? undefined : { replaceCurrentTab: true },
+    );
     if (shouldNavigate) {
       void navigate({
         to: "/workspaces/$workspaceId",
@@ -189,6 +227,8 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, focusNoteId, fo
   const authoring = useWorkspaceAuthoring({
     workspace,
     workspaceTitles: titleMap,
+    workspaceParents: parentMap,
+    onWorkspaceCreated: handleWorkspaceCreated,
     focusNoteId,
     focusBlockId,
     focusSectionId,
@@ -201,6 +241,7 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, focusNoteId, fo
     onRegisterFocusHandlers: registerActiveCanvasFocusHandlers,
     onSelectNoteId: selectDockNote,
     onOpenInSideCards: handleOpenInSideCards,
+    onOpenNoteInfo: handleOpenNoteInfo,
     onOpenWorkspaceShortcut: handleOpenWorkspaceShortcut,
     onOutlineChange: setActiveCanvasOutlineItems,
   });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   WORKSPACE_SHORTCUT_DATA_KEY,
+  classifyWorkspaceTileKind,
   readCanvasWorkspaceShortcut,
   withCanvasWorkspaceShortcut,
   withoutCanvasWorkspaceShortcut,
@@ -35,4 +36,19 @@ test("withoutCanvasWorkspaceShortcut removes shortcut metadata without mutating 
   assert.equal(withoutCanvasWorkspaceShortcut(onlyShortcut), undefined);
   assert.equal(withoutCanvasWorkspaceShortcut(undefined), undefined);
   assert.equal(withoutCanvasWorkspaceShortcut([]), undefined);
+});
+
+test("classifyWorkspaceTileKind derives subboard when target parent matches current workspace and shortcut otherwise", () => {
+  const parents = new Map<string, string | null>([
+    ["ws-child", "ws-parent"],
+    ["ws-sibling", "ws-other"],
+    ["ws-root", null],
+  ]);
+
+  assert.equal(classifyWorkspaceTileKind("ws-child", "ws-parent", parents), "subboard");
+  assert.equal(classifyWorkspaceTileKind("ws-sibling", "ws-parent", parents), "shortcut");
+  assert.equal(classifyWorkspaceTileKind("ws-root", "ws-parent", parents), "shortcut");
+  assert.equal(classifyWorkspaceTileKind("ws-missing", "ws-parent", parents), "shortcut");
+  assert.equal(classifyWorkspaceTileKind("ws-child", undefined, parents), "shortcut");
+  assert.equal(classifyWorkspaceTileKind("ws-child", "ws-parent", undefined), "shortcut");
 });

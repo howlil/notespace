@@ -18,6 +18,7 @@ const (
 	MaxAssetIDLength             = 160
 	InternalAssetPathPrefix      = "/api/workspaces/"
 	InternalWorkspaceRoutePrefix = "/workspaces/"
+	InternalCardRoutePrefix      = "/cards/"
 	ReusableIconAssetPrefix      = "eraser-icon-"
 )
 

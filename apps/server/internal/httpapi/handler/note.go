@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/httpapi/transport"
@@ -19,6 +20,21 @@ func (h *Handler) ListNotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	transport.SendJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) CreateNote(w http.ResponseWriter, r *http.Request) {
+	var request domain.CreateNoteRequest
+	if r.ContentLength != 0 {
+		if !transport.DecodeJSON(w, r, &request) {
+			return
+		}
+	}
+	value, err := h.deps.Library.CreateNote(r.Context(), request)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusCreated, value)
 }
 
 func (h *Handler) GetNote(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +129,72 @@ func (h *Handler) RestoreTrashedNote(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) DeleteTrashedNote(w http.ResponseWriter, r *http.Request) {
 	if err := h.deps.Library.DeleteTrashedNote(r.Context(), r.PathValue("id")); err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendNoContent(w)
+}
+
+func (h *Handler) ListNoteRevisions(w http.ResponseWriter, r *http.Request) {
+	revisions, err := h.deps.Library.ListNoteRevisions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, revisions)
+}
+
+func (h *Handler) RestoreNoteRevision(w http.ResponseWriter, r *http.Request) {
+	revisionID, err := strconv.ParseInt(r.PathValue("revisionId"), 10, 64)
+	if err != nil || revisionID <= 0 {
+		transport.Fail(w, domain.ErrNoteInvalid)
+		return
+	}
+	value, err := h.deps.Library.RestoreNoteRevision(r.Context(), r.PathValue("id"), revisionID)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, value)
+}
+
+func (h *Handler) ListNoteHighlights(w http.ResponseWriter, r *http.Request) {
+	items, err := h.deps.Library.ListNoteHighlights(r.Context(), r.PathValue("id"))
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, items)
+}
+
+func (h *Handler) CreateNoteHighlight(w http.ResponseWriter, r *http.Request) {
+	var request domain.CreateNoteHighlightRequest
+	if !transport.DecodeJSON(w, r, &request) {
+		return
+	}
+	result, err := h.deps.Library.CreateNoteHighlight(r.Context(), r.PathValue("id"), request)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusCreated, result)
+}
+
+func (h *Handler) UpdateNoteHighlight(w http.ResponseWriter, r *http.Request) {
+	var request domain.UpdateNoteHighlightRequest
+	if !transport.DecodeJSON(w, r, &request) {
+		return
+	}
+	value, err := h.deps.Library.UpdateNoteHighlight(r.Context(), r.PathValue("id"), r.PathValue("highlightId"), request)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, value)
+}
+
+func (h *Handler) DeleteNoteHighlight(w http.ResponseWriter, r *http.Request) {
+	if err := h.deps.Library.DeleteNoteHighlight(r.Context(), r.PathValue("id"), r.PathValue("highlightId")); err != nil {
 		transport.Fail(w, err)
 		return
 	}

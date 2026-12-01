@@ -1,14 +1,16 @@
 import {
+  BookOpen,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
-  FilePlus2,
+  ExternalLink,
+  History,
   Info,
   Link2,
-  Maximize2,
   Minimize2,
   Pencil,
   Trash2,
+  X,
 } from "lucide-react";
 import { cn } from "../../../../shared/ui";
 import { NOTE_CARD_COLORS, NOTE_CARD_SHAPES, type NoteCardColor, type NoteCardShape } from "../../../../entities/note";
@@ -28,9 +30,11 @@ export type CanvasContextMenuNoteProps = {
   onToggleFold: () => void;
   onColorChange: (color: NoteCardColor) => void;
   onShapeChange: (shape: NoteCardShape) => void;
-  onExpand: () => void;
-  onOpenInfo: () => void;
-  onOpenNotePicker?: () => void;
+  onOpenInfo?: () => void;
+  onOpenHistory?: () => void;
+  onOpenSidePanel?: () => void;
+  onOpenFullPage?: () => void;
+  onCopyMarkdown?: () => void;
   onFitContent: () => void;
   onPlaceLinked: () => void;
   onDuplicate: () => void;
@@ -44,7 +48,7 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
       <div className="grid gap-1.5 px-1.5 pt-1 pb-1.5">
         <MenuSectionHeader title="Note card" />
         <div className="grid gap-1">
-          <span className="text-[10px] font-medium text-muted">Color</span>
+          <span className="text-2xs font-medium text-muted">Color</span>
           <div className="flex items-center gap-1" role="group" aria-label="Card color">
             {NOTE_CARD_COLORS.map((swatch) => {
               const active = note.color === swatch;
@@ -57,7 +61,7 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
                   aria-pressed={active}
                   title={swatch}
                   className={cn(
-                    "size-5 shrink-0 rounded-[5px] border transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent",
+                    "size-5 shrink-0 rounded-md border transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent",
                     active && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
                   )}
                   onClick={() => note.onColorChange(swatch)}
@@ -67,7 +71,7 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
           </div>
         </div>
         <div className="grid gap-1">
-          <span className="text-[10px] font-medium text-muted">Corners</span>
+          <span className="text-2xs font-medium text-muted">Corners</span>
           <div className="grid grid-cols-2 gap-1" role="group" aria-label="Card shape">
             {NOTE_CARD_SHAPES.map((option) => {
               const active = note.shape === option;
@@ -85,7 +89,7 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
                   )}
                   onClick={() => note.onShapeChange(option)}
                 >
-                  <span className={cn("size-3 border-[1.5px] border-current", option === "rounded" ? "rounded-[4px]" : "rounded-none")} aria-hidden="true" />
+                  <span className={cn("size-3 border-[1.5px] border-current", option === "rounded" ? "rounded-sm" : "rounded-none")} aria-hidden="true" />
                   {option}
                 </button>
               );
@@ -102,8 +106,26 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
         label={note.folded ? "Unfold" : "Fold"}
         onClick={() => { note.onToggleFold(); onClose(); }}
       />
-      <MenuActionRow icon={<Maximize2 className="size-3.5" />} label="Expand" onClick={() => { onClose(); note.onExpand(); }} />
-      <MenuActionRow icon={<Info className="size-3.5" />} label="Info & backlinks" onClick={() => { onClose(); note.onOpenInfo(); }} />
+      {note.onOpenInfo && (
+        <MenuActionRow icon={<Info className="size-3.5" />} label="Info & backlinks" onClick={() => { onClose(); note.onOpenInfo?.(); }} />
+      )}
+      {note.onOpenHistory && (
+        <MenuActionRow icon={<History className="size-3.5" />} label="Version history" onClick={() => { onClose(); note.onOpenHistory?.(); }} />
+      )}
+      {(note.onOpenSidePanel || note.onOpenFullPage || note.onCopyMarkdown) && (
+        <>
+          <MenuDivider />
+          {note.onOpenSidePanel && (
+            <MenuActionRow icon={<BookOpen className="size-3.5" />} label="Open in Side Panel" onClick={() => { onClose(); note.onOpenSidePanel?.(); }} />
+          )}
+          {note.onOpenFullPage && (
+            <MenuActionRow icon={<ExternalLink className="size-3.5" />} label="Open full page" onClick={() => { onClose(); note.onOpenFullPage?.(); }} />
+          )}
+          {note.onCopyMarkdown && (
+            <MenuActionRow icon={<Copy className="size-3.5" />} label="Copy Markdown" onClick={() => { onClose(); note.onCopyMarkdown?.(); }} />
+          )}
+        </>
+      )}
       {note.fixedHeight && (
         <MenuActionRow icon={<Minimize2 className="size-3.5" />} label="Fit content" onClick={() => { note.onFitContent(); onClose(); }} />
       )}
@@ -112,14 +134,101 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
 
       <MenuActionRow icon={<Copy className="size-3.5" />} label="Duplicate" shortcut="Ctrl+D" onClick={() => { note.onDuplicate(); onClose(); }} />
       <MenuActionRow icon={<Link2 className="size-3.5" />} label="Place linked" onClick={() => { note.onPlaceLinked(); onClose(); }} />
-      {note.onOpenNotePicker && (
-        <MenuActionRow icon={<FilePlus2 className="size-3.5" />} label="Place existing Note" onClick={() => { onClose(); note.onOpenNotePicker?.(); }} />
-      )}
+
+      <MenuDivider />
+
+      <MenuActionRow icon={<X className="size-3.5" />} label="Remove instance" shortcut="Del" onClick={() => { note.onDelete(); onClose(); }} />
 
       <MenuDivider />
 
       <MenuActionRow icon={<Trash2 className="size-3.5 text-danger" />} label="Move to Trash" danger onClick={() => { note.onTrash(); onClose(); }} />
-      <MenuActionRow icon={<Trash2 className="size-3.5 text-danger" />} label="Remove instance" shortcut="Del" danger onClick={() => { note.onDelete(); onClose(); }} />
+    </>
+  );
+}
+
+export type NoteCardsBatchContextMenuProps = {
+  count: number;
+  onColorChange: (color: NoteCardColor) => void;
+  onFoldAll: () => void;
+  onUnfoldAll: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+};
+
+export function NoteCardsBatchContextMenu({
+  count,
+  onColorChange,
+  onFoldAll,
+  onUnfoldAll,
+  onDuplicate,
+  onDelete,
+  onClose,
+}: NoteCardsBatchContextMenuProps) {
+  return (
+    <>
+      <div className="grid gap-1.5 px-1.5 pt-1 pb-1.5">
+        <MenuSectionHeader title={`${count} Note cards`} />
+        <div className="grid gap-1">
+          <span className="text-2xs font-medium text-muted">Color</span>
+          <div className="flex items-center gap-1" role="group" aria-label="Cards color">
+            {NOTE_CARD_COLORS.map((swatch) => (
+              <button
+                key={swatch}
+                type="button"
+                data-note-color-swatch={swatch}
+                aria-label={`Card color ${swatch}`}
+                title={swatch}
+                className="size-5 shrink-0 rounded-md border transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent"
+                onClick={() => onColorChange(swatch)}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <MenuDivider />
+
+      <MenuActionRow
+        icon={<ChevronsDownUp className="size-3.5" />}
+        label="Fold all"
+        onClick={() => {
+          onFoldAll();
+          onClose();
+        }}
+      />
+      <MenuActionRow
+        icon={<ChevronsUpDown className="size-3.5" />}
+        label="Unfold all"
+        onClick={() => {
+          onUnfoldAll();
+          onClose();
+        }}
+      />
+
+      <MenuDivider />
+
+      <MenuActionRow
+        icon={<Copy className="size-3.5" />}
+        label="Duplicate"
+        shortcut="Ctrl+D"
+        onClick={() => {
+          onDuplicate();
+          onClose();
+        }}
+      />
+
+      <MenuDivider />
+
+      <MenuActionRow
+        icon={<X className="size-3.5" />}
+        label="Remove instances"
+        shortcut="Del"
+        onClick={() => {
+          onDelete();
+          onClose();
+        }}
+      />
     </>
   );
 }

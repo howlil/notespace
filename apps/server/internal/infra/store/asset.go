@@ -63,6 +63,90 @@ RETURNING created_at`,
 	return value, nil
 }
 
+// PutNoteAsset atomically validates a live Note, resolves a surviving workspace
+// for asset ownership (preferring the Note's earliest live placement), and stores
+// the asset with staged=0 inside a single write transaction.
+func (s *Store) PutNoteAsset(ctx context.Context, noteID string, value domain.StoredAsset) (domain.StoredAsset, error) {
+	if !domain.ValidID(noteID, domain.MaxNoteIDLength) {
+		return domain.StoredAsset{}, domain.ErrNoteInvalid
+	}
+	var out domain.StoredAsset
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var deletedAt sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT deleted_at FROM canvas_notes WHERE id=?`, noteID).Scan(&deletedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrNoteNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if deletedAt.Valid && deletedAt.String != "" {
+			return domain.ErrNoteTrashed
+		}
+
+		var workspaceID string
+		err = tx.QueryRowContext(ctx, `
+			SELECT i.workspace_id
+			FROM canvas_note_instances i
+			INNER JOIN projects p ON p.id = i.workspace_id
+			WHERE i.note_id = ?
+			ORDER BY i.created_at ASC LIMIT 1`,
+			noteID,
+		).Scan(&workspaceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = tx.QueryRowContext(ctx, `SELECT id FROM projects ORDER BY created_at ASC, id ASC LIMIT 1`).Scan(&workspaceID)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrWorkspaceNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		value.WorkspaceID = workspaceID
+		normalized, err := domain.NormalizeStoredAsset(value)
+		if err != nil {
+			return err
+		}
+		value = normalized
+		if value.CreatedAt == "" {
+			value.CreatedAt = sqlite.NowUTC()
+		}
+
+		var tombstoned int
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_asset_tombstones WHERE workspace_id=? AND id=?)`, value.WorkspaceID, value.ID).Scan(&tombstoned); err != nil {
+			return err
+		}
+		if tombstoned != 0 {
+			if strings.HasPrefix(value.ID, domain.ReusableIconAssetPrefix) {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_asset_tombstones WHERE workspace_id=? AND id=?`, value.WorkspaceID, value.ID); err != nil {
+					return err
+				}
+			} else {
+				return domain.ErrAssetNotFound
+			}
+		}
+
+		if err := tx.QueryRowContext(ctx, `INSERT INTO workspace_assets(workspace_id,id,mime_type,data,created_at,staged)
+VALUES (?,?,?,?,?,0)
+ON CONFLICT(workspace_id,id) DO UPDATE SET
+  mime_type=excluded.mime_type,
+  data=excluded.data,
+  staged=0
+RETURNING created_at`,
+			value.WorkspaceID, value.ID, value.MimeType, value.Data, value.CreatedAt,
+		).Scan(&value.CreatedAt); err != nil {
+			return err
+		}
+		out = value
+		return nil
+	})
+	if err != nil {
+		return domain.StoredAsset{}, err
+	}
+	return out, nil
+}
+
 // GetAsset executes primary lookup and canonical Note asset survival fallback
 // inside one consistent WAL read transaction.
 func (s *Store) GetAsset(ctx context.Context, workspaceID, id string) (domain.StoredAsset, error) {
@@ -120,13 +204,13 @@ func getAssetByIDTx(ctx context.Context, db sqlite.DBTX, id string) (domain.Stor
 	return value, err
 }
 
-// noteAssetRef matches a Note's Markdown image destination for one asset id.
-// The boundary after the id keeps "a1" from matching "a12". Arguments: id, id.
-const noteAssetRef = `(instr(n.document_state, '/assets/'||?||')') > 0 OR instr(n.document_state, '/assets/'||?||' ') > 0)`
+// noteAssetRef matches a Note's Markdown asset destination for one asset id.
+// The boundary after the id keeps "a1" from matching "a12". Arguments: id, id, id.
+const noteAssetRef = `(instr(n.document_state, '/assets/'||?||')') > 0 OR instr(n.document_state, '/assets/'||?||' ') > 0 OR instr(n.document_state, '/assets/'||?||'#') > 0)`
 
 func noteReferencesAssetTx(ctx context.Context, db sqlite.DBTX, assetID string) (bool, error) {
 	var referenced int
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM canvas_notes n WHERE `+noteAssetRef+`)`, assetID, assetID).Scan(&referenced)
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM canvas_notes n WHERE `+noteAssetRef+`)`, assetID, assetID, assetID).Scan(&referenced)
 	return referenced != 0, err
 }
 
@@ -151,7 +235,7 @@ func rehomeNoteAssetsFromTrashTx(ctx context.Context, tx sqlite.DBTX, assets []d
 				''
 			)
 			FROM canvas_notes n
-			WHERE `+noteAssetRef, assetID, assetID)
+			WHERE `+noteAssetRef, assetID, assetID, assetID)
 		if err != nil {
 			return err
 		}

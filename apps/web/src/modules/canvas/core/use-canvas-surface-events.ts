@@ -2,10 +2,15 @@ import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useCallback, useEffect, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from "react";
 import { readCanvasNoteReference } from "../../../entities/note";
+import { readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
+import type { CanvasNavMode } from "../chrome/canvas-viewport-prefs";
 import { readCanvasCodeBlock } from "../objects/code-block/model/canvas-code-block";
 import { codeElementContainsClientPoint } from "../objects/code-block/model/canvas-code-block-layout";
 import { directionFromKey, type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
 import type { CanvasController, CanvasOverlayMode } from "./canvas-controller";
+
+const MOUSE_WHEEL_EXCLUSION_SELECTOR =
+  '[data-note-scroll], .cm-editor, [role="dialog"], [role="menu"], [data-object-context-menu]';
 
 export function useCanvasSurfaceEvents({
   controller,
@@ -19,12 +24,15 @@ export function useCanvasSurfaceEvents({
   canvasOverlayInteractionActive,
   flowchartPreviewDirection,
   canCreateNote,
+  navMode,
   toggleFullMode,
   trackFlowchartPointer,
   clearFlowchartHover,
   focusCanvasEditor,
   insertNoteAt,
   startNoteEditing,
+  onActivateNoteCard,
+  onOpenWorkspaceShortcut,
   setEditingCodeBlockId,
   spawnDiagramBranch,
   beginNativeFlowchartPreview,
@@ -41,17 +49,60 @@ export function useCanvasSurfaceEvents({
   canvasOverlayInteractionActive: boolean;
   flowchartPreviewDirection: DirectionalSpawnDirection | null;
   canCreateNote: boolean;
+  navMode?: CanvasNavMode;
   toggleFullMode: () => void;
   trackFlowchartPointer: (clientX: number, clientY: number, pointerType: "mouse" | "pen" | "touch") => void;
   clearFlowchartHover: () => void;
   focusCanvasEditor: () => void;
   insertNoteAt: (sceneX: number, sceneY: number) => Promise<void> | void;
   startNoteEditing: (elementId: string, point: { clientX: number; clientY: number } | null) => void;
+  onActivateNoteCard?: (elementId: string, noteId: string, point: { clientX: number; clientY: number }) => boolean;
+  onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
   setEditingCodeBlockId: (id: string | null) => void;
   spawnDiagramBranch: (direction: DirectionalSpawnDirection) => boolean;
   beginNativeFlowchartPreview: (direction: DirectionalSpawnDirection) => boolean;
   commitNativeFlowchartPreview: (direction?: DirectionalSpawnDirection) => void;
 }) {
+  useEffect(() => {
+    if (navMode !== "mouse") return;
+    const surface = surfaceRef.current;
+    if (!surface) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(MOUSE_WHEEL_EXCLUSION_SELECTOR)) return;
+
+      const api = apiRef.current;
+      const rect = surface.getBoundingClientRect();
+      if (!api || rect.width <= 0 || rect.height <= 0) return;
+      if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const appState = api.getAppState();
+      const currentZoom = appState.zoom.value || 1;
+      const nextZoom = Math.min(4, Math.max(0.1, currentZoom * Math.exp(-event.deltaY * 0.0015)));
+      const cursorX = event.clientX - rect.left;
+      const cursorY = event.clientY - rect.top;
+      const sceneX = cursorX / currentZoom - appState.scrollX;
+      const sceneY = cursorY / currentZoom - appState.scrollY;
+      const scrollX = cursorX / nextZoom - sceneX;
+      const scrollY = cursorY / nextZoom - sceneY;
+
+      api.updateScene({
+        appState: {
+          zoom: { value: nextZoom as AppState["zoom"]["value"] },
+          scrollX,
+          scrollY,
+        },
+      });
+    };
+
+    surface.addEventListener("wheel", handleWheel, { passive: false, capture: true });
+    return () => surface.removeEventListener("wheel", handleWheel, { capture: true });
+  }, [apiRef, navMode, surfaceRef]);
   useEffect(() => {
     const onFullModeKey = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.key.toLowerCase() !== "z") return;
@@ -135,6 +186,10 @@ export function useCanvasSurfaceEvents({
     }
   }, [clearFlowchartHover, trackFlowchartPointer]);
 
+  const onPointerLeave = useCallback(() => {
+    clearFlowchartHover();
+  }, [clearFlowchartHover]);
+
   const onPointerDownCapture = useCallback((event: PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === "touch") trackFlowchartPointer(event.clientX, event.clientY, "touch");
     const target = event.target;
@@ -198,12 +253,26 @@ export function useCanvasSurfaceEvents({
     if (selectedIds.length !== 1) return;
     const element = value.getSceneElementsIncludingDeleted().find((candidate) => candidate.id === selectedIds[0] && !candidate.isDeleted);
     if (!element) return;
-    if (readCanvasNoteReference(element)) {
+    const noteRef = readCanvasNoteReference(element);
+    if (noteRef) {
       if (!codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) return;
       event.preventDefault();
       event.stopPropagation();
       controller.setSelection({ selectedElementId: element.id });
+      if (onActivateNoteCard?.(element.id, noteRef.noteId, { clientX: event.clientX, clientY: event.clientY })) {
+        return;
+      }
       startNoteEditing(element.id, { clientX: event.clientX, clientY: event.clientY });
+      return;
+    }
+    const workspaceShortcut = readCanvasWorkspaceShortcut(element);
+    if (workspaceShortcut && onOpenWorkspaceShortcut) {
+      if (!codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenWorkspaceShortcut(workspaceShortcut.targetWorkspaceId, {
+        background: event.ctrlKey || event.metaKey || event.altKey,
+      });
       return;
     }
     if (!readCanvasCodeBlock(element)) return;
@@ -219,6 +288,8 @@ export function useCanvasSurfaceEvents({
     editingCodeBlockId,
     editingNoteElementId,
     insertNoteAt,
+    onActivateNoteCard,
+    onOpenWorkspaceShortcut,
     setEditingCodeBlockId,
     startNoteEditing,
     surfaceRef,
@@ -227,7 +298,7 @@ export function useCanvasSurfaceEvents({
 
   return {
     onPointerMoveCapture,
-    onPointerLeave: clearFlowchartHover,
+    onPointerLeave,
     onPointerDownCapture,
     onContextMenuCapture,
     onDoubleClickCapture,

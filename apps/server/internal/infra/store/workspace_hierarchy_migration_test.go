@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,7 +273,7 @@ func TestOrphanedTrashedWorkspaceRestoresToRootWithNoticeFlag(t *testing.T) {
 	}
 }
 
-func TestTrashNonEmptyParentBlockedUntilReparented(t *testing.T) {
+func TestReparentAndSubtreeCascadeTrash(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(ctx, filepath.Join(t.TempDir(), "nonempty-parent.db"))
 	if err != nil {
@@ -290,9 +289,6 @@ func TestTrashNonEmptyParentBlockedUntilReparented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrashWorkspace(ctx, parent.ID, parent.Version); !errors.Is(err, domain.ErrWorkspaceHasChildren) {
-		t.Fatalf("TrashWorkspace(nonempty parent) = %v, want ErrWorkspaceHasChildren", err)
-	}
 	moved, err := store.ReparentWorkspaceChildren(ctx, parent.ID, nil)
 	if err != nil || moved != 1 {
 		t.Fatalf("ReparentWorkspaceChildren = (%d, %v), want (1, nil)", moved, err)
@@ -303,6 +299,26 @@ func TestTrashNonEmptyParentBlockedUntilReparented(t *testing.T) {
 	gotChild, err := store.GetWorkspace(ctx, child.ID)
 	if err != nil || gotChild.ParentID != nil {
 		t.Fatalf("reparented child = %+v, err=%v", gotChild, err)
+	}
+
+	// Now test child-only restore to root after cascade trash.
+	p2, err := store.CreateWorkspace(ctx, "P2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := store.CreateWorkspace(ctx, "C2", &p2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TrashWorkspace(ctx, p2.ID, p2.Version); err != nil {
+		t.Fatal(err)
+	}
+	restoredChild, err := store.RestoreTrashedWorkspace(ctx, c2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restoredChild.ParentID != nil || !restoredChild.RestoredToRoot {
+		t.Fatalf("child-only restore = %+v, want parentId=nil and RestoredToRoot=true", restoredChild)
 	}
 }
 

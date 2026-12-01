@@ -32,6 +32,17 @@ export function withCanvasWorkspaceShortcut(
   };
 }
 
+export type WorkspaceTileKind = "subboard" | "shortcut";
+
+export function classifyWorkspaceTileKind(
+  targetWorkspaceId: string,
+  currentWorkspaceId: string | null | undefined,
+  workspaceParents: ReadonlyMap<string, string | null> | null | undefined,
+): WorkspaceTileKind {
+  if (!currentWorkspaceId || !workspaceParents) return "shortcut";
+  return workspaceParents.get(targetWorkspaceId) === currentWorkspaceId ? "subboard" : "shortcut";
+}
+
 /** Returns `customData` without the workspace shortcut reference, or undefined when nothing else remains. */
 export function withoutCanvasWorkspaceShortcut(customData: unknown): Record<string, unknown> | undefined {
   if (!customData || typeof customData !== "object" || Array.isArray(customData)) return undefined;

@@ -10,20 +10,45 @@ export {
 } from "./model/note-store";
 export {
   CanvasNoteStoreProvider,
+  getSharedNoteStore,
   useCanvasNoteSnapshot,
   useCanvasNoteStore,
   useReferencedCanvasNote,
+  useSharedNoteStore,
 } from "./use-note-store";
-export { findBlockPreview, toggleNoteDetails, toggleNoteTask } from "./model/note-markdown";
+export { ensureBlockIdInMarkdown, findBlockPreview, toggleNoteDetails, toggleNoteTask } from "./model/note-markdown";
+export {
+  NoteSurfaceActionsProvider,
+  useNoteSurfaceActions,
+  type NoteSurfaceActions,
+  type SideCardOpenOptions,
+} from "./note-surface-actions";
 export { renderNoteLatex } from "./lib/note-math";
 export { InternalNoteLink, NoteEmbedCard, NoteBlockReferenceCard } from "./NoteReferenceCards";
 export { MarkdownNoteEditor, type NoteActivationPoint } from "./MarkdownNoteEditor";
-export { NoteFocusModal } from "./NoteFocusModal";
+export { NoteVersionHistoryDialog, type NoteVersionHistoryDialogProps } from "./NoteVersionHistoryDialog";
 export { NoteInfoContent, type NoteInfoContentProps } from "./NoteInfoContent";
-export { NoteInfoPopover } from "./NoteInfoPopover";
 export { NoteMentionPopover, type NoteMentionPopoverProps } from "./NoteMentionPopover";
-export { NotePickerPopover } from "./NotePickerPopover";
 export { NoteReadView } from "./NoteReadView";
+export { NoteMediaEmbed } from "./NoteMediaEmbed";
+export { NoteSourcePanel, type NoteSourcePanelProps } from "./NoteSourcePanel";
+export { PdfInteractiveReader, type PdfInteractiveReaderProps } from "./PdfInteractiveReader";
+export {
+  extractPrimaryMediaFromMarkdown,
+  extractSourceLocationFromMarkdown,
+  formatHighlightCardMarkdown,
+  formatSourceMediaMarkdown,
+  formatTimestamp,
+  parseMediaLink,
+  parseSourceLocationFromHref,
+  parseTimestampSeconds,
+  parseYouTubeVideoId,
+  restorePrimaryMediaDirectiveInMarkdown,
+  stripPrimaryMediaDirectiveFromMarkdown,
+  type NoteMediaItem,
+  type NoteMediaType,
+  type SourceLocation,
+} from "./model/note-media";
 export { NoteCardPreview } from "./NoteCardPreview";
 export { TagPickerChips, type TagPickerChipsProps } from "./TagPickerChips";
 export { DockedCardLibraryView } from "./DockedCardLibraryView";

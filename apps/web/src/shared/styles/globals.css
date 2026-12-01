@@ -91,10 +91,14 @@
   --warning: #8e5c10;
   --danger-foreground: #ffffff;
   --success: #356f4f;
-  --shadow-popup: none;
+  --shadow-xs: none;
+  --shadow-card: none;
+  --shadow-card-hover: none;
   --shadow-float: none;
+  --shadow-popup: none;
+  --shadow-dialog: none;
 
-  --sidebar-width: 228px;
+  --sidebar-width: 248px;
   --z-base: 10;
   --z-sticky: 20;
   --z-shell-backdrop: 30;
@@ -204,6 +208,8 @@
     font-family: var(--font-sans);
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   ::selection {

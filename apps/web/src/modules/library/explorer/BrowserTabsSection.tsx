@@ -1,115 +1,28 @@
-import { useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent, type MouseEvent } from "react";
+import { Plus } from "lucide-react";
+import { cn } from "../../../shared/ui";
+import { PinnedFolderSection } from "./tabs/PinnedFolderSection";
+import { TabGroupBar } from "./tabs/TabGroupBar";
+import { TabRow, TabRowActionMenu } from "./tabs/TabRow";
 import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Folder,
-  FolderPlus,
-  FolderTree,
-  Home,
-  Layers,
-  Pin,
-  PinOff,
-  Plus,
-  StickyNote,
-  Trash2,
-  X,
-} from "lucide-react";
-import {
-  CardEntityIcon,
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
-  ContextMenuTrigger,
-  IconButton,
-  Input,
-  WorkspaceEntityIcon,
-  cn,
-} from "../../../shared/ui";
+  FOLDER_DRAG_MIME,
+  GROUP_DRAG_MIME,
+  TAB_DRAG_MIME,
+  hasDragType,
+  type BrowserNavTabItem,
+  type BrowserTabsSectionProps,
+} from "./tabs/types";
 
-export type BrowserNavDestination =
-  | { kind: "home" }
-  | { kind: "map" }
-  | { kind: "cards" }
-  | { kind: "card"; noteId: string }
-  | { kind: "workspace"; workspaceId: string };
-
-export type BrowserRecentItem = {
-  destination: BrowserNavDestination;
-  title: string;
-  visitedAt: number;
-};
-
-export type BrowserNavTabItem = {
-  id: string;
-  groupId: string | null;
-  pinned: boolean;
-  folderId: string | null;
-  title: string;
-  destination: BrowserNavDestination | null;
-};
-
-export type BrowserNavGroupItem = {
-  id: string;
-  name: string;
-  tabIds: string[];
-};
-
-export type BrowserNavPinnedFolderItem = {
-  id: string;
-  name: string;
-  collapsed: boolean;
-  tabIds: string[];
-};
-
-type BrowserTabsSectionProps = {
-  activeGroupId: string;
-  activeTabId: string | null;
-  groups: BrowserNavGroupItem[];
-  tabs: BrowserNavTabItem[];
-  pinnedFolders: BrowserNavPinnedFolderItem[];
-  recentItems?: BrowserRecentItem[];
-  storageWarning?: string | null;
-  onSelectTab: (tabId: string) => void;
-  onCloseTab: (tabId: string) => void;
-  onNewTab: () => void;
-  onOpenRecent?: (destination: BrowserNavDestination, title: string) => void;
-  onOpenRecentInNewTab?: (destination: BrowserNavDestination, title: string) => void;
-  onDuplicateTab: (tabId: string) => void;
-  onPinTab: (tabId: string) => void;
-  onUnpinTab: (tabId: string) => void;
-  onMoveTabToGroup: (tabId: string, groupId: string) => void;
-  onCloseOtherTabs: (tabId: string) => void;
-  onReorderTabs: (sourceTabId: string, targetTabId: string) => void;
-  onSwitchGroup: (groupId: string) => void;
-  onCreateGroup: (name: string) => void;
-  onRenameGroup: (groupId: string, name: string) => void;
-  onDeleteGroup: (groupId: string) => void;
-  onCreatePinnedFolder: (name: string) => void;
-  onRenamePinnedFolder: (folderId: string, name: string) => void;
-  onTogglePinnedFolder: (folderId: string) => void;
-  onDeletePinnedFolder: (folderId: string) => void;
-  onMovePinToFolder: (tabId: string, folderId: string | null) => void;
-};
-
-function DestinationIcon({ destination }: { destination: BrowserNavDestination | null }) {
-  if (!destination || destination.kind === "home") {
-    return <Home size={13} className="shrink-0 opacity-75" aria-hidden="true" />;
-  }
-  if (destination.kind === "map") {
-    return <FolderTree size={13} className="shrink-0 opacity-75" aria-hidden="true" />;
-  }
-  if (destination.kind === "cards") {
-    return <StickyNote size={13} className="shrink-0 opacity-75" aria-hidden="true" />;
-  }
-  if (destination.kind === "card") {
-    return <CardEntityIcon size={13} className="opacity-80" />;
-  }
-  return <WorkspaceEntityIcon size={13} className="opacity-80" />;
-}
+export type {
+  BrowserNavDestination,
+  BrowserNavGroupItem,
+  BrowserNavPinnedFolderItem,
+  BrowserNavTabItem,
+  BrowserPinnedFolderItem,
+  BrowserTabGroupItem,
+  BrowserTabItem,
+  BrowserTabsSectionProps,
+} from "./tabs/types";
 
 export function BrowserTabsSection({
   activeGroupId,
@@ -117,490 +30,340 @@ export function BrowserTabsSection({
   groups,
   tabs,
   pinnedFolders,
-  recentItems = [],
   storageWarning,
   onSelectTab,
   onCloseTab,
   onNewTab,
-  onOpenRecent,
-  onOpenRecentInNewTab,
-  onDuplicateTab,
   onPinTab,
   onUnpinTab,
   onMoveTabToGroup,
-  onCloseOtherTabs,
   onReorderTabs,
   onSwitchGroup,
   onCreateGroup,
   onRenameGroup,
   onDeleteGroup,
+  onReorderGroups,
+  onClearUnpinnedTabs,
   onCreatePinnedFolder,
   onRenamePinnedFolder,
   onTogglePinnedFolder,
   onDeletePinnedFolder,
+  onReorderPinnedFolders,
   onMovePinToFolder,
 }: BrowserTabsSectionProps) {
-  const [creatingGroup, setCreatingGroup] = useState(false);
-  const [groupDraft, setGroupDraft] = useState("");
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [groupDropdownOpen, setGroupDropdownOpen] = useState(false);
+  const [openTabMenuId, setOpenTabMenuId] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
-  const [folderDraft, setFolderDraft] = useState("");
-  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
+
+  // Atomic transient drag state (never persisted; always cleared on drop/cancel/dragend).
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [draggingFolderId, setDraggingFolderId] = useState<string | null>(null);
+  const [draggingGroupId, setDraggingGroupId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
-  const [recentCollapsed, setRecentCollapsed] = useState(false);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [dragOverZone, setDragOverZone] = useState<"pinned" | "open" | null>(null);
+  const [dragOverGroupId, setDragOverGroupId] = useState<string | null>(null);
+
+  const tabMenuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const activeTabMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
 
   const tabById = new Map(tabs.map((tab) => [tab.id, tab]));
   const activeGroup = groups.find((g) => g.id === activeGroupId) ?? groups[0];
   const openTabs = (activeGroup?.tabIds ?? [])
     .map((id) => tabById.get(id))
     .filter((tab): tab is BrowserNavTabItem => Boolean(tab && !tab.pinned));
-  const ungroupedPins = tabs.filter((tab) => tab.pinned && !tab.folderId);
+  const groupFolders = pinnedFolders.filter((folder) => folder.groupId === activeGroup?.id);
+  const ungroupedPins = (activeGroup?.pinnedTabIds ?? [])
+    .map((id) => tabById.get(id))
+    .filter((tab): tab is BrowserNavTabItem => Boolean(tab && tab.pinned && tab.folderId === null));
+  const hasPinnedContent = groupFolders.length > 0 || ungroupedPins.length > 0 || creatingFolder;
+  const openTabMenuTab = openTabMenuId ? tabById.get(openTabMenuId) : undefined;
+
+  function clearDragState() {
+    setDraggingTabId(null);
+    setDraggingFolderId(null);
+    setDraggingGroupId(null);
+    setDragOverTabId(null);
+    setDragOverFolderId(null);
+    setDragOverZone(null);
+    setDragOverGroupId(null);
+  }
 
   function handleTabDragStart(tabId: string, event: DragEvent<HTMLDivElement>) {
-    event.dataTransfer.setData("text/notespace-browser-tab", tabId);
+    event.dataTransfer.setData(TAB_DRAG_MIME, tabId);
     event.dataTransfer.effectAllowed = "move";
+    setDraggingTabId(tabId);
+  }
+
+  function handleFolderDragStart(folderId: string, event: DragEvent<HTMLDivElement>) {
+    event.dataTransfer.setData(FOLDER_DRAG_MIME, folderId);
+    event.dataTransfer.effectAllowed = "move";
+    setDraggingFolderId(folderId);
+  }
+
+  function handleGroupDragStart(groupId: string, event: DragEvent<HTMLDivElement>) {
+    event.dataTransfer.setData(GROUP_DRAG_MIME, groupId);
+    event.dataTransfer.effectAllowed = "move";
+    setDraggingGroupId(groupId);
   }
 
   function handleTabDrop(targetTabId: string, event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
-    setDragOverTabId(null);
-    const sourceTabId = event.dataTransfer.getData("text/notespace-browser-tab");
-    if (sourceTabId && sourceTabId !== targetTabId) {
-      onReorderTabs(sourceTabId, targetTabId);
+    event.stopPropagation();
+    const sourceTabId = event.dataTransfer.getData(TAB_DRAG_MIME);
+    clearDragState();
+    if (!sourceTabId || sourceTabId === targetTabId) return;
+    const sourceTab = tabById.get(sourceTabId);
+    const targetTab = tabById.get(targetTabId);
+    if (!sourceTab || !targetTab) return;
+
+    if (sourceTab.pinned !== targetTab.pinned) {
+      if (targetTab.pinned) {
+        onMovePinToFolder(sourceTabId, targetTab.folderId);
+      } else {
+        onUnpinTab(sourceTabId);
+      }
+      return;
+    }
+    if (sourceTab.pinned && targetTab.pinned && sourceTab.folderId !== targetTab.folderId) {
+      onMovePinToFolder(sourceTabId, targetTab.folderId);
+      return;
+    }
+    onReorderTabs(sourceTabId, targetTabId);
+  }
+
+  function handleFolderDrop(targetFolderId: string, event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    const sourceFolderId = event.dataTransfer.getData(FOLDER_DRAG_MIME);
+    const sourceTabId = event.dataTransfer.getData(TAB_DRAG_MIME);
+    clearDragState();
+
+    if (sourceFolderId && sourceFolderId !== targetFolderId) {
+      onReorderPinnedFolders?.(sourceFolderId, targetFolderId);
+      return;
+    }
+    if (sourceTabId) {
+      onMovePinToFolder(sourceTabId, targetFolderId);
+    }
+  }
+
+  function handleGroupDrop(targetGroupId: string, event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const sourceId = event.dataTransfer.getData(GROUP_DRAG_MIME);
+    clearDragState();
+    if (sourceId && sourceId !== targetGroupId) {
+      onReorderGroups?.(sourceId, targetGroupId);
+    }
+  }
+
+  function handlePinnedZoneDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const sourceTabId = event.dataTransfer.getData(TAB_DRAG_MIME);
+    clearDragState();
+    if (!sourceTabId) return;
+    const sourceTab = tabById.get(sourceTabId);
+    if (!sourceTab) return;
+    if (!sourceTab.pinned) {
+      onPinTab(sourceTabId);
+    } else if (sourceTab.folderId !== null) {
+      onMovePinToFolder(sourceTabId, null);
+    }
+  }
+
+  function handleOpenZoneDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const sourceTabId = event.dataTransfer.getData(TAB_DRAG_MIME);
+    clearDragState();
+    if (!sourceTabId) return;
+    const sourceTab = tabById.get(sourceTabId);
+    if (sourceTab?.pinned) {
+      onUnpinTab(sourceTabId);
+    }
+  }
+
+  function registerMenuTriggerRef(tabId: string, el: HTMLButtonElement | null, isMenuOpen: boolean) {
+    tabMenuTriggerRefs.current[tabId] = el;
+    if (isMenuOpen) activeTabMenuAnchorRef.current = el;
+  }
+
+  function handleToggleTabMenu(tabId: string, event: MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    setGroupMenuOpen(false);
+    setGroupDropdownOpen(false);
+    if (openTabMenuId === tabId) {
+      setOpenTabMenuId(null);
+    } else {
+      activeTabMenuAnchorRef.current = tabMenuTriggerRefs.current[tabId] ?? event.currentTarget;
+      setOpenTabMenuId(tabId);
     }
   }
 
   function renderTabRow(tab: BrowserNavTabItem) {
-    const isActive = tab.id === activeTabId;
-    const otherGroups = groups.filter((group) => group.id !== tab.groupId);
-
     return (
-      <ContextMenu key={tab.id}>
-        <ContextMenuTrigger asChild>
-          <div
-            draggable
-            onDragStart={(event) => handleTabDragStart(tab.id, event)}
-            onDragOver={(event) => {
-              event.preventDefault();
-              if (dragOverTabId !== tab.id) setDragOverTabId(tab.id);
-            }}
-            onDragLeave={() => {
-              if (dragOverTabId === tab.id) setDragOverTabId(null);
-            }}
-            onDrop={(event) => handleTabDrop(tab.id, event)}
-            className={cn(
-              "group flex h-[26px] min-w-0 items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors",
-              isActive
-                ? "bg-surface font-medium text-ink ring-1 ring-inset ring-line/80"
-                : "text-ink/80 hover:bg-ink/[0.05] hover:text-ink",
-              dragOverTabId === tab.id && "ring-1 ring-accent",
-            )}
-          >
-            <button
-              type="button"
-              onClick={() => onSelectTab(tab.id)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-              title={tab.title}
-            >
-              <span className={cn("shrink-0", isActive ? "text-accent" : "text-muted")}>
-                <DestinationIcon destination={tab.destination} />
-              </span>
-              <span className="truncate">{tab.title}</span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Close ${tab.title}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onCloseTab(tab.id);
-              }}
-              className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-muted hover:bg-ink/10 hover:text-ink group-hover:flex"
-            >
-              <X size={11} aria-hidden="true" />
-            </button>
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          {tab.pinned ? (
-            <ContextMenuItem onSelect={() => onUnpinTab(tab.id)}>
-              <PinOff size={13} aria-hidden="true" />
-              Unpin tab
-            </ContextMenuItem>
-          ) : (
-            <ContextMenuItem onSelect={() => onPinTab(tab.id)}>
-              <Pin size={13} aria-hidden="true" />
-              Pin tab
-            </ContextMenuItem>
-          )}
-          {tab.pinned && pinnedFolders.length > 0 && (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger>
-                <Folder size={13} aria-hidden="true" />
-                Move to folder
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                {tab.folderId !== null && (
-                  <ContextMenuItem onSelect={() => onMovePinToFolder(tab.id, null)}>
-                    Ungrouped pins
-                  </ContextMenuItem>
-                )}
-                {pinnedFolders.map((folder) => (
-                  <ContextMenuItem
-                    key={folder.id}
-                    disabled={tab.folderId === folder.id}
-                    onSelect={() => onMovePinToFolder(tab.id, folder.id)}
-                  >
-                    {folder.name}
-                  </ContextMenuItem>
-                ))}
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          )}
-          <ContextMenuItem onSelect={() => onDuplicateTab(tab.id)}>
-            <Copy size={13} aria-hidden="true" />
-            Duplicate
-          </ContextMenuItem>
-          {otherGroups.length > 0 && (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger>
-                <Layers size={13} aria-hidden="true" />
-                Move to group
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                {otherGroups.map((group) => (
-                  <ContextMenuItem key={group.id} onSelect={() => onMoveTabToGroup(tab.id, group.id)}>
-                    {group.name}
-                  </ContextMenuItem>
-                ))}
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          )}
-          <ContextMenuItem onSelect={() => onCloseOtherTabs(tab.id)}>
-            Close others
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={() => onCloseTab(tab.id)}>
-            <X size={13} aria-hidden="true" />
-            Close
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
+      <TabRow
+        key={tab.id}
+        tab={tab}
+        isActive={tab.id === activeTabId}
+        isMenuOpen={openTabMenuId === tab.id}
+        isDragging={draggingTabId === tab.id}
+        isDropTarget={dragOverTabId === tab.id}
+        groupFolders={groupFolders}
+        groups={groups}
+        registerMenuTriggerRef={registerMenuTriggerRef}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onPinTab={onPinTab}
+        onUnpinTab={onUnpinTab}
+        onMoveTabToGroup={onMoveTabToGroup}
+        onMovePinToFolder={onMovePinToFolder}
+        onToggleMenu={handleToggleTabMenu}
+        onCloseMenu={() => setOpenTabMenuId(null)}
+        onDragStart={handleTabDragStart}
+        onDragEnd={clearDragState}
+        onDragOver={(tabId) => {
+          if (dragOverTabId !== tabId) setDragOverTabId(tabId);
+        }}
+        onDragLeave={(tabId) => {
+          if (dragOverTabId === tabId) setDragOverTabId(null);
+        }}
+        onDrop={handleTabDrop}
+      />
     );
   }
 
   return (
     <section
       aria-label="Browser navigation"
-      className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto border-t border-line/70 pt-2 no-scrollbar"
+      className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto border-t border-line/70 pt-2 no-scrollbar"
     >
       {storageWarning && (
-        <p className="mx-1 rounded bg-tint px-2 py-1 text-[11px] text-muted" role="status">
+        <p className="mx-1 rounded-md bg-tint px-2 py-1 text-xs text-muted" role="status">
           {storageWarning}
         </p>
       )}
 
-      {/* Pinned Section (ungrouped pins + 1-level Pinned Folders) */}
-      {(ungroupedPins.length > 0 || pinnedFolders.length > 0 || creatingFolder) && (
-        <div className="flex flex-col gap-0.5 px-0.5 pb-1">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-              Pinned
-            </span>
-            <button
-              type="button"
-              onClick={() => setCreatingFolder(true)}
-              aria-label="Create pinned folder"
-              title="New pinned folder"
-              className="rounded p-0.5 text-muted hover:bg-ink/[0.05] hover:text-ink"
-            >
-              <FolderPlus size={12} aria-hidden="true" />
-            </button>
-          </div>
+      <TabGroupBar
+        activeGroup={activeGroup}
+        groups={groups}
+        openTabsCount={openTabs.length}
+        groupMenuOpen={groupMenuOpen}
+        groupDropdownOpen={groupDropdownOpen}
+        draggingGroupId={draggingGroupId}
+        dragOverGroupId={dragOverGroupId}
+        onToggleGroupMenu={() => {
+          setOpenTabMenuId(null);
+          setGroupDropdownOpen(false);
+          setGroupMenuOpen((prev) => !prev);
+        }}
+        onCloseGroupMenu={() => setGroupMenuOpen(false)}
+        onToggleGroupDropdown={() => {
+          setOpenTabMenuId(null);
+          setGroupMenuOpen(false);
+          setGroupDropdownOpen((prev) => !prev);
+        }}
+        onCloseGroupDropdown={() => setGroupDropdownOpen(false)}
+        onSwitchGroup={onSwitchGroup}
+        onCreateGroup={onCreateGroup}
+        onRenameGroup={onRenameGroup}
+        onDeleteGroup={onDeleteGroup}
+        onReorderGroups={onReorderGroups}
+        onClearUnpinnedTabs={onClearUnpinnedTabs}
+        onStartNewFolder={() => setCreatingFolder(true)}
+        onGroupDragStart={handleGroupDragStart}
+        onGroupDragOver={(groupId, event) => {
+          if (!onReorderGroups || !hasDragType(event, GROUP_DRAG_MIME)) return;
+          event.preventDefault();
+          if (dragOverGroupId !== groupId) setDragOverGroupId(groupId);
+        }}
+        onGroupDragLeave={(groupId) => {
+          if (dragOverGroupId === groupId) setDragOverGroupId(null);
+        }}
+        onGroupDrop={handleGroupDrop}
+        onDragEnd={clearDragState}
+      />
 
-          {creatingFolder && (
-            <form
-              className="px-1 py-0.5"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (folderDraft.trim()) onCreatePinnedFolder(folderDraft.trim());
-                setFolderDraft("");
-                setCreatingFolder(false);
-              }}
-            >
-              <Input
-                autoFocus
-                value={folderDraft}
-                onChange={(event) => setFolderDraft(event.target.value)}
-                onBlur={() => {
-                  setCreatingFolder(false);
-                  setFolderDraft("");
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    setCreatingFolder(false);
-                    setFolderDraft("");
-                  }
-                }}
-                placeholder="Folder name"
-                className="h-6 px-1.5 text-xs"
-                aria-label="New pinned folder name"
-              />
-            </form>
-          )}
+      {/* Pinned Folders & Pinned Tabs (also accepts drops from normal tabs to pin even when empty) */}
+      <PinnedFolderSection
+        groupFolders={groupFolders}
+        ungroupedPins={ungroupedPins}
+        tabById={tabById}
+        hasPinnedContent={hasPinnedContent}
+        creatingFolder={creatingFolder}
+        draggingTabId={draggingTabId}
+        draggingFolderId={draggingFolderId}
+        dragOverFolderId={dragOverFolderId}
+        isPinnedZoneDragOver={dragOverZone === "pinned"}
+        canReorderFolders={Boolean(onReorderPinnedFolders)}
+        onFinishCreatingFolder={() => setCreatingFolder(false)}
+        onCreatePinnedFolder={onCreatePinnedFolder}
+        onRenamePinnedFolder={onRenamePinnedFolder}
+        onTogglePinnedFolder={onTogglePinnedFolder}
+        onDeletePinnedFolder={onDeletePinnedFolder}
+        onFolderDragStart={handleFolderDragStart}
+        onFolderDragOver={(folderId) => {
+          if (dragOverFolderId !== folderId) setDragOverFolderId(folderId);
+        }}
+        onFolderDragLeave={(folderId) => {
+          if (dragOverFolderId === folderId) setDragOverFolderId(null);
+        }}
+        onFolderDrop={handleFolderDrop}
+        onPinnedZoneDragOver={() => {
+          if (dragOverZone !== "pinned") setDragOverZone("pinned");
+        }}
+        onPinnedZoneDragLeave={() => {
+          if (dragOverZone === "pinned") setDragOverZone(null);
+        }}
+        onPinnedZoneDrop={handlePinnedZoneDrop}
+        onDragEnd={clearDragState}
+        renderTabRow={renderTabRow}
+      />
 
-          {pinnedFolders.map((folder) => {
-            const folderTabs = folder.tabIds
-              .map((id) => tabById.get(id))
-              .filter((tab): tab is BrowserNavTabItem => Boolean(tab && tab.pinned));
-
-            return (
-              <div key={folder.id} className="flex flex-col gap-0.5">
-                <ContextMenu>
-                  <ContextMenuTrigger asChild>
-                    <div className="flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted hover:bg-ink/[0.05] hover:text-ink">
-                      <button
-                        type="button"
-                        onClick={() => onTogglePinnedFolder(folder.id)}
-                        className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                      >
-                        {folder.collapsed ? (
-                          <ChevronRight size={12} aria-hidden="true" />
-                        ) : (
-                          <ChevronDown size={12} aria-hidden="true" />
-                        )}
-                        <Folder size={12} aria-hidden="true" />
-                        {renamingFolderId === folder.id ? (
-                          <Input
-                            autoFocus
-                            value={renameDraft}
-                            onChange={(event) => setRenameDraft(event.target.value)}
-                            onClick={(event) => event.stopPropagation()}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                if (renameDraft.trim()) onRenamePinnedFolder(folder.id, renameDraft.trim());
-                                setRenamingFolderId(null);
-                              } else if (event.key === "Escape") {
-                                setRenamingFolderId(null);
-                              }
-                            }}
-                            onBlur={() => setRenamingFolderId(null)}
-                            className="h-5 px-1 text-xs"
-                            aria-label="Rename pinned folder"
-                          />
-                        ) : (
-                          <span className="truncate font-medium">{folder.name}</span>
-                        )}
-                      </button>
-                    </div>
-                  </ContextMenuTrigger>
-                  <ContextMenuContent>
-                    <ContextMenuItem
-                      onSelect={() => {
-                        setRenamingFolderId(folder.id);
-                        setRenameDraft(folder.name);
-                      }}
-                    >
-                      Rename folder
-                    </ContextMenuItem>
-                    <ContextMenuItem onSelect={() => onDeletePinnedFolder(folder.id)}>
-                      <Trash2 size={13} aria-hidden="true" />
-                      Delete folder
-                    </ContextMenuItem>
-                  </ContextMenuContent>
-                </ContextMenu>
-
-                {!folder.collapsed && (
-                  <div className="flex flex-col gap-0.5 pl-3">
-                    {folderTabs.map((tab) => renderTabRow(tab))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {ungroupedPins.map((tab) => renderTabRow(tab))}
-        </div>
-      )}
-
-      {/* Tab Group Switcher + Tabs Header */}
-      {groups.length > 1 || creatingGroup ? (
-        <div className="flex min-h-6 items-center justify-between gap-1 px-0.5">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-            {groups.map((group) => {
-              const selected = group.id === activeGroupId;
-              return (
-                <ContextMenu key={group.id}>
-                  <ContextMenuTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => onSwitchGroup(group.id)}
-                      className={cn(
-                        "max-w-[100px] truncate rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
-                        selected
-                          ? "bg-surface text-ink ring-1 ring-inset ring-line/80"
-                          : "text-muted hover:bg-ink/[0.05] hover:text-ink",
-                      )}
-                    >
-                      {group.name}
-                    </button>
-                  </ContextMenuTrigger>
-                  <ContextMenuContent>
-                    <ContextMenuItem
-                      onSelect={() => {
-                        const nextName = window.prompt("Rename tab group", group.name);
-                        if (nextName) onRenameGroup(group.id, nextName);
-                      }}
-                    >
-                      Rename group
-                    </ContextMenuItem>
-                    {groups.length > 1 && (
-                      <ContextMenuItem onSelect={() => onDeleteGroup(group.id)}>
-                        <Trash2 size={13} aria-hidden="true" />
-                        Delete group
-                      </ContextMenuItem>
-                    )}
-                  </ContextMenuContent>
-                </ContextMenu>
-              );
-            })}
-
-            {creatingGroup ? (
-              <form
-                className="flex items-center gap-1"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (groupDraft.trim()) onCreateGroup(groupDraft.trim());
-                  setGroupDraft("");
-                  setCreatingGroup(false);
-                }}
-              >
-                <Input
-                  autoFocus
-                  value={groupDraft}
-                  onChange={(event) => setGroupDraft(event.target.value)}
-                  onBlur={() => {
-                    setCreatingGroup(false);
-                    setGroupDraft("");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      setCreatingGroup(false);
-                      setGroupDraft("");
-                    }
-                  }}
-                  placeholder="Group name"
-                  className="h-5 w-24 px-1.5 text-[11px]"
-                  aria-label="New group name"
-                />
-              </form>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setCreatingGroup(true)}
-                className="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-muted hover:bg-ink/[0.05] hover:text-ink"
-              >
-                <Plus size={11} aria-hidden="true" />
-                <span>Group</span>
-              </button>
-            )}
-          </div>
-          <IconButton
-            size="xs"
-            variant="ghost"
-            aria-label="New tab"
-            title="New tab · Ctrl+T"
-            onClick={onNewTab}
-          >
-            <Plus size={13} aria-hidden="true" />
-          </IconButton>
-        </div>
-      ) : (
-        <div className="flex items-center justify-between px-1.5">
-          <span className="text-[11px] font-medium text-muted">Tabs</span>
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setCreatingGroup(true)}
-              className="flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-muted opacity-70 transition-opacity hover:bg-ink/[0.05] hover:text-ink hover:opacity-100"
-            >
-              <Plus size={10} aria-hidden="true" />
-              <span>Group</span>
-            </button>
-            <IconButton
-              size="xs"
-              variant="ghost"
-              aria-label="New tab"
-              title="New tab · Ctrl+T"
-              onClick={onNewTab}
-            >
-              <Plus size={13} aria-hidden="true" />
-            </IconButton>
-          </div>
-        </div>
-      )}
-
-      {/* Open Tabs for Active Group */}
-      <div className="flex flex-col gap-0.5 px-0.5">
-        {openTabs.length === 0 ? (
-          <button
-            type="button"
-            onClick={onNewTab}
-            className="flex h-[26px] items-center gap-1.5 rounded-md px-1.5 text-left text-xs text-muted hover:bg-ink/[0.05] hover:text-ink"
-          >
-            <Plus size={12} aria-hidden="true" />
-            <span>New tab</span>
-          </button>
-        ) : (
-          openTabs.map((tab) => renderTabRow(tab))
+      {/* Normal (Unpinned) Tabs for Active Group */}
+      <div
+        data-drop-zone="open"
+        onDragOver={(event) => {
+          if (!hasDragType(event, TAB_DRAG_MIME)) return;
+          event.preventDefault();
+          if (dragOverZone !== "open") setDragOverZone("open");
+        }}
+        onDragLeave={() => {
+          if (dragOverZone === "open") setDragOverZone(null);
+        }}
+        onDrop={handleOpenZoneDrop}
+        className={cn(
+          "flex min-h-[32px] flex-1 flex-col gap-0.5 rounded-md px-0.5 transition-colors",
+          hasPinnedContent && "border-t border-line/60 pt-2",
+          dragOverZone === "open" && "bg-tint/40 ring-1 ring-inset ring-accent/40",
         )}
+      >
+        {openTabs.map((tab) => renderTabRow(tab))}
+
+        <button
+          type="button"
+          onClick={onNewTab}
+          aria-label="New tab"
+          title="New tab"
+          className="mt-0.5 flex h-8 w-full items-center gap-2 rounded-md border border-transparent bg-transparent px-2.5 text-left text-nav font-medium text-muted/80 transition-colors hover:bg-ink/[0.04] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <Plus size={14} className="shrink-0 opacity-75" aria-hidden="true" />
+          <span>New tab</span>
+        </button>
       </div>
 
-      {/* Recent Workspaces & Cards */}
-      {recentItems.length > 0 && onOpenRecent && (
-        <div className="mt-2 flex flex-col gap-0.5 border-t border-line/60 px-0.5 pt-2.5">
-          <button
-            type="button"
-            onClick={() => setRecentCollapsed((prev) => !prev)}
-            className="flex items-center gap-1 px-1 py-0.5 text-left text-[11px] font-medium text-muted hover:text-ink"
-            aria-expanded={!recentCollapsed}
-          >
-            {recentCollapsed ? <ChevronRight size={11} aria-hidden="true" /> : <ChevronDown size={11} aria-hidden="true" />}
-            <span>Recent</span>
-          </button>
-          {!recentCollapsed && recentItems.map((item) => {
-            const key = item.destination.kind === "workspace"
-              ? `ws-${item.destination.workspaceId}`
-              : item.destination.kind === "card"
-                ? `card-${item.destination.noteId}`
-                : `${item.destination.kind}-${item.visitedAt}`;
-            return (
-              <ContextMenu key={key}>
-                <ContextMenuTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRecent(item.destination, item.title)}
-                    title={item.title}
-                    className="flex h-[26px] min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-xs text-ink/80 transition-colors hover:bg-ink/[0.05] hover:text-ink"
-                  >
-                    <span className="shrink-0 text-muted">
-                      <DestinationIcon destination={item.destination} />
-                    </span>
-                    <span className="truncate">{item.title}</span>
-                  </button>
-                </ContextMenuTrigger>
-                {onOpenRecentInNewTab && (
-                  <ContextMenuContent>
-                    <ContextMenuItem onSelect={() => onOpenRecentInNewTab(item.destination, item.title)}>
-                      <Plus size={13} aria-hidden="true" />
-                      Open in new tab
-                    </ContextMenuItem>
-                  </ContextMenuContent>
-                )}
-              </ContextMenu>
-            );
-          })}
-        </div>
-      )}
+      <TabRowActionMenu
+        tab={openTabMenuTab}
+        anchorRef={activeTabMenuAnchorRef}
+        groupFolders={groupFolders}
+        groups={groups}
+        onClose={() => setOpenTabMenuId(null)}
+        onPinTab={onPinTab}
+        onUnpinTab={onUnpinTab}
+        onMovePinToFolder={onMovePinToFolder}
+        onMoveTabToGroup={onMoveTabToGroup}
+        onCloseTab={onCloseTab}
+      />
     </section>
   );
 }

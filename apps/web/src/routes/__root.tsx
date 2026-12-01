@@ -31,13 +31,13 @@ export const Route = createRootRoute({
   component: AppRoot,
   notFoundComponent: () => (
     <main className={routeMessageClass}>
-      <h1 className="m-0 text-2xl font-medium tracking-tight text-ink">Workspace not found</h1>
+      <h1 className="m-0 text-title font-medium tracking-tight text-ink">Workspace not found</h1>
       <Link className="text-accent hover:underline" to="/">Back to library</Link>
     </main>
   ),
   errorComponent: ({ error, reset }) => (
     <main className={routeMessageClass}>
-      <h1 className="m-0 text-2xl font-medium tracking-tight text-ink">Unable to open Notespace</h1>
+      <h1 className="m-0 text-title font-medium tracking-tight text-ink">Unable to open Notespace</h1>
       <p className="m-0 max-w-xl text-sm text-muted">{error.message}</p>
       <Button onClick={reset}>Try again</Button>
       <a className="text-accent hover:underline" href="/">Back to library</a>

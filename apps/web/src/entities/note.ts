@@ -1,6 +1,15 @@
 /** Markdown is the only Note content format; every derived view is rebuilt from `text`. */
 export type NoteDocument = { type: "markdown"; text: string };
 
+export const NOTE_KINDS = ["note", "journal", "source", "highlight"] as const;
+export type NoteKind = (typeof NOTE_KINDS)[number];
+
+export function normalizeNoteKind(kind: unknown): NoteKind {
+  return typeof kind === "string" && (NOTE_KINDS as readonly string[]).includes(kind)
+    ? (kind as NoteKind)
+    : "note";
+}
+
 export const NOTE_CARD_COLORS = ["default", "blue", "teal", "green", "yellow", "orange", "pink", "purple"] as const;
 export type NoteCardColor = (typeof NOTE_CARD_COLORS)[number];
 
@@ -182,9 +191,9 @@ export function isValidNoteBlockId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 
-/** Image destinations a Note may render: only the library's own asset route. */
+/** Asset destinations a Note may render: only the library's own asset route (with optional fragment). */
 export function isNoteAssetSrc(src: string): boolean {
-  return /^\/api\/workspaces\/[^/?#\s]+\/assets\/[^/?#\s]+$/.test(src.trim());
+  return /^\/api\/workspaces\/[^/?#\s]+\/assets\/[^/?#\s]+(?:#[^\s)]*)?$/.test(src.trim());
 }
 
 export function isSafeNoteLink(url: string): boolean {
@@ -194,7 +203,7 @@ export function isSafeNoteLink(url: string): boolean {
     try {
       const parsed = new URL(trimmed, "http://notespace.local");
       return parsed.origin === "http://notespace.local"
-        && /^\/workspaces\/[^/]+$/i.test(parsed.pathname);
+        && (/^\/workspaces\/[^/]+$/i.test(parsed.pathname) || /^\/cards\/[^/]+$/i.test(parsed.pathname));
     } catch {
       return false;
     }

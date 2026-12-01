@@ -104,12 +104,27 @@ export function detectMentionTrigger(docText: string, cursorOffset: number): Men
 }
 
 /**
- * Formats an internal Note Markdown link for insertion at a mention trigger range.
+ * Formats an internal Note Markdown link or embed for insertion at a mention trigger range.
  */
-export function formatNoteMentionLink(label: string, noteId: string): string {
+export function formatNoteMentionLink(
+  label: string,
+  noteId: string,
+  options?: { embed?: boolean },
+): string {
   const cleanLabel = label
     .replace(/[\r\n]+/g, " ")
     .replace(/[[\]]/g, "")
-    .trim() || "Untitled Note";
-  return `[${cleanLabel}](/workspaces/_?noteId=${encodeURIComponent(noteId)})`;
+    .trim() || "Untitled card";
+  return `${options?.embed ? "!" : ""}[${cleanLabel}](/cards/${encodeURIComponent(noteId)})`;
+}
+
+/**
+ * Formats an internal Workspace Markdown link for insertion at a mention trigger range.
+ */
+export function formatWorkspaceMentionLink(label: string, workspaceId: string): string {
+  const cleanLabel = label
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[[\]]/g, "")
+    .trim() || "Untitled workspace";
+  return `[${cleanLabel}](/workspaces/${encodeURIComponent(workspaceId)})`;
 }

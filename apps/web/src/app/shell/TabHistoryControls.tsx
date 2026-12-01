@@ -15,9 +15,9 @@ import {
   canGoBack,
   canGoForward,
   getTabCurrentDestination,
-  goBackInActiveTab,
-  goForwardInActiveTab,
-  jumpToTabHistoryIndex,
+  goBack,
+  goForward,
+  jumpToHistoryIndex,
   reopenClosedTab,
   type NavDestination,
 } from "./browser-nav-store";
@@ -34,6 +34,8 @@ export function TabHistoryControls() {
       void navigate({ to: "/map", search: {} });
     } else if (dest.kind === "cards") {
       void navigate({ to: "/cards" });
+    } else if (dest.kind === "journal") {
+      void navigate({ to: "/journal" });
     } else if (dest.kind === "card") {
       void navigate({ to: "/cards/$noteId", params: { noteId: dest.noteId } });
     } else {
@@ -45,28 +47,24 @@ export function TabHistoryControls() {
     }
   }, [navigate]);
 
-  const activeTab = browserNav.activeTabId
-    ? browserNav.tabs.find((t) => t.id === browserNav.activeTabId)
-    : undefined;
+  const backAvailable = canGoBack(browserNav);
+  const forwardAvailable = canGoForward(browserNav);
 
-  const backAvailable = canGoBack(activeTab);
-  const forwardAvailable = canGoForward(activeTab);
-
-  const backEntries = activeTab
-    ? activeTab.history
-        .slice(0, activeTab.cursor)
+  const backEntries = browserNav.historyIndex > 0
+    ? browserNav.history
+        .slice(0, browserNav.historyIndex)
         .map((entry, idx) => ({ entry, idx }))
         .reverse()
     : [];
 
-  const forwardEntries = activeTab
-    ? activeTab.history
-        .slice(activeTab.cursor + 1)
-        .map((entry, offset) => ({ entry, idx: activeTab.cursor + 1 + offset }))
+  const forwardEntries = browserNav.historyIndex >= 0 && browserNav.historyIndex < browserNav.history.length - 1
+    ? browserNav.history
+        .slice(browserNav.historyIndex + 1)
+        .map((entry, offset) => ({ entry, idx: browserNav.historyIndex + 1 + offset }))
     : [];
 
   return (
-    <div className="flex items-center gap-0.5" role="group" aria-label="Canvas history navigation">
+    <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Navigation history">
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <IconButton
@@ -77,7 +75,7 @@ export function TabHistoryControls() {
             title="Back · Alt+← (Right-click for history)"
             disabled={!backAvailable}
             className="text-ink/75 hover:bg-ink/[0.06] hover:text-ink disabled:opacity-35"
-            onClick={() => navigateToDestination(goBackInActiveTab())}
+            onClick={() => navigateToDestination(goBack())}
           >
             <ArrowLeft size={14} aria-hidden="true" />
           </IconButton>
@@ -89,7 +87,7 @@ export function TabHistoryControls() {
             backEntries.slice(0, 12).map(({ entry, idx }) => (
               <ContextMenuItem
                 key={`back-${idx}-${entry.visitedAt}`}
-                onSelect={() => navigateToDestination(jumpToTabHistoryIndex(idx))}
+                onSelect={() => navigateToDestination(jumpToHistoryIndex(idx))}
               >
                 <span className="truncate">{entry.title}</span>
               </ContextMenuItem>
@@ -122,7 +120,7 @@ export function TabHistoryControls() {
             title="Forward · Alt+→ (Right-click for history)"
             disabled={!forwardAvailable}
             className="text-ink/75 hover:bg-ink/[0.06] hover:text-ink disabled:opacity-35"
-            onClick={() => navigateToDestination(goForwardInActiveTab())}
+            onClick={() => navigateToDestination(goForward())}
           >
             <ArrowRight size={14} aria-hidden="true" />
           </IconButton>
@@ -134,7 +132,7 @@ export function TabHistoryControls() {
             forwardEntries.slice(0, 12).map(({ entry, idx }) => (
               <ContextMenuItem
                 key={`fwd-${idx}-${entry.visitedAt}`}
-                onSelect={() => navigateToDestination(jumpToTabHistoryIndex(idx))}
+                onSelect={() => navigateToDestination(jumpToHistoryIndex(idx))}
               >
                 <span className="truncate">{entry.title}</span>
               </ContextMenuItem>

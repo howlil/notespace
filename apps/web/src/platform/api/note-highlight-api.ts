@@ -1,0 +1,89 @@
+import type { NoteDocument, NoteHighlightTone } from "../../entities/note";
+import { json, request } from "./client";
+import { notifyLibraryChanged } from "./library-invalidation";
+import type { Note } from "./note-api";
+
+export type NoteHighlightKind = "text" | "area" | "timestamp";
+
+export type NoteHighlightRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type NoteHighlight = {
+  id: string;
+  sourceNoteId: string;
+  highlightNoteId: string;
+  kind: NoteHighlightKind;
+  color: NoteHighlightTone;
+  page: number;
+  rects: NoteHighlightRect[];
+  timestampSeconds: number;
+  quote: string;
+  cropAssetSrc: string;
+  label: string;
+  excerpt: string;
+  createdAt: string;
+};
+
+export type CreateNoteHighlightInput = {
+  kind: NoteHighlightKind;
+  color?: NoteHighlightTone;
+  page?: number;
+  rects?: NoteHighlightRect[];
+  timestampSeconds?: number;
+  quote?: string;
+  annotation?: string;
+  cropAssetSrc?: string;
+  document?: NoteDocument;
+};
+
+export type CreateNoteHighlightResult = {
+  highlight: NoteHighlight;
+  note: Note;
+};
+
+export type UpdateNoteHighlightInput = {
+  color: NoteHighlightTone;
+};
+
+export async function listNoteHighlights(sourceNoteId: string): Promise<NoteHighlight[]> {
+  const items = await request<NoteHighlight[] | null>(`/api/notes/${encodeURIComponent(sourceNoteId)}/highlights`);
+  return Array.isArray(items) ? items : [];
+}
+
+export async function createNoteHighlight(
+  sourceNoteId: string,
+  input: CreateNoteHighlightInput,
+): Promise<CreateNoteHighlightResult> {
+  const created = await request<CreateNoteHighlightResult>(`/api/notes/${encodeURIComponent(sourceNoteId)}/highlights`, {
+    method: "POST",
+    ...json(input),
+  });
+  notifyLibraryChanged();
+  return created;
+}
+
+export function updateNoteHighlight(
+  sourceNoteId: string,
+  highlightId: string,
+  input: UpdateNoteHighlightInput,
+): Promise<NoteHighlight> {
+  return request<NoteHighlight>(
+    `/api/notes/${encodeURIComponent(sourceNoteId)}/highlights/${encodeURIComponent(highlightId)}`,
+    {
+      method: "PATCH",
+      ...json(input),
+    },
+  );
+}
+
+export async function deleteNoteHighlight(sourceNoteId: string, highlightId: string): Promise<void> {
+  await request<void>(
+    `/api/notes/${encodeURIComponent(sourceNoteId)}/highlights/${encodeURIComponent(highlightId)}`,
+    { method: "DELETE" },
+  );
+  notifyLibraryChanged();
+}

@@ -1,3 +1,4 @@
+import { BookOpen, CalendarDays, Highlighter } from "lucide-react";
 import { cn } from "../class-names";
 
 type IconProps = {
@@ -5,8 +6,13 @@ type IconProps = {
   size?: number;
 };
 
-/** Consistent glyph representing a Workspace / Whiteboard Canvas entity across tabs, recent items, and maps. */
-export function WorkspaceEntityIcon({ className, size = 13 }: IconProps) {
+export type CardKindGlyph = "note" | "journal" | "source" | "highlight";
+
+/**
+ * Consistent folded-map glyph representing a Workspace / Whiteboard entity
+ * across tabs, recent items, chips, and map navigation.
+ */
+export function WorkspaceEntityIcon({ className, size = 14 }: IconProps) {
   return (
     <svg
       width={size}
@@ -16,16 +22,33 @@ export function WorkspaceEntityIcon({ className, size = 13 }: IconProps) {
       className={cn("shrink-0", className)}
       aria-hidden="true"
     >
-      <rect x="1.75" y="2.5" width="12.5" height="11" rx="2.5" stroke="currentColor" strokeWidth="1.35" />
-      <rect x="4" y="5" width="3.5" height="2.75" rx="0.8" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="1.1" />
-      <rect x="8.75" y="8" width="3.25" height="3" rx="0.8" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="1.1" />
-      <path d="M7.5 6.4H9.6C10.05 6.4 10.4 6.75 10.4 7.2V8" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+      <path
+        d="M5.75 2.5L10.25 4.1V13.5L5.75 11.9V2.5Z"
+        fill="currentColor"
+        fillOpacity="0.1"
+      />
+      <path
+        d="M2 3.9L5.75 2.5L10.25 4.1L14 2.7V12.1L10.25 13.5L5.75 11.9L2 13.3V3.9Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M5.75 2.5V11.9M10.25 4.1V13.5"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
 
-/** Consistent glyph representing an atomic Markdown Card entity across tabs, recent items, and library views. */
-export function CardEntityIcon({ className, size = 13 }: IconProps) {
+/**
+ * Consistent note-card glyph representing an atomic Markdown Card / Note entity
+ * across tabs, recent items, backlinks, and Card Library views.
+ */
+export function CardEntityIcon({ className, size = 14 }: IconProps) {
   return (
     <svg
       width={size}
@@ -35,111 +58,126 @@ export function CardEntityIcon({ className, size = 13 }: IconProps) {
       className={cn("shrink-0", className)}
       aria-hidden="true"
     >
-      <rect x="2.5" y="1.75" width="11" height="12.5" rx="2.4" fill="currentColor" fillOpacity="0.06" stroke="currentColor" strokeWidth="1.35" />
-      <path d="M5 5.25H11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      <path d="M5 8.25H10.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeOpacity="0.72" />
-      <path d="M5 10.75H8.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeOpacity="0.72" />
+      <rect
+        x="2.75"
+        y="1.75"
+        width="10.5"
+        height="12.5"
+        rx="2.1"
+        fill="currentColor"
+        fillOpacity="0.06"
+        stroke="currentColor"
+        strokeWidth="1.35"
+      />
+      <path
+        d="M5.25 5.25H10.75"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M5.25 8.1H10.1"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+        strokeOpacity="0.72"
+      />
+      <path
+        d="M5.25 10.75H8.25"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+        strokeOpacity="0.72"
+      />
     </svg>
   );
 }
 
-/** Apple-inspired rounded squircle emblem for top-level Workspace Map navigation. */
+function CardLibraryLayersGlyph({ size = 13 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      className="shrink-0"
+      aria-hidden="true"
+    >
+      <path
+        d="M8 2.25L13.75 5.35L8 8.45L2.25 5.35L8 2.25Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M2.25 8.1L8 11.2L13.75 8.1"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M2.25 10.75L8 13.85L13.75 10.75"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+const navAppIconBaseClass =
+  "relative grid size-[22px] shrink-0 place-items-center overflow-hidden rounded-md border transition-colors";
+
+function navAppIconClass(active: boolean, className?: string) {
+  return cn(
+    navAppIconBaseClass,
+    active ? "border-accent/40 bg-tint text-accent" : "border-line bg-surface text-muted",
+    className,
+  );
+}
+
+/** Calm neutral squircle emblem for top-level Map navigation. */
 export function WorkspaceMapAppIcon({ className, active = false }: { className?: string; active?: boolean }) {
   return (
-    <span
-      className={cn(
-        "relative grid size-[22px] shrink-0 place-items-center overflow-hidden rounded-[6px] border transition-colors",
-        active
-          ? "border-accent/40 bg-accent text-button-text"
-          : "border-line bg-surface text-ink",
-        className,
-      )}
-      aria-hidden="true"
-    >
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-        <rect
-          x="2"
-          y="2.5"
-          width="5.2"
-          height="4.4"
-          rx="1.3"
-          fill="currentColor"
-          fillOpacity={active ? "0.28" : "0.14"}
-          stroke="currentColor"
-          strokeWidth="1.2"
-        />
-        <rect
-          x="8.8"
-          y="9.1"
-          width="5.2"
-          height="4.4"
-          rx="1.3"
-          fill="currentColor"
-          fillOpacity={active ? "0.28" : "0.14"}
-          stroke="currentColor"
-          strokeWidth="1.2"
-        />
-        <rect
-          x="9.5"
-          y="2.8"
-          width="4"
-          height="3.2"
-          rx="1"
-          stroke="currentColor"
-          strokeOpacity="0.55"
-          strokeWidth="1.1"
-        />
-        <path
-          d="M7.2 4.7H8.1C8.8 4.7 9.2 5.1 9.2 5.8V7.8C9.2 8.4 8.8 8.8 8.2 8.8H7.5C6.8 8.8 6.4 9.2 6.4 9.9V11.3H8.8"
-          stroke="currentColor"
-          strokeWidth="1.15"
-          strokeLinecap="round"
-        />
-      </svg>
+    <span className={navAppIconClass(active, className)} aria-hidden="true">
+      <WorkspaceEntityIcon size={13} />
     </span>
   );
 }
 
-/** Apple-inspired rounded squircle emblem for top-level Card Library navigation. */
+/** Calm neutral squircle emblem for top-level Cards navigation. */
 export function CardsAppIcon({ className, active = false }: { className?: string; active?: boolean }) {
   return (
-    <span
-      className={cn(
-        "relative grid size-[22px] shrink-0 place-items-center overflow-hidden rounded-[6px] border transition-colors",
-        active
-          ? "border-accent/40 bg-accent text-button-text"
-          : "border-line bg-surface text-ink",
-        className,
-      )}
-      aria-hidden="true"
-    >
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-        <rect
-          x="4.5"
-          y="2"
-          width="8.5"
-          height="10.2"
-          rx="1.8"
-          fill="currentColor"
-          fillOpacity={active ? "0.16" : "0.08"}
-          stroke="currentColor"
-          strokeOpacity="0.45"
-          strokeWidth="1.1"
-        />
-        <rect
-          x="2.8"
-          y="3.8"
-          width="8.8"
-          height="10.2"
-          rx="1.9"
-          fill={active ? "var(--accent)" : "var(--surface)"}
-          stroke="currentColor"
-          strokeWidth="1.25"
-        />
-        <path d="M4.8 6.7H9.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-        <path d="M4.8 9.1H9" stroke="currentColor" strokeOpacity="0.72" strokeWidth="1.15" strokeLinecap="round" />
-        <path d="M4.8 11.2H7.6" stroke="currentColor" strokeOpacity="0.72" strokeWidth="1.15" strokeLinecap="round" />
-      </svg>
+    <span className={navAppIconClass(active, className)} aria-hidden="true">
+      <CardLibraryLayersGlyph size={13} />
     </span>
   );
+}
+
+/** Calm neutral squircle emblem for top-level Journal navigation. */
+export function JournalAppIcon({ className, active = false }: { className?: string; active?: boolean }) {
+  return (
+    <span className={navAppIconClass(active, className)} aria-hidden="true">
+      <CalendarDays size={13} />
+    </span>
+  );
+}
+
+/** Calm kind-specific glyph for atomic Cards (`note`, `journal`, `source`, `highlight`). */
+export function CardKindIcon({ kind, size = 14, className }: { kind?: CardKindGlyph; size?: number; className?: string }) {
+  switch (kind) {
+    case "journal":
+      return <CalendarDays size={size} className={cn("shrink-0", className)} aria-hidden="true" />;
+    case "source":
+      return <BookOpen size={size} className={cn("shrink-0", className)} aria-hidden="true" />;
+    case "highlight":
+      return <Highlighter size={size} className={cn("shrink-0", className)} aria-hidden="true" />;
+    case "note":
+    default:
+      return <CardEntityIcon size={size} className={className} />;
+  }
 }

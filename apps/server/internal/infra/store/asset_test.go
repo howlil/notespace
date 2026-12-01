@@ -220,3 +220,87 @@ func TestPutAssetAtomicallyRejectsMissingWorkspace(t *testing.T) {
 		t.Fatalf("PutAsset missing workspace error = %v, want ErrWorkspaceNotFound", err)
 	}
 }
+
+func TestPutNoteAssetResolvesWorkspaceForUnplacedAndPlacedNotes(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "put-note-asset.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// No workspaces yet -> ErrWorkspaceNotFound when note exists? Wait: note can exist without workspace, or create workspace first.
+	// Create two workspaces: ws1 (earliest) and ws2.
+	ws1, err := st.CreateWorkspace(ctx, "Earliest Workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := st.CreateWorkspace(ctx, "Placed Workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Standalone unplaced note -> falls back to earliest surviving workspace (ws1).
+	unplaced, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: json.RawMessage(`{"type":"markdown","text":"# Unplaced"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedUnplaced, err := st.PutNoteAsset(ctx, unplaced.ID, domain.StoredAsset{
+		ID:       "img-unplaced",
+		MimeType: "image/png",
+		Data:     []byte("unplaced-png"),
+	})
+	if err != nil {
+		t.Fatalf("PutNoteAsset unplaced: %v", err)
+	}
+	if storedUnplaced.WorkspaceID != ws1.ID {
+		t.Fatalf("unplaced WorkspaceID = %q, want %q", storedUnplaced.WorkspaceID, ws1.ID)
+	}
+	gotUnplaced, err := st.GetAsset(ctx, storedUnplaced.WorkspaceID, "img-unplaced")
+	if err != nil || string(gotUnplaced.Data) != "unplaced-png" {
+		t.Fatalf("GetAsset unplaced = %+v, err=%v", gotUnplaced, err)
+	}
+
+	// Placed note in ws2 -> resolves to ws2.
+	canvasData := json.RawMessage(`{"elements":[{"id":"el-1","isDeleted":false,"customData":{"notespaceNote":{"noteId":"placed-note","instanceId":"inst-1"}}}],"appState":{},"files":{}}`)
+	created, err := st.CreateNoteInstance(ctx, ws2.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-placed",
+		ClientNoteID:          "placed-note",
+		ClientInstanceID:      "inst-1",
+		ElementID:             "el-1",
+		ExpectedCanvasVersion: ws2.CanvasVersion,
+		Document:              json.RawMessage(`{"type":"markdown","text":"# Placed"}`),
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: canvasData},
+		X:                     0,
+		Y:                     0,
+		Width:                 320,
+		Height:                180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedPlaced, err := st.PutNoteAsset(ctx, created.Note.ID, domain.StoredAsset{
+		ID:       "img-placed",
+		MimeType: "image/webp",
+		Data:     []byte("placed-webp"),
+	})
+	if err != nil {
+		t.Fatalf("PutNoteAsset placed: %v", err)
+	}
+	if storedPlaced.WorkspaceID != ws2.ID {
+		t.Fatalf("placed WorkspaceID = %q, want %q", storedPlaced.WorkspaceID, ws2.ID)
+	}
+
+	// Missing note -> ErrNoteNotFound; trashed note -> ErrNoteTrashed.
+	if _, err := st.PutNoteAsset(ctx, "missing-note", domain.StoredAsset{ID: "img-x", MimeType: "image/png", Data: []byte("x")}); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("missing note error = %v, want ErrNoteNotFound", err)
+	}
+	if err := st.TrashNote(ctx, unplaced.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNoteAsset(ctx, unplaced.ID, domain.StoredAsset{ID: "img-trashed", MimeType: "image/png", Data: []byte("x")}); !errors.Is(err, domain.ErrNoteTrashed) {
+		t.Fatalf("trashed note error = %v, want ErrNoteTrashed", err)
+	}
+}

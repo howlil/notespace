@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Folder, StickyNote } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { Button, CommandListDialog, Kbd, SectionLabel, cn } from "../../shared/ui";
+import {
+  Button,
+  CardEntityIcon,
+  CommandListDialog,
+  Kbd,
+  SectionLabel,
+  WorkspaceEntityIcon,
+  cn,
+} from "../../shared/ui";
 import { useStore } from "../../shared/lib/use-store";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import { listRecentWorkspaces, searchNotespace } from "../../platform/api/workspace-api";
@@ -16,6 +23,8 @@ import {
   openQuickOpen,
   setQuickOpen,
 } from "../shell/app-shell-store";
+import { openBackgroundTab, selectTab } from "../shell/browser-nav-store";
+import { openNoteInSideCards } from "../shell/right-dock-store";
 import {
   destinationFromSearchResult,
   resolveQuickOpenAction,
@@ -28,6 +37,7 @@ export function QuickOpen() {
   const { showToast } = useToast();
   const canPlaceOnCanvas = useStore(activeWorkspaceStore, (state) => state.notePlacer !== null);
   const open = useStore(appShellStore, (state) => state.quickOpen);
+  const quickOpenMode = useStore(appShellStore, (state) => state.quickOpenMode);
   const [query, setQuery] = useState("");
   const [recent, setRecent] = useState<WorkspaceSummary[]>([]);
   const [searchState, setSearchState] = useState<{
@@ -42,7 +52,16 @@ export function QuickOpen() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const lower = event.key.toLowerCase();
+      if (lower === "o") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setRecentStatus("loading");
+        openQuickOpen();
+        return;
+      }
+      if (lower === "k") {
         const activeElement = document.activeElement;
         const canvasOwnsShortcut = activeElement instanceof Element
           && Boolean(activeElement.closest(".notespace-canvas-surface"));
@@ -123,7 +142,51 @@ export function QuickOpen() {
     }));
   }, [query, recent, recentStatus, searchState]);
 
-  function openDestination(destination: QuickOpenDestination | undefined) {
+  function openDestination(
+    destination: QuickOpenDestination | undefined,
+    modifiers?: { ctrlOrMeta: boolean; alt: boolean },
+  ) {
+    if (!destination) return;
+    if (modifiers?.alt && destination.kind === "note" && destination.noteId) {
+      setQuickOpen(false);
+      openNoteInSideCards(destination.noteId, { focusDock: true });
+      return;
+    }
+    if (modifiers?.ctrlOrMeta) {
+      if (destination.kind === "workspace" && destination.workspaceId) {
+        setQuickOpen(false);
+        openBackgroundTab({ kind: "workspace", workspaceId: destination.workspaceId }, destination.title);
+        return;
+      }
+      if (destination.kind === "note" && destination.noteId) {
+        setQuickOpen(false);
+        openBackgroundTab({ kind: "card", noteId: destination.noteId }, destination.title);
+        return;
+      }
+    }
+    if (quickOpenMode === "new-tab") {
+      if (destination.kind === "workspace" && destination.workspaceId) {
+        setQuickOpen(false);
+        const tabId = openBackgroundTab({ kind: "workspace", workspaceId: destination.workspaceId }, destination.title);
+        selectTab(tabId);
+        void navigate({
+          to: "/workspaces/$workspaceId",
+          params: { workspaceId: destination.workspaceId },
+          search: { noteId: undefined },
+        });
+        return;
+      }
+      if (destination.kind === "note" && destination.noteId) {
+        setQuickOpen(false);
+        const tabId = openBackgroundTab({ kind: "card", noteId: destination.noteId }, destination.title);
+        selectTab(tabId);
+        void navigate({
+          to: "/cards/$noteId",
+          params: { noteId: destination.noteId },
+        });
+        return;
+      }
+    }
     const action = resolveQuickOpenAction(destination, { canPlaceOnCanvas });
     if (!action) return;
     if (action.type === "place-note") {
@@ -173,7 +236,7 @@ export function QuickOpen() {
       items={destinations}
       selectedIndex={selected}
       onSelectedIndexChange={setSelected}
-      onSelect={(destination) => openDestination(destination)}
+      onSelect={(destination, modifiers) => openDestination(destination, modifiers)}
       bodyHeader={<SectionLabel title={searching ? "Search results" : "Recent workspaces"} className="px-2 pt-0.5 pb-1" />}
       emptyFallback={<p className="m-0 px-2 py-3 text-xs text-muted">{searching ? "No matching knowledge." : "No recent workspaces."}</p>}
       renderItem={(destination, { selected: isSelected, index }) => (
@@ -188,8 +251,8 @@ export function QuickOpen() {
             onClick={() => openDestination(destination)}
           >
             {destination.kind === "note"
-              ? <StickyNote size={14} className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")} aria-hidden="true" />
-              : <Folder size={14} className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")} aria-hidden="true" />}
+              ? <CardEntityIcon size={14} className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")} />
+              : <WorkspaceEntityIcon size={14} className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")} />}
             <span className={cn("min-w-0 truncate text-nav font-medium", isSelected ? "text-accent" : "text-ink")}>
               {destination.title}
             </span>

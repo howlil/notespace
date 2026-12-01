@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { detectMentionTrigger, formatNoteMentionLink } from "./mention-trigger.ts";
+import {
+  detectMentionTrigger,
+  formatNoteMentionLink,
+  formatWorkspaceMentionLink,
+} from "./mention-trigger.ts";
 
 test("detectMentionTrigger matches [[wikilink triggers", () => {
   const doc = "See [[tcp hand";
@@ -64,13 +68,28 @@ test("detectMentionTrigger ignores triggers inside inline code or fenced code bl
   });
 });
 
-test("formatNoteMentionLink sanitizes label and encodes noteId", () => {
+test("formatNoteMentionLink sanitizes label, encodes noteId, and supports embed", () => {
   assert.equal(
     formatNoteMentionLink("My [Note]\nTitle", "note 1/2"),
-    "[My Note Title](/workspaces/_?noteId=note%201%2F2)",
+    "[My Note Title](/cards/note%201%2F2)",
   );
   assert.equal(
     formatNoteMentionLink("   ", "abc"),
-    "[Untitled Note](/workspaces/_?noteId=abc)",
+    "[Untitled card](/cards/abc)",
+  );
+  assert.equal(
+    formatNoteMentionLink("Diagram", "note-9", { embed: true }),
+    "![Diagram](/cards/note-9)",
+  );
+});
+
+test("formatWorkspaceMentionLink sanitizes label and encodes workspaceId", () => {
+  assert.equal(
+    formatWorkspaceMentionLink("Project [Alpha]\nBoard", "ws 1/2"),
+    "[Project Alpha Board](/workspaces/ws%201%2F2)",
+  );
+  assert.equal(
+    formatWorkspaceMentionLink("   ", "ws-1"),
+    "[Untitled workspace](/workspaces/ws-1)",
   );
 });

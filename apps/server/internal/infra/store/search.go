@@ -76,6 +76,9 @@ func (s *Store) searchIndexIsStale(ctx context.Context) (bool, error) {
 			WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>n.updated_at)
 		)
 		OR EXISTS(
+			SELECT 1 FROM canvas_note_search_meta m WHERE m.note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)
+		)
+		OR EXISTS(
 			SELECT 1 FROM workspace_search s WHERE s.type='note' AND s.note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)
 		)
 	)`).Scan(&stale)
@@ -207,16 +210,13 @@ ORDER BY n.updated_at DESC,n.id,i.id`)
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM canvas_note_search_meta WHERE note_id NOT IN (SELECT id FROM canvas_notes)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM canvas_note_search_meta WHERE note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)`); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO canvas_note_search_meta(note_id,revision,updated_at)
-SELECT id,revision,updated_at FROM canvas_notes
-WHERE id IN (
-  SELECT DISTINCT n.id FROM canvas_notes n
-  LEFT JOIN canvas_note_search_meta m ON m.note_id=n.id
-  WHERE m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>n.updated_at
-)
+SELECT n.id,n.revision,n.updated_at FROM canvas_notes n
+LEFT JOIN canvas_note_search_meta m ON m.note_id=n.id
+WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>n.updated_at)
 ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,updated_at=excluded.updated_at`)
 	return err
 }

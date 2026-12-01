@@ -419,5 +419,5 @@ export function useCanvasExcalidrawBridge({
     void restoreLocalFiles(value);
   }, [apiRef, codeGeometryRef, controller, restoreLocalFiles, setCanvasApi]);
 
-  return { onInitialize, changed, emitSnapshot };
+  return { onInitialize, changed, emitSnapshot, publishPeerSnapshot };
 }

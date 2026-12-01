@@ -107,7 +107,6 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
       <DialogContent
         size="lg"
         padded={false}
-        className="rounded-lg"
         data-notespace-settings-root
         aria-label="Notespace settings"
         onEscapeKeyDown={(event) => { if (busyRef.current) event.preventDefault(); }}
@@ -156,8 +155,8 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                 >
                   <div className="pb-2.5">
                     <div className="flex items-baseline justify-between gap-2">
-                      <p id="notespace-palette-label" className="text-[12px] font-medium text-ink">Color theme</p>
-                      <p id="notespace-palette-value" className="truncate text-[11px] text-muted">
+                      <p id="notespace-palette-label" className="text-sm font-medium text-ink">Color theme</p>
+                      <p id="notespace-palette-value" className="truncate text-xs text-muted">
                         {THEME_PALETTES.find((item) => item.id === palette)?.description}
                       </p>
                     </div>
@@ -187,7 +186,7 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                           >
                             <span
                               aria-hidden="true"
-                              className="relative size-3.5 shrink-0 overflow-hidden rounded-[4px] border border-line"
+                              className="relative size-3.5 shrink-0 overflow-hidden rounded-sm border border-line"
                               style={{ backgroundColor: swatch.canvas }}
                             >
                               <span
@@ -195,7 +194,7 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                                 style={{ backgroundColor: swatch.accent }}
                               />
                             </span>
-                            <span className="truncate text-[11px] font-medium leading-none">{option.label}</span>
+                            <span className="truncate text-xs font-medium leading-none">{option.label}</span>
                           </button>
                         );
                       })}
@@ -261,7 +260,7 @@ function SettingsTabButton({
       disabled={disabled}
       aria-current={active ? "page" : undefined}
       onClick={onClick}
-      className={`flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-left text-[12px] font-medium transition-[color,background-color,transform] duration-100 active:scale-[0.985] disabled:opacity-50 ${active ? "bg-tint text-accent" : "text-muted hover:bg-tint/70 hover:text-ink"}`}
+      className={`flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-left text-sm font-medium transition-[color,background-color,transform] duration-100 active:scale-[0.985] disabled:opacity-50 ${active ? "bg-tint text-accent" : "text-muted hover:bg-tint/70 hover:text-ink"}`}
     >
       {icon}
       {children}

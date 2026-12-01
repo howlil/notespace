@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/infra/store"
 	"net/http"
 	"net/http/httptest"
@@ -125,5 +127,54 @@ func TestAssetHTTPQuarantinesLegacyStoredSVG(t *testing.T) {
 	}
 	if !bytes.Equal(response.Body.Bytes(), svgPayload) {
 		t.Fatalf("legacy SVG body = %q, want %q", response.Body.Bytes(), svgPayload)
+	}
+}
+
+func TestStandaloneNoteAssetUploadAndDownloadHTTP(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "note-asset-http.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := newAPI(st)
+
+	workspace := decodeWorkspace(t, call(t, api, http.MethodPost, "/api/workspaces", map[string]string{"title": "Default WS"}))
+	createNoteRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Document: json.RawMessage(`{"type":"markdown","text":"# Standalone"}`),
+	})
+	expect(t, createNoteRes, http.StatusCreated)
+	var createdNote domain.Note
+	if err := json.Unmarshal(createNoteRes.Body.Bytes(), &createdNote); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte("standalone-png-bytes")
+	upload := httptest.NewRequest(http.MethodPut, "/api/notes/"+createdNote.ID+"/assets/asset-1", bytes.NewReader(payload))
+	upload.Header.Set("Content-Type", "image/png")
+	uploadRes := httptest.NewRecorder()
+	api.ServeHTTP(uploadRes, upload)
+	expect(t, uploadRes, http.StatusOK)
+
+	var body struct {
+		Src string `json:"src"`
+	}
+	if err := json.Unmarshal(uploadRes.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	wantSrc := "/api/workspaces/" + workspace.ID + "/assets/asset-1"
+	if body.Src != wantSrc {
+		t.Fatalf("src = %q, want %q", body.Src, wantSrc)
+	}
+
+	download := httptest.NewRequest(http.MethodGet, body.Src, nil)
+	downloadRes := httptest.NewRecorder()
+	api.ServeHTTP(downloadRes, download)
+	expect(t, downloadRes, http.StatusOK)
+	if got := downloadRes.Header().Get("Content-Type"); got != "image/png" {
+		t.Fatalf("Content-Type = %q, want image/png", got)
+	}
+	if !bytes.Equal(downloadRes.Body.Bytes(), payload) {
+		t.Fatalf("body = %q, want %q", downloadRes.Body.Bytes(), payload)
 	}
 }

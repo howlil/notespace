@@ -139,3 +139,24 @@ func TestExtractNoteReferencesClassifiesAndExtractsExcerpts(t *testing.T) {
 		t.Fatalf("ExtractNoteReferences = %+v\nwant %+v", refs, want)
 	}
 }
+
+func TestExtractNoteReferencesAndBacklinksSupportCardLinks(t *testing.T) {
+	text := "# Source\n\n[card](/cards/n1) and ![embed](/cards/n1) and [block](/cards/n1?blockId=b1)\n\n" +
+		"[legacy](/workspaces/ws1?noteId=n1) and [invalid](/cards/a/b) and [empty](/cards/)"
+
+	refs := ExtractNoteReferences(md(text))
+	want := []ExtractedNoteReference{
+		{TargetNoteID: "n1", Kind: BacklinkKindLink, Excerpt: "card and embed and block"},
+		{TargetNoteID: "n1", Kind: BacklinkKindEmbed, Excerpt: "card and embed and block"},
+		{TargetNoteID: "n1", Kind: BacklinkKindBlockRef, Excerpt: "card and embed and block"},
+		{TargetNoteID: "n1", Kind: BacklinkKindLink, Excerpt: "legacy and invalid and empty"},
+	}
+	if !reflect.DeepEqual(refs, want) {
+		t.Fatalf("ExtractNoteReferences = %+v\nwant %+v", refs, want)
+	}
+
+	label, kinds := ExtractBacklinkInfo(md(text), "n1")
+	if label != "Source" || !reflect.DeepEqual(kinds, []string{BacklinkKindLink, BacklinkKindEmbed, BacklinkKindBlockRef}) {
+		t.Fatalf("ExtractBacklinkInfo = %q %v", label, kinds)
+	}
+}

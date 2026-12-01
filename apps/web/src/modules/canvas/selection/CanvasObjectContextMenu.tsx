@@ -18,6 +18,7 @@ export type CanvasSectionActions = {
   onFitSection: (frameId: string) => void;
   onTidySection: (frameId: string) => void;
   onUngroupSection: (frameId: string) => void;
+  onTurnIntoSubWorkspace?: (frameId: string) => void;
 };
 
 type Props = {

@@ -3,36 +3,43 @@ import test from "node:test";
 import {
   BROWSER_NAV_STORAGE_KEY,
   MAX_CLOSED_TABS,
-  MAX_RECENT_VISITS,
-  MAX_TAB_HISTORY,
+  MAX_NAV_HISTORY,
   browserNavStore,
   canGoBack,
   canGoForward,
+  clearUnpinnedTabsInGroup,
   closeTab,
   createPinnedFolder,
   createTabGroup,
+  deactivateActiveTab,
   deletePinnedFolder,
   deleteTabGroup,
   destinationKey,
-  duplicateTab,
-  goBackInActiveTab,
-  goForwardInActiveTab,
+  getTabCurrentDestination,
+  goBack,
+  goForward,
   hydrateBrowserNavStoreFromStorage,
-  jumpToTabHistoryIndex,
+  jumpToHistoryIndex,
   movePinToFolder,
   moveTabToGroup,
+  navigateActiveTabInPlace,
   openBackgroundTab,
   openDestinationInCurrentTab,
   pinTab,
+  pruneDeletedCard,
   pruneDeletedWorkspace,
   renamePinnedFolder,
   renameTabGroup,
   reopenClosedTab,
+  reorderPinnedFolders,
+  reorderTabGroups,
   reorderTabs,
   resetBrowserNavStore,
+  selectAdjacentTab,
   selectTab,
   switchTabGroup,
-  syncRouteToActiveTab,
+  syncEntityTitle,
+  syncRouteToNavigation,
   togglePinnedFolder,
   unpinTab,
 } from "./browser-nav-store.ts";
@@ -81,230 +88,386 @@ function installMockStorage(initial: Record<string, string> = {}, options?: { th
   };
 }
 
-test("open, dedupe, duplicate, and background tab behavior", () => {
+test("single-entity tabs, always-reuse deduplication (normal + pinned), and non-mutating pinned tabs", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "home" }, "Home");
-    const firstState = browserNavStore.getSnapshot();
-    assert.equal(firstState.tabs.length, 1);
-    const homeTabId = firstState.activeTabId!;
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-1" }, "Networking");
+    const ws1Id = browserNavStore.getSnapshot().activeTabId!;
+    pinTab(ws1Id);
 
-    // Open a background tab: activeTabId stays on Home
-    const bgId = openBackgroundTab({ kind: "workspace", workspaceId: "ws-1" }, "Workspace 1");
-    assert.equal(browserNavStore.getSnapshot().activeTabId, homeTabId);
+    // Navigating to another workspace from a pinned tab opens a NEW normal tab without mutating the pinned tab!
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-2" }, "TCP/IP");
+    const snap = browserNavStore.getSnapshot();
+    assert.equal(snap.tabs.length, 2);
+    const pinnedTab = snap.tabs.find((t) => t.id === ws1Id)!;
+    assert.deepEqual(pinnedTab.target, { kind: "workspace", workspaceId: "ws-1" });
+    assert.equal(pinnedTab.title, "Networking");
+    assert.equal(pinnedTab.pinned, true);
+
+    const ws2Id = snap.activeTabId!;
+    assert.notEqual(ws2Id, ws1Id);
+
+    // Opening ws-1 again reuses the existing pinned tab in active group instead of creating a duplicate.
+    openDestinationInCurrentTab({ kind: "workspace", workspaceId: "ws-1" }, "Networking");
+    assert.equal(browserNavStore.getSnapshot().activeTabId, ws1Id);
     assert.equal(browserNavStore.getSnapshot().tabs.length, 2);
 
-    // Dedupe: opening ws-1 in current tab focuses the existing ws-1 tab instead of creating a duplicate
-    openDestinationInCurrentTab({ kind: "workspace", workspaceId: "ws-1" }, "Workspace 1");
-    assert.equal(browserNavStore.getSnapshot().activeTabId, bgId);
+    // Opening ws-2 in background reuses the existing normal tab without switching activeTabId.
+    const bgReuseId = openBackgroundTab({ kind: "workspace", workspaceId: "ws-2" }, "TCP/IP");
+    assert.equal(bgReuseId, ws2Id);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, ws1Id);
     assert.equal(browserNavStore.getSnapshot().tabs.length, 2);
 
-    // Duplicate creates a separate tab next to source and activates it
-    const dupId = duplicateTab(bgId);
-    assert.ok(dupId);
-    assert.notEqual(dupId, bgId);
-    assert.equal(browserNavStore.getSnapshot().activeTabId, dupId);
+    // Opening a brand-new card in background adds 1 normal tab without changing active tab.
+    const cardTabId = openBackgroundTab({ kind: "card", noteId: "note-1" }, "HTTP");
+    assert.equal(browserNavStore.getSnapshot().activeTabId, ws1Id);
     assert.equal(browserNavStore.getSnapshot().tabs.length, 3);
+    assert.deepEqual(getTabCurrentDestination(browserNavStore.getSnapshot().tabs.find((t) => t.id === cardTabId)), {
+      kind: "card",
+      noteId: "note-1",
+    });
   } finally {
     resetBrowserNavStore();
   }
 });
 
-test("close active tab falls back to neighbor and handles closing the last tab", () => {
+test("global per-window Back/Forward navigation spans apps and tabs, truncates forward branch, and preserves temporary tabs", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "home" }, "Home");
-    const tab1 = browserNavStore.getSnapshot().activeTabId!;
-    const tab2 = openBackgroundTab({ kind: "cards" }, "Cards");
-    const tab3 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-1" }, "WS 1");
+    syncRouteToNavigation({ kind: "map" }, "Map");
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-a" }, "Alpha");
+    syncRouteToNavigation({ kind: "card", noteId: "card-1" }, "Card One");
+    syncRouteToNavigation({ kind: "cards" }, "Cards");
 
-    selectTab(tab2);
-    closeTab(tab2);
-    assert.equal(browserNavStore.getSnapshot().activeTabId, tab3);
+    assert.equal(canGoBack(browserNavStore.getSnapshot()), true);
+    assert.equal(canGoForward(browserNavStore.getSnapshot()), false);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, null);
+    assert.equal(browserNavStore.getSnapshot().tabs.length, 2);
 
-    closeTab(tab3);
-    assert.equal(browserNavStore.getSnapshot().activeTabId, tab1);
+    // Back from Cards -> Card One activates card-1 tab without closing anything.
+    assert.deepEqual(goBack(), { kind: "card", noteId: "card-1" });
+    assert.equal(browserNavStore.getSnapshot().tabs.length, 2);
+    const cardTab = browserNavStore.getSnapshot().tabs.find((t) => t.target.kind === "card")!;
+    assert.equal(browserNavStore.getSnapshot().activeTabId, cardTab.id);
 
-    // Closing the last tab leaves activeTabId null
-    closeTab(tab1);
+    // Back from temporary tab Card One -> Alpha keeps Card One open!
+    assert.deepEqual(goBack(), { kind: "workspace", workspaceId: "ws-a" });
+    assert.equal(browserNavStore.getSnapshot().tabs.length, 2);
+
+    // Back -> Map deactivates activeTabId
+    assert.deepEqual(goBack(), { kind: "map" });
+    assert.equal(browserNavStore.getSnapshot().activeTabId, null);
+    assert.equal(canGoBack(browserNavStore.getSnapshot()), false);
+    assert.equal(canGoForward(browserNavStore.getSnapshot()), true);
+
+    // Forward -> Alpha
+    assert.deepEqual(goForward(), { kind: "workspace", workspaceId: "ws-a" });
+    // Navigating to a new destination truncates forward branch (Card One & Cards).
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-b" }, "Beta");
+    assert.equal(canGoForward(browserNavStore.getSnapshot()), false);
+    assert.deepEqual(
+      browserNavStore.getSnapshot().history.map((h) => destinationKey(h.destination)),
+      ["map", "workspace:ws-a", "workspace:ws-b"],
+    );
+
+    // Jump directly to index 0 (Map)
+    assert.deepEqual(jumpToHistoryIndex(0), { kind: "map" });
+    assert.equal(browserNavStore.getSnapshot().historyIndex, 0);
+  } finally {
+    resetBrowserNavStore();
+  }
+});
+
+test("pinned tabs are protected from closeTab and clearUnpinnedTabsInGroup; close falls back to adjacent -> pinned -> null", () => {
+  resetBrowserNavStore();
+  try {
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-pin" }, "Pinned");
+    const pinnedId = browserNavStore.getSnapshot().activeTabId!;
+    pinTab(pinnedId);
+
+    // Attempting to close a pinned tab is a protected no-op.
+    assert.equal(closeTab(pinnedId), false);
+    assert.equal(browserNavStore.getSnapshot().tabs.length, 1);
+
+    const n1 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-1" }, "One");
+    const n2 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-2" }, "Two");
+    const n3 = openBackgroundTab({ kind: "card", noteId: "note-3" }, "Three");
+
+    selectTab(n2);
+    // Closing active n2 falls back to adjacent n3.
+    assert.equal(closeTab(n2), true);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, n3);
+
+    // Closing inactive n1 keeps active n3 untouched!
+    assert.equal(closeTab(n1), true);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, n3);
+
+    // Closing last normal tab n3 falls back to pinned tab in active group.
+    assert.equal(closeTab(n3), true);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, pinnedId);
+
+    // Reopen closed normal tab, then clear unpinned preserves pinned tab.
+    const reopened = reopenClosedTab();
+    assert.ok(reopened);
+    assert.equal(reopened.id, n3);
+    clearUnpinnedTabsInGroup(browserNavStore.getSnapshot().activeGroupId);
+    assert.equal(browserNavStore.getSnapshot().tabs.length, 1);
+    assert.equal(browserNavStore.getSnapshot().tabs[0].id, pinnedId);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, pinnedId);
+
+    // Unpinning and closing the final tab leaves activeTabId = null (fallback to /map).
+    unpinTab(pinnedId);
+    assert.equal(closeTab(pinnedId), true);
     assert.equal(browserNavStore.getSnapshot().tabs.length, 0);
     assert.equal(browserNavStore.getSnapshot().activeTabId, null);
-    assert.equal(browserNavStore.getSnapshot().closedTabs.length, 3);
   } finally {
     resetBrowserNavStore();
   }
 });
 
-test("per-tab Back/Forward navigation and forward branch truncation", () => {
+test("TabGroups restore lastActiveTabId (normal & pinned), preserve pinned status on moveTabToGroup, and protect last group", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "home" }, "Home");
-    syncRouteToActiveTab({ kind: "cards" }, "Cards");
-    syncRouteToActiveTab({ kind: "workspace", workspaceId: "ws-1" }, "WS 1");
-
-    const tab = () => browserNavStore.getSnapshot().tabs[0];
-    assert.equal(canGoBack(tab()), true);
-    assert.equal(canGoForward(tab()), false);
-
-    const back1 = goBackInActiveTab();
-    assert.deepEqual(back1, { kind: "cards" });
-    assert.equal(canGoBack(tab()), true);
-    assert.equal(canGoForward(tab()), true);
-
-    const back2 = goBackInActiveTab();
-    assert.deepEqual(back2, { kind: "home" });
-    assert.equal(canGoBack(tab()), false);
-    assert.equal(canGoForward(tab()), true);
-
-    const fwd1 = goForwardInActiveTab();
-    assert.deepEqual(fwd1, { kind: "cards" });
-
-    // Navigating to a new destination from middle of history truncates forward branch (ws-1)
-    syncRouteToActiveTab({ kind: "workspace", workspaceId: "ws-2" }, "WS 2");
-    assert.equal(canGoForward(tab()), false);
-    assert.deepEqual(
-      tab().history.map((h) => destinationKey(h.destination)),
-      ["home", "cards", "workspace:ws-2"],
-    );
-  } finally {
-    resetBrowserNavStore();
-  }
-});
-
-test("TabGroup create, switch, rename, move tab, and delete", () => {
-  resetBrowserNavStore();
-  try {
-    syncRouteToActiveTab({ kind: "home" }, "Home");
     const defaultGroupId = browserNavStore.getSnapshot().activeGroupId;
-    const homeTabId = browserNavStore.getSnapshot().activeTabId!;
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-a" }, "Alpha");
+    const pinnedAlphaId = browserNavStore.getSnapshot().activeTabId!;
+    pinTab(pinnedAlphaId);
+    selectTab(pinnedAlphaId);
 
     const workGroupId = createTabGroup("Work");
-    renameTabGroup(workGroupId, "Workspaces");
+    renameTabGroup(workGroupId, "Engineering");
     assert.equal(browserNavStore.getSnapshot().activeGroupId, workGroupId);
     assert.equal(browserNavStore.getSnapshot().activeTabId, null);
 
-    syncRouteToActiveTab({ kind: "workspace", workspaceId: "ws-9" }, "WS 9");
+    syncRouteToNavigation({ kind: "card", noteId: "note-work" }, "Spec");
     const workTabId = browserNavStore.getSnapshot().activeTabId!;
 
-    // Switch back to default group restores its lastActiveTabId
+    // Switch back to Default restores pinnedAlphaId (pinned tab restoration!).
     switchTabGroup(defaultGroupId);
-    assert.equal(browserNavStore.getSnapshot().activeGroupId, defaultGroupId);
-    assert.equal(browserNavStore.getSnapshot().activeTabId, homeTabId);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, pinnedAlphaId);
 
-    // Move homeTabId to Workspaces group
-    moveTabToGroup(homeTabId, workGroupId);
-    assert.equal(browserNavStore.getSnapshot().activeGroupId, workGroupId);
-    const workGroup = browserNavStore.getSnapshot().groups.find((g) => g.id === workGroupId)!;
-    assert.ok(workGroup.tabIds.includes(homeTabId));
-    assert.ok(workGroup.tabIds.includes(workTabId));
+    // Switch back to Engineering restores workTabId.
+    switchTabGroup(workGroupId);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, workTabId);
 
-    // Delete Workspaces group falls back to default group and records closed tabs
+    // Move pinnedAlphaId into Engineering preserves pinned: true at Engineering's pinned root!
+    moveTabToGroup(pinnedAlphaId, workGroupId);
+    const moved = browserNavStore.getSnapshot().tabs.find((t) => t.id === pinnedAlphaId)!;
+    assert.equal(moved.groupId, workGroupId);
+    assert.equal(moved.pinned, true);
+    assert.equal(moved.folderId, null);
+    assert.ok(browserNavStore.getSnapshot().groups.find((g) => g.id === workGroupId)!.pinnedTabIds.includes(pinnedAlphaId));
+
+    // Reorder groups
+    reorderTabGroups(workGroupId, defaultGroupId);
+    assert.equal(browserNavStore.getSnapshot().groups[0].id, workGroupId);
+
+    // Deleting active Engineering group falls back to Default group.
     deleteTabGroup(workGroupId);
     assert.equal(browserNavStore.getSnapshot().groups.length, 1);
     assert.equal(browserNavStore.getSnapshot().activeGroupId, defaultGroupId);
-    assert.equal(browserNavStore.getSnapshot().closedTabs.length, 2);
+
+    // Cannot delete last remaining group (TG-12).
+    deleteTabGroup(defaultGroupId);
+    assert.equal(browserNavStore.getSnapshot().groups.length, 1);
   } finally {
     resetBrowserNavStore();
   }
 });
 
-test("Pinned tab anchor and PinnedFolder delete promotes pins to ungrouped", () => {
+test("Tab Folders: create, rename, toggle, assign, reorder folders & root pins, delete promotes children", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "workspace", workspaceId: "ws-pin" }, "Pinned WS");
-    const tabId = browserNavStore.getSnapshot().activeTabId!;
+    const ws1 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-1" }, "One");
+    const ws2 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-2" }, "Two");
+    pinTab(ws1);
+    pinTab(ws2);
 
-    pinTab(tabId);
-    let tab = browserNavStore.getSnapshot().tabs.find((t) => t.id === tabId)!;
-    assert.equal(tab.pinned, true);
-    assert.equal(tab.groupId, null);
-    assert.deepEqual(tab.pinAnchor, { kind: "workspace", workspaceId: "ws-pin" });
+    // Reorder root pinned tabs
+    reorderTabs(ws2, ws1);
+    assert.deepEqual(browserNavStore.getSnapshot().groups[0].pinnedTabIds, [ws2, ws1]);
 
-    // Navigating inside pinned tab preserves pinAnchor
-    syncRouteToActiveTab({ kind: "cards" }, "Cards");
-    tab = browserNavStore.getSnapshot().tabs.find((t) => t.id === tabId)!;
-    assert.deepEqual(tab.pinAnchor, { kind: "workspace", workspaceId: "ws-pin" });
-
-    const folderId = createPinnedFolder("Docs");
-    renamePinnedFolder(folderId, "Important");
-    togglePinnedFolder(folderId);
+    const folderA = createPinnedFolder("Backend");
+    const folderB = createPinnedFolder("Frontend");
+    renamePinnedFolder(folderA, "Core Systems");
+    togglePinnedFolder(folderA);
     assert.equal(browserNavStore.getSnapshot().pinnedFolders[0].collapsed, true);
 
-    movePinToFolder(tabId, folderId);
-    tab = browserNavStore.getSnapshot().tabs.find((t) => t.id === tabId)!;
-    assert.equal(tab.folderId, folderId);
+    // Reorder folders (TF-09)
+    reorderPinnedFolders(folderB, folderA);
+    assert.deepEqual(
+      browserNavStore.getSnapshot().pinnedFolders.map((f) => f.id),
+      [folderB, folderA],
+    );
 
-    // Deleting folder promotes pin back to ungrouped pinned list
-    deletePinnedFolder(folderId);
-    assert.equal(browserNavStore.getSnapshot().pinnedFolders.length, 0);
-    tab = browserNavStore.getSnapshot().tabs.find((t) => t.id === tabId)!;
-    assert.equal(tab.pinned, true);
-    assert.equal(tab.folderId, null);
+    // Assign pin into folder, then delete folder promotes child back to pinned root.
+    movePinToFolder(ws1, folderA);
+    assert.equal(browserNavStore.getSnapshot().tabs.find((t) => t.id === ws1)?.folderId, folderA);
+    deletePinnedFolder(folderA);
+    const promoted = browserNavStore.getSnapshot().tabs.find((t) => t.id === ws1)!;
+    assert.equal(promoted.pinned, true);
+    assert.equal(promoted.folderId, null);
+    assert.ok(browserNavStore.getSnapshot().groups[0].pinnedTabIds.includes(ws1));
 
-    unpinTab(tabId);
-    tab = browserNavStore.getSnapshot().tabs.find((t) => t.id === tabId)!;
-    assert.equal(tab.pinned, false);
-    assert.equal(tab.pinAnchor, undefined);
-    assert.equal(tab.groupId, browserNavStore.getSnapshot().activeGroupId);
+    // Ctrl+Tab cycling covers pinned + normal tabs in order
+    const ws3 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-3" }, "Three");
+    selectTab(ws2);
+    assert.deepEqual(selectAdjacentTab(1), { kind: "workspace", workspaceId: "ws-1" });
+    assert.deepEqual(selectAdjacentTab(1), { kind: "workspace", workspaceId: "ws-3" });
+    assert.deepEqual(selectAdjacentTab(-1), { kind: "workspace", workspaceId: "ws-1" });
+    assert.equal(ws3.length > 0, true);
   } finally {
     resetBrowserNavStore();
   }
 });
 
-test("recent-close restore, reorderTabs, and pruneDeletedWorkspace", () => {
+test("entity rename sync and entity deletion pruning across tabs and global history", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "home" }, "Home");
-    const tab1 = browserNavStore.getSnapshot().activeTabId!;
-    const tab2 = openBackgroundTab({ kind: "workspace", workspaceId: "ws-del" }, "Delete Me");
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-1" }, "Old Name");
+    const wsTabId = browserNavStore.getSnapshot().activeTabId!;
+    syncRouteToNavigation({ kind: "card", noteId: "card-1" }, "Old Card");
+    const cardTabId = browserNavStore.getSnapshot().activeTabId!;
 
-    reorderTabs(tab2, tab1);
-    assert.deepEqual(browserNavStore.getSnapshot().groups[0].tabIds, [tab2, tab1]);
+    // Rename updates tab label AND history without changing tab ID (INV-09).
+    syncEntityTitle({ kind: "workspace", workspaceId: "ws-1" }, "New Name");
+    syncEntityTitle({ kind: "card", noteId: "card-1" }, "New Card");
+    const renamedSnap = browserNavStore.getSnapshot();
+    assert.equal(renamedSnap.tabs.find((t) => t.id === wsTabId)?.title, "New Name");
+    assert.equal(renamedSnap.tabs.find((t) => t.id === cardTabId)?.title, "New Card");
+    assert.equal(renamedSnap.history[0].title, "New Name");
+    assert.equal(renamedSnap.history[1].title, "New Card");
 
-    closeTab(tab2);
-    assert.equal(browserNavStore.getSnapshot().tabs.length, 1);
+    // Pruning deleted card removes tab and skips card in history cleanly.
+    pruneDeletedCard("card-1");
+    assert.equal(browserNavStore.getSnapshot().tabs.some((t) => t.id === cardTabId), false);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, wsTabId);
+    assert.equal(browserNavStore.getSnapshot().history.length, 1);
 
-    const restored = reopenClosedTab();
-    assert.ok(restored);
-    assert.equal(restored.id, tab2);
-    assert.equal(browserNavStore.getSnapshot().activeTabId, tab2);
+    // Pruning deleted workspace removes remaining tab and clears activeTabId.
+    pruneDeletedWorkspace("ws-1");
+    assert.equal(browserNavStore.getSnapshot().tabs.length, 0);
+    assert.equal(browserNavStore.getSnapshot().activeTabId, null);
+    assert.equal(browserNavStore.getSnapshot().history.length, 0);
+  } finally {
+    resetBrowserNavStore();
+  }
+});
+
+test("pruneDeletedCard and pruneDeletedWorkspace also prune closedTabs so Ctrl+Shift+T cannot reopen deleted entities", () => {
+  resetBrowserNavStore();
+  try {
+    const keepWsTab = openBackgroundTab({ kind: "workspace", workspaceId: "ws-keep" }, "Keep WS");
+    const delCardTab = openBackgroundTab({ kind: "card", noteId: "card-del" }, "Deleted Card");
+    const delWsTab = openBackgroundTab({ kind: "workspace", workspaceId: "ws-del" }, "Deleted WS");
+
+    closeTab(keepWsTab);
+    closeTab(delCardTab);
+    closeTab(delWsTab);
+    assert.equal(browserNavStore.getSnapshot().closedTabs.length, 3);
+
+    pruneDeletedCard("card-del");
+    assert.equal(
+      browserNavStore.getSnapshot().closedTabs.some(
+        (record) => record.tab.target.kind === "card" && record.tab.target.noteId === "card-del",
+      ),
+      false,
+    );
+    assert.equal(browserNavStore.getSnapshot().closedTabs.length, 2);
 
     pruneDeletedWorkspace("ws-del");
-    assert.equal(browserNavStore.getSnapshot().tabs.some((t) => t.id === tab2), false);
-    assert.equal(browserNavStore.getSnapshot().activeTabId, tab1);
+    assert.equal(
+      browserNavStore.getSnapshot().closedTabs.some(
+        (record) => record.tab.target.kind === "workspace" && record.tab.target.workspaceId === "ws-del",
+      ),
+      false,
+    );
+    assert.equal(browserNavStore.getSnapshot().closedTabs.length, 1);
+
+    const reopened = reopenClosedTab();
+    assert.ok(reopened);
+    assert.deepEqual(reopened.target, { kind: "workspace", workspaceId: "ws-keep" });
+    assert.equal(reopenClosedTab(), null);
   } finally {
     resetBrowserNavStore();
   }
 });
 
-test("bounded retention for history, closedTabs, and recentVisits", () => {
+test("bounded retention, v1->v2 migration, and corrupted storage recovery", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "home" }, "Home");
-    for (let i = 0; i < MAX_TAB_HISTORY + 15; i += 1) {
-      syncRouteToActiveTab({ kind: "workspace", workspaceId: `ws-hist-${i}` }, `WS ${i}`);
+    for (let i = 0; i < MAX_NAV_HISTORY + 15; i += 1) {
+      syncRouteToNavigation({ kind: "workspace", workspaceId: `ws-h-${i}` }, `WS ${i}`);
     }
-    assert.equal(browserNavStore.getSnapshot().tabs[0].history.length, MAX_TAB_HISTORY);
-
-    for (let i = 0; i < MAX_RECENT_VISITS + 20; i += 1) {
-      syncRouteToActiveTab({ kind: "workspace", workspaceId: `ws-visit-${i}` }, `Visit ${i}`);
-    }
-    assert.equal(browserNavStore.getSnapshot().recentVisits.length, MAX_RECENT_VISITS);
+    assert.equal(browserNavStore.getSnapshot().history.length, MAX_NAV_HISTORY);
 
     for (let i = 0; i < MAX_CLOSED_TABS + 10; i += 1) {
-      const id = openBackgroundTab({ kind: "workspace", workspaceId: `ws-close-${i}` }, `Close ${i}`);
+      const id = openBackgroundTab({ kind: "workspace", workspaceId: `ws-c-${i}` }, `Close ${i}`);
       closeTab(id);
     }
     assert.equal(browserNavStore.getSnapshot().closedTabs.length, MAX_CLOSED_TABS);
+    deactivateActiveTab();
+    assert.equal(browserNavStore.getSnapshot().activeTabId, null);
   } finally {
     resetBrowserNavStore();
   }
-});
 
-test("corrupted storage recovery and write failure fallback", () => {
-  const storage = installMockStorage({
-    [BROWSER_NAV_STORAGE_KEY]: "{not-valid-json",
-  });
+  // Test seamless v1 -> v2 migration
+  const v1Payload = {
+    version: 1,
+    activeGroupId: "g1",
+    activeTabId: "t-pin",
+    groups: [{ id: "g1", name: "Engineering", tabIds: ["t-open", "t-map"], lastActiveTabId: "t-open" }],
+    pinnedFolders: [{ id: "f1", groupId: "g1", name: "Docs", collapsed: false, tabIds: ["t-pin"] }],
+    tabs: [
+      {
+        id: "t-pin",
+        groupId: "g1",
+        pinned: true,
+        folderId: "f1",
+        pinAnchor: { kind: "workspace", workspaceId: "ws-pin" },
+        title: "Pinned WS",
+        history: [{ destination: { kind: "cards" }, title: "Cards", visitedAt: 1 }],
+        cursor: 0,
+      },
+      {
+        id: "t-open",
+        groupId: "g1",
+        pinned: false,
+        folderId: null,
+        title: "Open Card",
+        history: [{ destination: { kind: "card", noteId: "n-1" }, title: "Open Card", visitedAt: 2 }],
+        cursor: 0,
+      },
+      {
+        id: "t-map",
+        groupId: "g1",
+        pinned: false,
+        folderId: null,
+        title: "Map",
+        history: [{ destination: { kind: "map" }, title: "Map", visitedAt: 3 }],
+        cursor: 0,
+      },
+    ],
+  };
+
+  const v1Storage = installMockStorage({ [BROWSER_NAV_STORAGE_KEY]: JSON.stringify(v1Payload) });
+  try {
+    hydrateBrowserNavStoreFromStorage();
+    const migrated = browserNavStore.getSnapshot();
+    assert.equal(migrated.storageWarning, null);
+    assert.equal(migrated.tabs.length, 2); // non-content "Map" tab dropped cleanly
+    const pin = migrated.tabs.find((t) => t.id === "t-pin")!;
+    assert.deepEqual(pin.target, { kind: "workspace", workspaceId: "ws-pin" });
+    assert.equal(pin.folderId, "f1");
+    assert.equal(migrated.activeTabId, "t-pin");
+  } finally {
+    v1Storage.restore();
+    resetBrowserNavStore();
+  }
+
+  // Corrupted storage recovery & write failure fallback
+  const badStorage = installMockStorage({ [BROWSER_NAV_STORAGE_KEY]: "{not-valid-json" });
   try {
     hydrateBrowserNavStoreFromStorage();
     const recovered = browserNavStore.getSnapshot();
@@ -312,14 +475,14 @@ test("corrupted storage recovery and write failure fallback", () => {
     assert.equal(recovered.groups.length, 1);
     assert.equal(recovered.tabs.length, 0);
   } finally {
-    storage.restore();
+    badStorage.restore();
     resetBrowserNavStore();
   }
 
   const failingStorage = installMockStorage({}, { throwOnSet: true });
   try {
     resetBrowserNavStore();
-    syncRouteToActiveTab({ kind: "home" }, "Home");
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-mem" }, "Memory Only");
     const state = browserNavStore.getSnapshot();
     assert.ok(state.storageWarning);
     assert.equal(state.tabs.length, 1);
@@ -329,26 +492,72 @@ test("corrupted storage recovery and write failure fallback", () => {
   }
 });
 
-test("map destination and jumpToTabHistoryIndex", () => {
+test("navigateActiveTabInPlace drills Parent -> Child -> Grandchild in-place and preserves global Back", () => {
   resetBrowserNavStore();
   try {
-    syncRouteToActiveTab({ kind: "home" }, "Welcome");
-    syncRouteToActiveTab({ kind: "map" }, "Workspace Map");
-    syncRouteToActiveTab({ kind: "cards" }, "Card Library");
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-parent" }, "Parent");
+    const initialTabId = browserNavStore.getSnapshot().activeTabId!;
 
-    const jumped = jumpToTabHistoryIndex(0);
-    assert.deepEqual(jumped, { kind: "home" });
-    const tab = browserNavStore.getSnapshot().tabs[0];
-    assert.equal(tab.cursor, 0);
-    assert.equal(tab.title, "Welcome");
+    navigateActiveTabInPlace({ kind: "workspace", workspaceId: "ws-child" }, "Child");
+    let snap = browserNavStore.getSnapshot();
+    assert.equal(snap.tabs.length, 1);
+    assert.equal(snap.activeTabId, initialTabId);
+    assert.deepEqual(snap.tabs[0].target, { kind: "workspace", workspaceId: "ws-child" });
+    assert.equal(snap.tabs[0].title, "Child");
 
-    const jumpedMap = jumpToTabHistoryIndex(1);
-    assert.deepEqual(jumpedMap, { kind: "map" });
-    assert.equal(browserNavStore.getSnapshot().tabs[0].cursor, 1);
+    navigateActiveTabInPlace({ kind: "workspace", workspaceId: "ws-grandchild" }, "Grandchild");
+    snap = browserNavStore.getSnapshot();
+    assert.equal(snap.tabs.length, 1);
+    assert.equal(snap.activeTabId, initialTabId);
+    assert.deepEqual(snap.tabs[0].target, { kind: "workspace", workspaceId: "ws-grandchild" });
+    assert.equal(snap.tabs[0].title, "Grandchild");
 
-    syncRouteToActiveTab({ kind: "card", noteId: "note-1" }, "Card One");
-    assert.equal(destinationKey({ kind: "card", noteId: "note-1" }), "card:note-1");
-    assert.equal(browserNavStore.getSnapshot().recentVisits.some((v) => v.destination.kind === "card"), true);
+    assert.deepEqual(goBack(), { kind: "workspace", workspaceId: "ws-child" });
+    assert.deepEqual(goBack(), { kind: "workspace", workspaceId: "ws-parent" });
+  } finally {
+    resetBrowserNavStore();
+  }
+});
+
+test("navigateActiveTabInPlace does not mutate a pinned active tab", () => {
+  resetBrowserNavStore();
+  try {
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-pin" }, "Pinned Parent");
+    const pinnedId = browserNavStore.getSnapshot().activeTabId!;
+    pinTab(pinnedId);
+
+    navigateActiveTabInPlace({ kind: "workspace", workspaceId: "ws-child" }, "Child");
+    const snap = browserNavStore.getSnapshot();
+    assert.equal(snap.tabs.length, 2);
+    const pinnedTab = snap.tabs.find((t) => t.id === pinnedId)!;
+    assert.deepEqual(pinnedTab.target, { kind: "workspace", workspaceId: "ws-pin" });
+    assert.equal(pinnedTab.title, "Pinned Parent");
+    assert.equal(pinnedTab.pinned, true);
+
+    const activeTab = snap.tabs.find((t) => t.id === snap.activeTabId)!;
+    assert.notEqual(activeTab.id, pinnedId);
+    assert.equal(activeTab.pinned, false);
+    assert.deepEqual(activeTab.target, { kind: "workspace", workspaceId: "ws-child" });
+  } finally {
+    resetBrowserNavStore();
+  }
+});
+
+test("navigateActiveTabInPlace reuses an already-open tab in the same group without duplicates", () => {
+  resetBrowserNavStore();
+  try {
+    syncRouteToNavigation({ kind: "workspace", workspaceId: "ws-parent" }, "Parent");
+    const parentTabId = browserNavStore.getSnapshot().activeTabId!;
+    const existingChildId = openBackgroundTab({ kind: "workspace", workspaceId: "ws-child" }, "Child");
+
+    navigateActiveTabInPlace({ kind: "workspace", workspaceId: "ws-child" }, "Child");
+    const snap = browserNavStore.getSnapshot();
+    assert.equal(snap.tabs.length, 2);
+    assert.equal(snap.activeTabId, existingChildId);
+    assert.deepEqual(snap.tabs.find((t) => t.id === parentTabId)?.target, {
+      kind: "workspace",
+      workspaceId: "ws-parent",
+    });
   } finally {
     resetBrowserNavStore();
   }

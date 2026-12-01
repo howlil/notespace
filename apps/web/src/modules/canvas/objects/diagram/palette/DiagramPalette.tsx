@@ -64,7 +64,7 @@ function EraserIconPreview({ item, eager = false }: { item: DiagramCatalogItem; 
   const url = eraserIconUrlForCatalogKey(item.key);
 
   if (!url || failed) {
-    return <span className="grid size-7 place-items-center text-[10px] font-semibold text-ink">{item.glyph}</span>;
+    return <span className="grid size-7 place-items-center text-2xs font-semibold text-ink">{item.glyph}</span>;
   }
 
   return (

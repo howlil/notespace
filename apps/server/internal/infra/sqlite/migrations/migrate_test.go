@@ -177,3 +177,30 @@ func TestContractRetiredDomainsMigrationPreservesActiveWorkspaces(t *testing.T) 
 		t.Fatalf("preserved project = title:%q version:%d canvasVersion:%d", title, version, canvasVersion)
 	}
 }
+
+func TestNoteRevisionsTableExistsAfterRun(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "revisions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	if err := Run(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='note_revisions'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("note_revisions table count = %d, want 1", count)
+	}
+	var highlightsCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='note_highlights'`).Scan(&highlightsCount); err != nil {
+		t.Fatal(err)
+	}
+	if highlightsCount != 1 {
+		t.Fatalf("note_highlights table count = %d, want 1", highlightsCount)
+	}
+}

@@ -140,8 +140,13 @@ func ParseNoteListQuery(r *http.Request) (domain.NoteListQuery, error) {
 	if err != nil || limit < 1 || limit > domain.MaxNoteLimit {
 		return domain.NoteListQuery{}, domain.ErrNoteInvalid
 	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind != "" && kind != "all" && !domain.ValidNoteKind(kind) {
+		return domain.NoteListQuery{}, domain.ErrNoteInvalid
+	}
 	return domain.NoteListQuery{
 		Query:          strings.TrimSpace(r.URL.Query().Get("q")),
+		Kind:           kind,
 		Placed:         placed,
 		Unplaced:       placed == "unplaced",
 		WorkspaceID:    workspaceID,

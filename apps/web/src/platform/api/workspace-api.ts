@@ -1,6 +1,7 @@
 import type {
   Workspace,
   Snapshot,
+  TrashItem,
   WorkspacePage,
 } from "../../entities/workspace";
 import {
@@ -9,6 +10,7 @@ import {
   request,
   type HttpTransport,
 } from "./client.ts";
+import { notifyEntityEvent } from "./library-invalidation.ts";
 
 export { APIError } from "./client.ts";
 
@@ -24,13 +26,8 @@ export type SearchResult = {
   instanceId?: string;
   elementId?: string;
 };
-export type TrashWorkspace = {
-  id: string;
-  parentId: string | null;
-  parentTitle?: string;
-  title: string;
-  deletedAt: string;
-};
+export type { TrashItem } from "../../entities/workspace";
+export type TrashWorkspace = TrashItem;
 
 export type WorkspaceListParams = {
   rootOnly?: boolean;
@@ -61,6 +58,8 @@ interface WorkspaceHttpClient {
   getWorkspace(id: string): Promise<Workspace>;
   getWorkspaceCanvas(workspaceId: string): Promise<CanvasState>;
   updateWorkspaceCanvas(workspaceId: string, canvas: Snapshot, version: number): Promise<CanvasState>;
+  getMapCanvas(): Promise<CanvasState>;
+  updateMapCanvas(canvas: Snapshot, version: number): Promise<CanvasState>;
   listWorkspaces(params?: WorkspaceListParams): Promise<WorkspacePage>;
   listAllWorkspaces(params?: Omit<WorkspaceListParams, "rootOnly" | "parentId">): Promise<WorkspacePage>;
   listRootWorkspaces(params?: Omit<WorkspaceListParams, "rootOnly" | "parentId">): Promise<WorkspacePage>;
@@ -101,6 +100,15 @@ export function createWorkspaceHttpClient(
         ...json({ canvas, version }),
       }, transport),
 
+    getMapCanvas: () =>
+      request<CanvasState>("/api/map/canvas", undefined, transport),
+
+    updateMapCanvas: (canvas, version) =>
+      request<CanvasState>("/api/map/canvas", {
+        method: "PATCH",
+        ...json({ canvas, version }),
+      }, transport),
+
     listWorkspaces,
     listAllWorkspaces: (params = {}) => listWorkspaces(params),
     listRootWorkspaces: (params = {}) => listWorkspaces({ ...params, rootOnly: true }),
@@ -124,11 +132,14 @@ export function createWorkspaceHttpClient(
       }
     },
 
-    renameWorkspace: (id, title, expectedTitle) =>
-      request<Workspace>(`/api/workspaces/${encodeURIComponent(id)}/title`, {
+    renameWorkspace: async (id, title, expectedTitle) => {
+      const updated = await request<Workspace>(`/api/workspaces/${encodeURIComponent(id)}/title`, {
         method: "PATCH",
         ...json({ title, ...(expectedTitle === undefined ? {} : { expectedTitle }) }),
-      }, transport),
+      }, transport);
+      notifyEntityEvent({ kind: "workspace-renamed", workspaceId: updated.id, title: updated.title });
+      return updated;
+    },
 
     moveWorkspaceParent: (id, parentId, expectedParentId) =>
       request<Workspace>(`/api/workspaces/${encodeURIComponent(id)}/parent`, {
@@ -142,11 +153,13 @@ export function createWorkspaceHttpClient(
         ...json({ targetParentId }),
       }, transport),
 
-    deleteWorkspace: (id, expectedVersion) =>
-      request<void>(`/api/workspaces/${encodeURIComponent(id)}`, {
+    deleteWorkspace: async (id, expectedVersion) => {
+      await request<void>(`/api/workspaces/${encodeURIComponent(id)}`, {
         method: "DELETE",
         headers: { "If-Match": `"${expectedVersion}"` },
-      }, transport),
+      }, transport);
+      notifyEntityEvent({ kind: "workspace-deleted", workspaceId: id });
+    },
 
     resolveLegacyCategory: (id) =>
       request<{ workspaceId: string | null }>(`/api/legacy/categories/${encodeURIComponent(id)}`, undefined, transport),
@@ -186,6 +199,8 @@ const defaultWorkspaceClient = createWorkspaceHttpClient();
 export const getWorkspace = defaultWorkspaceClient.getWorkspace;
 export const getWorkspaceCanvas = defaultWorkspaceClient.getWorkspaceCanvas;
 export const updateWorkspaceCanvas = defaultWorkspaceClient.updateWorkspaceCanvas;
+export const getMapCanvas = defaultWorkspaceClient.getMapCanvas;
+export const updateMapCanvas = defaultWorkspaceClient.updateMapCanvas;
 export const listWorkspaces = defaultWorkspaceClient.listWorkspaces;
 export const listAllWorkspaces = defaultWorkspaceClient.listAllWorkspaces;
 export const listRootWorkspaces = defaultWorkspaceClient.listRootWorkspaces;

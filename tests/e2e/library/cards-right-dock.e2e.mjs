@@ -79,20 +79,23 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
     await goto("/");
     await click(role("link", "Cards", { exact: true }));
     await waitUrl(/\/cards$/);
-    await visible(role("heading", "Card Library", { exact: true }));
+    await visible(role("heading", "Cards", { exact: true }));
     await visible(text(noteTitle));
 
     // Filter Unplaced -> empty, then All -> visible.
-    await click(role("button", "Unplaced", { exact: true }));
+    const placementMenu = role("menu", "Filter cards by placement", { exact: true });
+    await click(role("button", "Filter cards by placement", { exact: true }));
+    await click(text("Unplaced", { exact: true, scope: placementMenu }));
     await visible(text("No cards match your filters"));
-    await click(role("button", "All", { exact: true }));
+    await click(role("button", "Filter cards by placement", { exact: true }));
+    await click(text("All", { exact: true, scope: placementMenu }));
     await visible(text(noteTitle));
 
     // Switch Grid <-> List.
     await click(role("button", "List", { exact: true }));
-    await visible(role("group", "Card Library list"));
+    await visible(role("group", "Cards list"));
     await click(role("button", "Grid", { exact: true }));
-    await visible(role("group", "Card Library grid"));
+    await visible(role("group", "Cards grid"));
 
     // Right Side Panel must NOT appear on /cards.
     await expectCount("[data-notespace-right-rail]", 0);
@@ -101,9 +104,18 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
     await click(text(noteTitle));
     await waitUrl(new RegExp(`/cards/${noteId}$`));
     await visible(role("heading", noteTitle, { exact: true }));
-    await visible(role("button", "Note info and backlinks", { exact: true }));
+    await expectCount(role("button", "Note info and backlinks", { exact: true }), 0);
+    await expectCount(role("button", "Toggle side panel", { exact: true }), 0);
     await expectCount("[data-notespace-right-drawer]", 0);
     await expectCount("[data-notespace-right-rail]", 0);
+
+    // Card connections section starts collapsed and expands/collapses on click.
+    const connections = role("region", "Card connections", { exact: true });
+    await expectCount("#card-connections-panel", 0);
+    await click(role("button", /Details/, { scope: connections }));
+    await visible("#card-connections-panel");
+    await click(role("button", /Hide details/, { scope: connections }));
+    await expectCount("#card-connections-panel", 0);
 
     // 2. Navigate to Workspace Canvas and open Right Side Panel via top-right trigger.
     await goto(`/workspaces/${ws.id}`);
@@ -111,15 +123,14 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
     await click(role("button", "Toggle side panel", { exact: true }));
     await visible("[data-notespace-right-rail]");
 
-    // Toggle Card Library (default mode), inspect card inline detail + back button.
+    // Toggle Cards (default mode), clicking a card opens it directly in Side Cards.
     const libDrawer = "[data-notespace-right-drawer='library']";
     await visible(libDrawer);
-    await fill(role("textbox", "Search Card Library"), noteTitle);
+    await fill(role("textbox", "Search cards"), noteTitle);
     const drawerCard = `${libDrawer} [data-note-card-id="${noteId}"]`;
     await visible(drawerCard);
     await click(drawerCard);
-    await visible(role("button", "Card Library", { exact: false, scope: libDrawer }));
-    await click(role("button", "Card Library", { exact: false, scope: libDrawer }));
+    await visible("[data-notespace-right-drawer='sidecards']");
 
     // Toggle Info & Backlinks (⌘3) and Outline (⌘4), then collapse via Close button.
     await click(role("button", "Info & Backlinks", { exact: true }));

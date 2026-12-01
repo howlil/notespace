@@ -1,6 +1,6 @@
 import type { Token, Tokens } from "marked";
 import "katex/dist/katex.min.css";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Link2 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { isNoteAssetSrc, isSafeNoteLink, type NoteDocument } from "../../entities/note";
 import { renderNoteLatex } from "./lib/note-math";
@@ -17,18 +17,22 @@ import {
   type InlineTag,
   type NoteToken,
 } from "./model/note-markdown";
+import { parseMediaLink, parseTimestampSeconds } from "./model/note-media";
+import { MediaSeekProvider, NoteMediaEmbed, useMediaSeek } from "./NoteMediaEmbed";
 import { InternalNoteLink, NoteBlockReferenceCard, NoteEmbedCard } from "./NoteReferenceCards";
 
 export type NoteReadViewProps = {
   document: NoteDocument;
+  noteId?: string;
   /** Task `index` counts `- [ ]` items in source order. */
   onToggleTask?: (index: number, checked: boolean) => void;
   /** Toggle `index` counts `<details>` blocks in source order. */
   onToggleDetails?: (index: number, open: boolean) => void;
   highlightBlockId?: string | null;
+  onCopyBlockLink?: (blockIndex: number, existingBlockId?: string) => void;
 };
 
-type Ctx = Pick<NoteReadViewProps, "onToggleTask" | "onToggleDetails"> & { tasks: number };
+type Ctx = Pick<NoteReadViewProps, "noteId" | "onToggleTask" | "onToggleDetails"> & { tasks: number; headings: number };
 
 function MathView({ latex, block }: { latex: string; block: boolean }) {
   // KaTeX escapes its input and `trust: false` blocks \href/\url-style commands (B14).
@@ -37,7 +41,7 @@ function MathView({ latex, block }: { latex: string; block: boolean }) {
   if (!rendered.ok) {
     return (
       <Tag
-        className={"notespace-note-math rounded-md border border-danger/40 bg-danger/10 font-mono text-[12px] text-danger " + (block ? "px-2 py-1" : "px-1")}
+        className={"notespace-note-math rounded-md border border-danger/40 bg-danger/10 font-mono text-sm text-danger " + (block ? "px-2 py-1" : "px-1")}
         data-latex={latex}
         data-math-error="true"
         title={rendered.error}
@@ -65,6 +69,27 @@ function wrapTag(tag: InlineTag, children: ReactNode[], key: number): ReactNode 
 }
 
 function Link({ href, children }: { href: string; children: ReactNode }) {
+  const { seekTo } = useMediaSeek();
+  if (href.startsWith("#t=")) {
+    const seconds = parseTimestampSeconds(href.slice(3));
+    if (seconds !== null) {
+      return (
+        <button
+          type="button"
+          className="pointer-events-auto inline-flex items-center rounded bg-tint px-1 font-mono text-[0.9em] text-accent hover:underline"
+          onPointerDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            seekTo(seconds);
+          }}
+        >
+          {children}
+        </button>
+      );
+    }
+  }
   // Stored text may predate the link policy; unsafe targets render as plain text.
   if (!isSafeNoteLink(href)) return <span>{children}</span>;
   return href.startsWith("/")
@@ -135,15 +160,18 @@ function inline(tokens: readonly Token[] | undefined, ctx: Ctx): ReactNode[] {
 }
 
 /** A paragraph that is only an embed image or a block-reference link is drawn as a live card. */
-function referenceCard(token: NoteToken): ReactNode | null {
+function referenceCard(token: NoteToken, ctx: Ctx, key: number): ReactNode | null {
   const only = token.tokens?.length === 1 ? token.tokens[0] : null;
   if (only?.type === "image") {
     const route = parseNoteRoute((only as Tokens.Image).href);
     if (route) return <NoteEmbedCard noteId={route.noteId} workspaceId={route.workspaceId} label={(only as Tokens.Image).text} blockId={token.blockId} />;
   }
   if (only?.type === "link") {
-    const route = parseNoteRoute((only as Tokens.Link).href);
+    const linkToken = only as Tokens.Link;
+    const route = parseNoteRoute(linkToken.href);
     if (route?.blockId) return <NoteBlockReferenceCard noteId={route.noteId} workspaceId={route.workspaceId} blockId={route.blockId} ownBlockId={token.blockId} />;
+    const media = parseMediaLink(linkToken.text, linkToken.href);
+    if (media) return <NoteMediaEmbed key={key} item={media} noteId={ctx.noteId} />;
   }
   return null;
 }
@@ -157,10 +185,11 @@ function block(token: NoteToken, ctx: Ctx, key: number): ReactNode {
   switch (token.type) {
     case "heading": {
       const Tag = `h${Math.min(6, Math.max(1, token.depth))}` as "h1";
-      return <Tag key={key} data-note-block-id={id}>{inline(token.tokens, ctx)}</Tag>;
+      const headingIndex = ctx.headings++;
+      return <Tag key={key} data-note-block-id={id} data-note-heading-index={headingIndex}>{inline(token.tokens, ctx)}</Tag>;
     }
     case "paragraph":
-      return referenceCard(token) ?? <p key={key} data-note-block-id={id}>{inline(token.tokens, ctx)}</p>;
+      return referenceCard(token, ctx, key) ?? <p key={key} data-note-block-id={id}>{inline(token.tokens, ctx)}</p>;
     case "text":
       return <Fragment key={key}>{inline(token.tokens, ctx)}</Fragment>;
     case "blockquote":
@@ -272,7 +301,7 @@ function block(token: NoteToken, ctx: Ctx, key: number): ReactNode {
 }
 
 /** Read-only semantic rendering of a Note; it never mounts an editor (B9a). */
-export function NoteReadView({ document, onToggleTask, onToggleDetails, highlightBlockId }: NoteReadViewProps) {
+export function NoteReadView({ document, noteId, onToggleTask, onToggleDetails, highlightBlockId, onCopyBlockLink }: NoteReadViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const text = document.text;
 
@@ -286,11 +315,38 @@ export function NoteReadView({ document, onToggleTask, onToggleDetails, highligh
   }, [text]);
   const rendered = useMemo(() => {
     try {
-      return parsed && blocks(parsed, { tasks: 0, onToggleTask, onToggleDetails });
+      if (!parsed) return null;
+      const ctx: Ctx = { tasks: 0, headings: 0, noteId, onToggleTask, onToggleDetails };
+      if (!onCopyBlockLink) return blocks(parsed, ctx);
+      return parsed.map((token, key) => {
+        const noteToken = token as NoteToken;
+        const node = block(noteToken, ctx, key);
+        if (!node) return null;
+        return (
+          <div key={key} className="group/block relative pr-6">
+            {node}
+            <button
+              type="button"
+              aria-label="Copy link to block"
+              title="Copy link to block"
+              className="pointer-events-auto absolute top-0.5 right-0 rounded p-1 text-muted opacity-0 transition-opacity hover:bg-tint hover:text-ink group-hover/block:opacity-100 focus-visible:opacity-100"
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onCopyBlockLink(key, noteToken.blockId);
+              }}
+            >
+              <Link2 size={12} aria-hidden="true" />
+            </button>
+          </div>
+        );
+      });
     } catch {
       return null;
     }
-  }, [parsed, onToggleTask, onToggleDetails]);
+  }, [parsed, noteId, onToggleTask, onToggleDetails, onCopyBlockLink]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -300,8 +356,16 @@ export function NoteReadView({ document, onToggleTask, onToggleDetails, highligh
       element.classList.remove("notespace-note-block-highlight");
     });
     if (!highlightBlockId) return;
-    const target = [...root.querySelectorAll<HTMLElement>("[data-note-block-id]")]
-      .find((element) => element.getAttribute("data-note-block-id") === highlightBlockId);
+    let target: HTMLElement | undefined;
+    if (highlightBlockId.startsWith("heading:")) {
+      const idx = Number.parseInt(highlightBlockId.slice("heading:".length), 10);
+      if (!Number.isNaN(idx)) {
+        target = root.querySelector<HTMLElement>(`[data-note-heading-index="${idx}"]`) ?? undefined;
+      }
+    } else {
+      target = [...root.querySelectorAll<HTMLElement>("[data-note-block-id]")]
+        .find((element) => element.getAttribute("data-note-block-id") === highlightBlockId);
+    }
     if (!target) return;
     target.setAttribute("data-note-block-highlight", "true");
     target.classList.add("notespace-note-block-highlight");
@@ -315,6 +379,16 @@ export function NoteReadView({ document, onToggleTask, onToggleDetails, highligh
     }
   }, [highlightBlockId, text]);
 
-  if (rendered === null) return <div ref={rootRef} className="notespace-note-content" data-note-read-view="fallback"><p>{inlineText([{ type: "text", raw: text, text }])}</p></div>;
-  return <div ref={rootRef} className="notespace-note-content" data-note-read-view="">{rendered}</div>;
+  if (rendered === null) {
+    return (
+      <MediaSeekProvider>
+        <div ref={rootRef} className="notespace-note-content" data-note-read-view="fallback"><p>{inlineText([{ type: "text", raw: text, text }])}</p></div>
+      </MediaSeekProvider>
+    );
+  }
+  return (
+    <MediaSeekProvider>
+      <div ref={rootRef} className="notespace-note-content" data-note-read-view="">{rendered}</div>
+    </MediaSeekProvider>
+  );
 }

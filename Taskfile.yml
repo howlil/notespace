@@ -24,7 +24,7 @@ tasks:
     env:
       NOTESPACE_DB: ../../data/dev/notespace.db
     cmds:
-      - go run ./cmd/notespace
+      - node ../../scripts/dev/run-dev-server.mjs
 
   check:
     desc: Run frontend and backend static checks and unit tests
@@ -186,3 +186,23 @@ tasks:
     dir: apps/desktop/src-tauri
     cmds:
       - cargo tauri build -- --locked
+
+  preflight:
+    desc: Run Tier 1 (push) changed-path local preflight checks
+    cmds:
+      - node scripts/verify/local-preflight.mjs --mode push
+
+  preflight:dry:
+    desc: Print planned Tier 1 local preflight steps without running them
+    cmds:
+      - node scripts/verify/local-preflight.mjs --mode push --dry-run
+
+  preflight:merge:
+    desc: Run Tier 2 (merge) risk-gated local preflight checks
+    cmds:
+      - node scripts/verify/local-preflight.mjs --mode merge
+
+  release:preflight:
+    desc: Verify origin/master CI, version/tag readiness, and print release dispatch command
+    cmds:
+      - node scripts/release/local-release-preflight.mjs

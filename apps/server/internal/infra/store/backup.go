@@ -62,6 +62,18 @@ func (s *Store) SnapshotLibrary(ctx context.Context) (domain.LibraryBackup, erro
 		if err != nil {
 			return err
 		}
+		var mapCanvas *domain.CanvasState
+		mc, err := canvasStateFromRow(tx.QueryRowContext(
+			ctx,
+			`SELECT canvas_state,version,updated_at FROM map_canvas WHERE id=?`,
+			mapCanvasSingletonID,
+		))
+		if err != nil && !errors.Is(err, domain.ErrWorkspaceNotFound) {
+			return err
+		}
+		if err == nil {
+			mapCanvas = &mc
+		}
 		if len(trash) > 0 {
 			liveNoteIDs := make(map[string]bool, len(notes))
 			for _, n := range notes {
@@ -91,6 +103,7 @@ func (s *Store) SnapshotLibrary(ctx context.Context) (domain.LibraryBackup, erro
 			Workspaces:  workspaces,
 			Trash:       trash,
 			Redirects:   redirects,
+			MapCanvas:   mapCanvas,
 		}
 		return nil
 	})
@@ -114,6 +127,7 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 	}
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		for _, stmt := range []string{
+			`DELETE FROM map_canvas`,
 			`DELETE FROM workspace_search`,
 			`DELETE FROM workspace_search_meta`,
 			`DELETE FROM canvas_note_search_meta`,
@@ -122,6 +136,8 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 			`DELETE FROM tags`,
 			`DELETE FROM canvas_note_create_requests`,
 			`DELETE FROM canvas_note_instances`,
+			`DELETE FROM note_highlights`,
+			`DELETE FROM note_revisions`,
 			`DELETE FROM canvas_notes`,
 			`DELETE FROM workspace_asset_tombstones`,
 			`DELETE FROM workspace_assets`,
@@ -160,7 +176,24 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 			}
 		}
 		for _, record := range value.Trash {
-			if err := insertTrashTx(ctx, tx, record.ID, record.ParentID, record.Title, record.DeletedAt, record.Payload); err != nil {
+			if err := insertTrashTx(ctx, tx, record.ID, record.ParentID, record.Title, record.DeletedAt, record.TrashGroupID, record.Payload); err != nil {
+				return err
+			}
+		}
+		if value.MapCanvas != nil {
+			encodedMap, err := json.Marshal(value.MapCanvas.Canvas)
+			if err != nil {
+				return err
+			}
+			updatedAt := value.MapCanvas.UpdatedAt
+			if updatedAt == "" {
+				updatedAt = sqlite.NowUTC()
+			}
+			if _, err := tx.ExecContext(
+				ctx,
+				`INSERT INTO map_canvas(id,canvas_state,version,updated_at) VALUES (?,?,?,?)`,
+				mapCanvasSingletonID, string(encodedMap), value.MapCanvas.Version, updatedAt,
+			); err != nil {
 				return err
 			}
 		}
@@ -406,8 +439,9 @@ func restoreNotesTx(ctx context.Context, tx sqlite.DBTX, values []domain.Note) e
 		if value.DeletedAt != "" {
 			deletedAt = value.DeletedAt
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO canvas_notes(id,schema_version,document_state,revision,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?,?,?)`,
-			value.ID, value.SchemaVersion, string(value.Document), value.Revision, value.CreatedAt, value.UpdatedAt, deletedAt,
+		kind := domain.NormalizeNoteKind(value.Kind)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?,?,?,?)`,
+			value.ID, value.SchemaVersion, kind, string(value.Document), value.Revision, value.CreatedAt, value.UpdatedAt, deletedAt,
 		); err != nil {
 			return err
 		}
@@ -427,7 +461,7 @@ func restoreNoteInstancesTx(ctx context.Context, tx sqlite.DBTX, workspaceID str
 	return nil
 }
 
-func insertTrashTx(ctx context.Context, tx sqlite.DBTX, id string, parentID *string, title, deletedAt string, envelope domain.WorkspaceEnvelope) error {
+func insertTrashTx(ctx context.Context, tx sqlite.DBTX, id string, parentID *string, title, deletedAt, trashGroupID string, envelope domain.WorkspaceEnvelope) error {
 	envelope.Project.ParentID = parentID
 	payload, err := archive.EncodeTrashEnvelope(envelope)
 	if err != nil {
@@ -437,12 +471,12 @@ func insertTrashTx(ctx context.Context, tx sqlite.DBTX, id string, parentID *str
 	if parentID != nil {
 		parentArg = *parentID
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_trash(id,parent_id,title,deleted_at,payload) VALUES (?,?,?,?,?)`, id, parentArg, title, deletedAt, payload)
+	_, err = tx.ExecContext(ctx, `INSERT INTO workspace_trash(id,parent_id,title,deleted_at,trash_group_id,payload) VALUES (?,?,?,?,?,?)`, id, parentArg, title, deletedAt, trashGroupID, payload)
 	return err
 }
 
 func listTrashRecordsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.TrashRecord, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,title,deleted_at,payload FROM workspace_trash ORDER BY deleted_at DESC,id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,title,deleted_at,trash_group_id,payload FROM workspace_trash ORDER BY deleted_at DESC,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +486,7 @@ func listTrashRecordsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.TrashReco
 		var record domain.TrashRecord
 		var parent sql.NullString
 		var payload []byte
-		if err := rows.Scan(&record.ID, &parent, &record.Title, &record.DeletedAt, &payload); err != nil {
+		if err := rows.Scan(&record.ID, &parent, &record.Title, &record.DeletedAt, &record.TrashGroupID, &payload); err != nil {
 			return nil, err
 		}
 		if parent.Valid {
@@ -471,8 +505,8 @@ func readTrashTx(ctx context.Context, tx sqlite.DBTX, id string) (domain.TrashRe
 	var record domain.TrashRecord
 	var parent sql.NullString
 	var payload []byte
-	err := tx.QueryRowContext(ctx, `SELECT id,parent_id,title,deleted_at,payload FROM workspace_trash WHERE id=?`, id).
-		Scan(&record.ID, &parent, &record.Title, &record.DeletedAt, &payload)
+	err := tx.QueryRowContext(ctx, `SELECT id,parent_id,title,deleted_at,trash_group_id,payload FROM workspace_trash WHERE id=?`, id).
+		Scan(&record.ID, &parent, &record.Title, &record.DeletedAt, &record.TrashGroupID, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return record, domain.ErrWorkspaceNotFound
 	}
@@ -487,6 +521,54 @@ func readTrashTx(ctx context.Context, tx sqlite.DBTX, id string) (domain.TrashRe
 		return record, fmt.Errorf("decode trash envelope: %w", err)
 	}
 	return record, nil
+}
+
+func collectTrashSubtreeTx(ctx context.Context, tx sqlite.DBTX, root domain.TrashRecord) ([]domain.TrashRecord, error) {
+	if root.TrashGroupID == "" {
+		return []domain.TrashRecord{root}, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,title,deleted_at,trash_group_id,payload FROM workspace_trash WHERE trash_group_id=? ORDER BY id`, root.TrashGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	childrenByParent := map[string][]domain.TrashRecord{}
+	for rows.Next() {
+		var rec domain.TrashRecord
+		var parent sql.NullString
+		var payload []byte
+		if err := rows.Scan(&rec.ID, &parent, &rec.Title, &rec.DeletedAt, &rec.TrashGroupID, &payload); err != nil {
+			return nil, err
+		}
+		if parent.Valid {
+			val := parent.String
+			rec.ParentID = &val
+		}
+		if rec.ID == root.ID {
+			continue
+		}
+		if err := archive.DecodeTrashEnvelope(payload, &rec.Payload); err != nil {
+			return nil, fmt.Errorf("decode trash payload %s: %w", rec.ID, err)
+		}
+		if rec.ParentID != nil {
+			childrenByParent[*rec.ParentID] = append(childrenByParent[*rec.ParentID], rec)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	ordered := []domain.TrashRecord{root}
+	visited := map[string]bool{root.ID: true}
+	for i := 0; i < len(ordered); i++ {
+		cur := ordered[i]
+		for _, child := range childrenByParent[cur.ID] {
+			if !visited[child.ID] {
+				visited[child.ID] = true
+				ordered = append(ordered, child)
+			}
+		}
+	}
+	return ordered, nil
 }
 
 // --- Migration hook: retired-artifact scrubs (0026, 0031), rich Note conversion (0033), and hierarchy upgrade (0035) ---

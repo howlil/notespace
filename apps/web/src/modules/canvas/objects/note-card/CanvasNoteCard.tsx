@@ -1,13 +1,18 @@
-import { Maximize2 } from "lucide-react";
-import { useCallback, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { MapPin } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { Note } from "../../../../platform/api/note-api";
+import type { Tag } from "../../../../platform/api/tag-api";
 import { noteFirstLine, type CanvasNoteReference, type NoteDocument } from "../../../../entities/note";
 import {
+  ensureBlockIdInMarkdown,
+  formatTimestamp,
   MarkdownNoteEditor,
   NoteReadView,
+  parseSourceLocationFromHref,
   toggleNoteDetails,
   toggleNoteTask,
+  useNoteSurfaceActions,
   type CanvasNoteEntry,
   type NoteActivationPoint,
   type NoteSaveState,
@@ -23,6 +28,28 @@ import {
 
 export type CanvasViewport = { zoom: number; scrollX: number; scrollY: number };
 
+const MARKDOWN_LINK_RE = /\[[^\]]+\]\(([^)\s]+)\)/g;
+
+function findFirstSourceLocation(text: string) {
+  let fallback: ReturnType<typeof parseSourceLocationFromHref> = null;
+  MARKDOWN_LINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MARKDOWN_LINK_RE.exec(text)) !== null) {
+    if (match.index > 0 && text[match.index - 1] === "!") continue;
+    const parsed = parseSourceLocationFromHref(match[1]);
+    if (!parsed) continue;
+    if (
+      parsed.page !== undefined
+      || parsed.highlightId !== undefined
+      || parsed.timestampSeconds !== undefined
+    ) {
+      return parsed;
+    }
+    if (!fallback) fallback = parsed;
+  }
+  return fallback;
+}
+
 export function NoteCardStatus({
   entry,
   onRetry,
@@ -36,16 +63,16 @@ export function NoteCardStatus({
 }) {
   if (entry.status === "trashed") {
     return (
-      <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-[13px] leading-5 text-muted" role="status">
+      <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-nav leading-5 text-muted" role="status">
         <span>This Note is in Trash.</span>
         <div className="flex flex-wrap gap-1.5">
           {onRestore && (
-            <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-[12px] text-accent hover:bg-tint" onClick={onRestore}>
+            <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-accent hover:bg-tint" onClick={onRestore}>
               Restore
             </button>
           )}
           {onRemoveMissing && (
-            <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-[12px] text-danger hover:bg-tint" onClick={onRemoveMissing}>
+            <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-danger hover:bg-tint" onClick={onRemoveMissing}>
               Remove from canvas
             </button>
           )}
@@ -64,12 +91,12 @@ export function NoteCardStatus({
   }
   if (entry.status === "missing") {
     return (
-      <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-[13px] leading-5 text-muted" role="status">
+      <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-nav leading-5 text-muted" role="status">
         <span>This Note is no longer available.</span>
         {onRemoveMissing && (
           <button
             type="button"
-            className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-[12px] text-danger hover:bg-tint"
+            className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-danger hover:bg-tint"
             onClick={onRemoveMissing}
           >
             Remove from canvas
@@ -79,9 +106,9 @@ export function NoteCardStatus({
     );
   }
   return (
-    <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-[13px] leading-5 text-muted" role="alert">
+    <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-nav leading-5 text-muted" role="alert">
       <span>{entry.message}</span>
-      <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-[12px] text-accent hover:bg-tint" onClick={onRetry}>Retry</button>
+      <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-accent hover:bg-tint" onClick={onRetry}>Retry</button>
     </div>
   );
 }
@@ -100,9 +127,10 @@ function NoteSaveIndicator({ state }: { state: NoteSaveState | undefined }) {
   return <span className={"notespace-note-ui pointer-events-none absolute right-2 top-2 size-1.5 rounded-full " + (failed ? "bg-danger" : "bg-muted/50")} data-note-save={state} title={label} {...(failed ? { role: "img", "aria-label": label } : { "aria-hidden": true })} />;
 }
 
-function NoteLabel({ document, zoom, lines }: { document: NoteDocument; zoom: number; lines: 1 | 2 }) {
+function NoteLabel({ document, zoom, lines }: { document: NoteDocument; zoom: number; lines: 1 | 2 | "full" }) {
   const label = noteFirstLine(document);
-  return <p className={"m-0 px-3.5 py-2.5 font-semibold leading-tight text-ink " + (lines === 1 ? "truncate" : "line-clamp-2")} style={{ fontSize: noteCardLabelFontSize(zoom, lines === 1) }} data-note-label="">{label}</p>;
+  const clampClass = lines === 1 ? "truncate" : lines === 2 ? "line-clamp-2" : "line-clamp-3 break-words";
+  return <p className={"m-0 px-3.5 py-2.5 font-semibold leading-tight text-ink " + clampClass} style={{ fontSize: noteCardLabelFontSize(zoom, lines === 1) }} data-note-label="">{label}</p>;
 }
 
 export type CanvasNoteCardProps = {
@@ -114,54 +142,70 @@ export type CanvasNoteCardProps = {
   viewport: CanvasViewport;
   selected: boolean;
   editing: boolean;
-  expanded: boolean;
+  fullFoldedTitle?: boolean;
   activationPoint?: NoteActivationPoint | null;
   highlightBlockId?: string | null;
+  tags?: readonly Tag[];
   onEditingChange: (elementId: string | null) => void;
-  onExpand?: (elementId: string) => void;
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   readDocument: (noteId: string) => NoteDocument | undefined;
   onRetry: (noteId: string) => void;
   onRestore?: (noteId: string) => void;
   onRemoveMissing?: (elementId: string) => void;
   onAutoResize: (elementId: string, height: number) => void;
+  onNotifySuccess?: (message: string) => void;
   onError: (message: string) => void;
 };
 
 function NoteCardBody({
   elementId,
+  workspaceId,
   entry,
   editable,
   folded,
+  fullFoldedTitle,
   detail,
   zoom,
   bodyMaxHeight,
   highlightBlockId,
+  tags,
   onDocumentChange,
   onAutoResize,
+  onNotifySuccess,
   onRetry,
   onRemoveMissing,
   onRestore,
   renderEditor,
 }: {
   elementId: string;
+  workspaceId: string;
   entry: CanvasNoteEntry;
   editable: boolean;
   folded: boolean;
+  fullFoldedTitle?: boolean;
   detail: NoteCardDetail;
   zoom: number;
   bodyMaxHeight?: number;
   highlightBlockId?: string | null;
+  tags?: readonly Tag[];
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   onAutoResize: (elementId: string, height: number) => void;
+  onNotifySuccess?: (message: string) => void;
   onRetry: () => void;
   onRemoveMissing?: () => void;
   onRestore?: () => void;
   renderEditor: (note: Note) => ReactNode;
 }) {
   const readScrollRef = useRef<HTMLDivElement>(null);
+  const surfaceActions = useNoteSurfaceActions();
   const noteId = entry.status === "ready" ? entry.note.id : "";
   const noteText = entry.status === "ready" ? entry.note.document.text : "";
+  const readyDocument = entry.status === "ready" ? entry.note.document : null;
+  const noteKind = entry.status === "ready" ? entry.note.kind : undefined;
+  const highlightSourceLoc = useMemo(
+    () => (noteKind === "highlight" ? findFirstSourceLocation(noteText) : null),
+    [noteKind, noteText],
+  );
   // Clicks write straight back to the Markdown source; callbacks stay stable so reads do not re-render.
   const onToggleTask = useCallback((index: number, checked: boolean) => {
     const text = toggleNoteTask(noteText, index, checked);
@@ -171,12 +215,26 @@ function NoteCardBody({
     const text = toggleNoteDetails(noteText, index, open);
     if (text !== noteText) onDocumentChange(noteId, { type: "markdown", text });
   }, [noteId, noteText, onDocumentChange]);
+  const onCopyBlockLink = useCallback((blockIndex: number) => {
+    const result = ensureBlockIdInMarkdown(noteText, blockIndex);
+    if (!result) return;
+    if (result.text !== noteText) {
+      onDocumentChange(noteId, { type: "markdown", text: result.text });
+    }
+    const href = workspaceId
+      ? `/workspaces/${encodeURIComponent(workspaceId)}?noteId=${encodeURIComponent(noteId)}&blockId=${encodeURIComponent(result.blockId)}`
+      : `/cards/${encodeURIComponent(noteId)}?blockId=${encodeURIComponent(result.blockId)}`;
+    const label = result.excerpt || (readyDocument ? noteFirstLine(readyDocument) : "") || "Block";
+    void navigator.clipboard?.writeText(`[${label}](${href})`).then(() => {
+      onNotifySuccess?.("Block link copied.");
+    }).catch(() => undefined);
+  }, [noteId, noteText, workspaceId, readyDocument, onDocumentChange, onNotifySuccess]);
   const readAutoFitActive = !editable && !folded && detail !== "label" && entry.status === "ready";
-  const readyDocument = entry.status === "ready" ? entry.note.document : null;
 
   useEffect(() => {
     if (!readAutoFitActive || typeof ResizeObserver === "undefined") return;
-    const contentNode = readScrollRef.current?.querySelector<HTMLElement>(".notespace-note-content");
+    const contentNode = readScrollRef.current?.querySelector<HTMLElement>("[data-note-card-content]")
+      ?? readScrollRef.current?.querySelector<HTMLElement>(".notespace-note-content");
     if (!contentNode) return;
     const reportSize = () => {
       onAutoResize(elementId, Math.max(NOTE_CARD_MIN_HEIGHT, Math.ceil(contentNode.scrollHeight + 24)));
@@ -185,12 +243,15 @@ function NoteCardBody({
     const observer = new ResizeObserver(reportSize);
     observer.observe(contentNode);
     return () => observer.disconnect();
-  }, [readAutoFitActive, elementId, onAutoResize, readyDocument]);
+  }, [readAutoFitActive, elementId, onAutoResize, readyDocument, tags, highlightSourceLoc]);
 
   if (entry.status !== "ready") return <NoteCardStatus entry={entry} onRetry={onRetry} onRemoveMissing={onRemoveMissing} onRestore={onRestore} />;
   if (editable) return renderEditor(entry.note);
-  if (folded) return <NoteLabel document={entry.note.document} zoom={zoom} lines={1} />;
+  if (folded) return <NoteLabel document={entry.note.document} zoom={zoom} lines={fullFoldedTitle ? "full" : 1} />;
   if (detail === "label") return <NoteLabel document={entry.note.document} zoom={zoom} lines={2} />;
+  const visibleTags = tags?.slice(0, 3) ?? [];
+  const hiddenTagCount = tags && tags.length > 3 ? tags.length - 3 : 0;
+  const openInSideCards = surfaceActions.openInSideCards;
   return (
     <div
       ref={readScrollRef}
@@ -198,12 +259,62 @@ function NoteCardBody({
       className="no-scrollbar overflow-y-auto overscroll-contain"
       style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
     >
-      <NoteReadView
-        document={entry.note.document}
-        highlightBlockId={highlightBlockId}
-        onToggleTask={onToggleTask}
-        onToggleDetails={onToggleDetails}
-      />
+      <div data-note-card-content="">
+        <NoteReadView
+          noteId={entry.note.id}
+          document={entry.note.document}
+          highlightBlockId={highlightBlockId}
+          onToggleTask={onToggleTask}
+          onToggleDetails={onToggleDetails}
+          onCopyBlockLink={onCopyBlockLink}
+        />
+        {highlightSourceLoc && openInSideCards && (
+          <div className={"pointer-events-none flex flex-wrap items-center gap-1 px-3.5 pt-0.5 " + (visibleTags.length > 0 ? "pb-1" : "pb-2.5")}>
+            <button
+              type="button"
+              data-highlight-locate=""
+              className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-line bg-canvas/80 px-2 py-0.5 text-xs font-medium text-muted transition-colors hover:border-accent hover:bg-tint hover:text-ink"
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openInSideCards(highlightSourceLoc.noteId, {
+                  page: highlightSourceLoc.page,
+                  highlightId: highlightSourceLoc.highlightId,
+                  timestampSeconds: highlightSourceLoc.timestampSeconds,
+                });
+              }}
+            >
+              <MapPin className="size-3 shrink-0" aria-hidden="true" />
+              <span>
+                {highlightSourceLoc.page
+                  ? `Locate in PDF · p. ${highlightSourceLoc.page}`
+                  : highlightSourceLoc.timestampSeconds !== undefined
+                    ? `Locate · ${formatTimestamp(highlightSourceLoc.timestampSeconds)}`
+                    : "Locate in source"}
+              </span>
+            </button>
+          </div>
+        )}
+        {visibleTags.length > 0 && (
+          <div className="pointer-events-none flex flex-wrap items-center gap-1 px-3.5 pb-2.5 pt-0.5" data-note-card-tags="">
+            {visibleTags.map((tag) => (
+              <span
+                key={tag.id}
+                className="pointer-events-none rounded-full border border-line/70 bg-canvas/70 px-1.5 py-0.5 text-2xs leading-tight text-muted"
+              >
+                #{tag.name}
+              </span>
+            ))}
+            {hiddenTagCount > 0 && (
+              <span className="pointer-events-none rounded-full border border-line/70 bg-canvas/70 px-1.5 py-0.5 text-2xs leading-tight text-muted">
+                +{hiddenTagCount}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -217,21 +328,22 @@ export function CanvasNoteCard({
   viewport,
   selected,
   editing,
-  expanded,
+  fullFoldedTitle = false,
   activationPoint,
   highlightBlockId,
+  tags,
   onEditingChange,
-  onExpand,
   onDocumentChange,
   readDocument,
   onRetry,
   onRestore,
   onRemoveMissing,
   onAutoResize,
+  onNotifySuccess,
   onError,
 }: CanvasNoteCardProps) {
   const folded = reference.compact === true;
-  const editable = editing && !expanded && entry.status === "ready";
+  const editable = editing && entry.status === "ready";
   const detail = noteCardDetail(viewport.zoom, editable);
   const zoomCollapsed = detail === "label" && !editable;
   const collapsed = (folded || zoomCollapsed) && !editable;
@@ -262,33 +374,21 @@ export function CanvasNoteCard({
       onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => { if (event.key === "Escape") onEditingChange(null); }}
     >
-      {editable && viewport.zoom < 0.75 && onExpand && (
-        <button
-          type="button"
-          className="notespace-note-ui pointer-events-auto absolute right-0 bottom-full z-10 mb-1 inline-flex items-center gap-1 rounded-md border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted hover:bg-tint hover:text-accent"
-          aria-label="Expand Note"
-          title="Expand Note (Shift+Enter)"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            event.stopPropagation();
-            onExpand(element.id);
-          }}
-        >
-          <Maximize2 className="size-3" aria-hidden="true" />
-          <span>Expand</span>
-        </button>
-      )}
       <NoteCardBody
         elementId={element.id}
+        workspaceId={workspaceId}
         entry={entry}
         editable={editable}
         folded={collapsed}
+        fullFoldedTitle={fullFoldedTitle && folded}
         detail={detail}
         zoom={viewport.zoom}
         bodyMaxHeight={bodyMaxHeight}
         highlightBlockId={highlightBlockId}
+        tags={tags}
         onDocumentChange={onDocumentChange}
         onAutoResize={onAutoResize}
+        onNotifySuccess={onNotifySuccess}
         onRetry={() => onRetry(reference.noteId)}
         onRemoveMissing={onRemoveMissing ? () => onRemoveMissing(element.id) : undefined}
         onRestore={onRestore ? () => onRestore(reference.noteId) : undefined}

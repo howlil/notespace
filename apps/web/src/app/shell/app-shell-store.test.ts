@@ -24,7 +24,7 @@ test("appShellStore coordinates settings, quick open, and canvas full mode witho
       settingsOpen: false,
       settingsTab: "general",
       quickOpen: false,
-      workspaceMapOpen: false,
+      quickOpenMode: "navigate",
       canvasFullMode: false,
     });
 
@@ -47,20 +47,28 @@ test("appShellStore coordinates settings, quick open, and canvas full mode witho
     openQuickOpen();
     openQuickOpen();
     assert.equal(appShellStore.getSnapshot().quickOpen, true);
+    assert.equal(appShellStore.getSnapshot().quickOpenMode, "navigate");
     assert.equal(emissions, 4);
+
+    openQuickOpen("new-tab");
+    openQuickOpen("new-tab");
+    assert.equal(appShellStore.getSnapshot().quickOpen, true);
+    assert.equal(appShellStore.getSnapshot().quickOpenMode, "new-tab");
+    assert.equal(emissions, 5);
 
     setQuickOpen(false);
     assert.equal(appShellStore.getSnapshot().quickOpen, false);
-    assert.equal(emissions, 5);
+    assert.equal(appShellStore.getSnapshot().quickOpenMode, "navigate");
+    assert.equal(emissions, 6);
 
     toggleCanvasFullMode();
     assert.equal(appShellStore.getSnapshot().canvasFullMode, true);
     setCanvasFullMode(true);
-    assert.equal(emissions, 6);
+    assert.equal(emissions, 7);
 
     toggleCanvasFullMode();
     assert.equal(appShellStore.getSnapshot().canvasFullMode, false);
-    assert.equal(emissions, 7);
+    assert.equal(emissions, 8);
   } finally {
     unsubscribe();
     resetAppShellStore();

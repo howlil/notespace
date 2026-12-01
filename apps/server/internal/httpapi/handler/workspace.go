@@ -168,3 +168,25 @@ func (h *Handler) UpdateCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	transport.SendJSON(w, http.StatusOK, canvas)
 }
+
+func (h *Handler) GetMapCanvas(w http.ResponseWriter, r *http.Request) {
+	canvas, err := h.deps.Library.GetMapCanvasState(r.Context())
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, canvas)
+}
+
+func (h *Handler) UpdateMapCanvas(w http.ResponseWriter, r *http.Request) {
+	var body domain.CanvasUpdate
+	if !transport.DecodeJSON(w, r, &body) {
+		return
+	}
+	canvas, err := h.deps.Library.UpdateMapCanvas(r.Context(), body)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, canvas)
+}

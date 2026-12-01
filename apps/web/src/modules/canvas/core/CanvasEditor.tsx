@@ -1,6 +1,7 @@
 import {
   CaptureUpdateAction,
   Excalidraw,
+  newElementWith,
   sceneCoordsToViewportCoords,
   serializeAsJSON,
   useHandleLibrary,
@@ -12,15 +13,28 @@ import type {
   LibraryItems,
 } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "@tanstack/react-router";
 import "@excalidraw/excalidraw/index.css";
 import type { Snapshot } from "../../../entities/workspace";
 import { readCanvasNoteReference, type NoteDocument } from "../../../entities/note";
-import type { CreateNoteInstanceRequest, CreateNoteInstanceResult, Note } from "../../../platform/api/note-api";
+import { readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
+import type { WorkspaceShortcutTileDetail } from "../objects/shortcut/CanvasWorkspaceShortcutLayer";
+import { CreateSubBoardDialog, WorkspaceShortcutPickerDialog } from "../objects/shortcut/WorkspaceShortcutDialogs";
+import { createNote, createNoteInstance, getNote, updateNote, type CreateNoteInstanceRequest, type CreateNoteInstanceResult, type Note } from "../../../platform/api/note-api";
+import { ALLOWED_MEDIA_ACCEPT, uploadNoteMediaAsset } from "../../../platform/api/media-asset-api";
+import { createWorkspace, updateWorkspaceCanvas } from "../../../platform/api/workspace-api";
+import { notifyLibraryChanged } from "../../../platform/api/library-invalidation";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
+import { isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import { DEFAULT_THEME_PALETTE, paletteCanvasColor, type ThemePalette } from "../../../shared/ui/theme/theme-model";
 import { useStore } from "../../../shared/lib/use-store";
-import { NotePickerPopover, type CanvasNoteStore } from "../../note-editor";
+import {
+  extractPrimaryMediaFromMarkdown,
+  formatSourceMediaMarkdown,
+  getSharedNoteStore,
+  type CanvasNoteStore,
+} from "../../note-editor";
 import { readStoredLibraryItems, writeStoredLibraryItems } from "./assets/canvas-library";
 import { useCanvasAssets } from "./assets/use-canvas-assets";
 import { executeNativeAction } from "./excalidraw-bridge/CanvasNativeActions";
@@ -32,7 +46,7 @@ import {
   codeOverlayElements,
   sceneSignature,
 } from "./canvas-scene-state";
-import { createCanvasController, isOverlayBlockingCanvas } from "./canvas-controller";
+import { createCanvasController, isOverlayBlockingCanvas, type CanvasController } from "./canvas-controller";
 import { CanvasControllerProvider } from "./CanvasControllerContext";
 import { CANVAS_RESIZE_ADAPTERS, decorateDirectionalSpawnWithPlugins } from "./canvas-object-registry";
 import { useCanvasExcalidrawBridge } from "./use-canvas-excalidraw-bridge";
@@ -40,8 +54,17 @@ import { useCanvasExportBridge } from "./use-canvas-export-bridge";
 import { useCanvasSurfaceEvents } from "./use-canvas-surface-events";
 import { CanvasOverlayLayers } from "./CanvasOverlayLayers";
 import { CanvasBottomChrome } from "../chrome/CanvasBottomChrome";
+import { CanvasMinimap } from "../chrome/CanvasMinimap";
 import { CanvasToolRail } from "../chrome/CanvasToolRail";
+import type { ToolbarTool } from "../chrome/canvas-tool-catalog";
 import { CanvasViewControls } from "../chrome/CanvasViewControls";
+import { CanvasViewportBar } from "../chrome/CanvasViewportBar";
+import {
+  isViewportEmptyOfElements,
+  loadCanvasDisplayPrefs,
+  saveCanvasDisplayPrefs,
+  type CanvasDisplayPrefs,
+} from "../chrome/canvas-viewport-prefs";
 import { CanvasObjectContextMenu } from "../selection/CanvasObjectContextMenu";
 import { CanvasSelectionActions, type CanvasRuntimeActionName } from "../selection/CanvasSelectionActions";
 import { CodeBlockContextMenu } from "../objects/code-block/CodeBlockContextMenu";
@@ -59,7 +82,11 @@ import { useCanvasDiagramCommands } from "../objects/diagram/use-canvas-diagram-
 import { type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
 import { CanvasFlowchartHandles } from "../objects/flowchart/CanvasFlowchartHandles";
 import { useCanvasFlowchart } from "../objects/flowchart/use-canvas-flowchart";
-import { NoteCardContextMenu, type CanvasContextMenuNoteProps } from "../objects/note-card/NoteCardContextMenu";
+import {
+  NoteCardContextMenu,
+  NoteCardsBatchContextMenu,
+  type CanvasContextMenuNoteProps,
+} from "../objects/note-card/NoteCardContextMenu";
 import { useCanvasNotes } from "../objects/note-card/use-canvas-notes";
 import { useCanvasSections } from "../objects/frame/use-canvas-sections";
 import { buildWorkspaceOutlineTree } from "../objects/frame/section-model";
@@ -74,6 +101,26 @@ const canvasUIOptions = {
   },
   tools: { image: true },
 };
+
+const isMediaMimeType = (type: string) =>
+  type === "application/pdf" || type.startsWith("audio/") || type.startsWith("video/");
+
+const mapCanvasUIOptions = {
+  ...canvasUIOptions,
+  tools: { image: false },
+};
+
+const MAP_ALLOWED_TOOLS: ReadonlySet<ToolbarTool> = new Set<ToolbarTool>([
+  "selection",
+  "hand",
+  "rectangle",
+  "diamond",
+  "ellipse",
+  "arrow",
+  "line",
+  "text",
+  "frame",
+]);
 
 declare global {
   interface Window { EXCALIDRAW_ASSET_PATH: string; }
@@ -96,6 +143,7 @@ export type CanvasOutlineTree = {
 };
 
 type CanvasEditorProps = {
+  mode?: "workspace" | "map";
   initial: Snapshot;
   onChange: (snapshot: Snapshot) => void;
   focusNoteId?: string;
@@ -106,17 +154,24 @@ type CanvasEditorProps = {
   palette?: ThemePalette;
   workspaceId: string;
   workspaceTitles?: ReadonlyMap<string, string>;
+  workspaceParents?: ReadonlyMap<string, string | null>;
+  onWorkspaceCreated?: (workspace: { id: string; title: string; parentId: string | null }) => void;
+  workspaceTileDetails?: ReadonlyMap<string, WorkspaceShortcutTileDetail>;
   canvasVersion: number;
+  getCanvasVersion?: () => number;
+  onFlushCanvas?: () => Promise<boolean>;
   noteStore?: CanvasNoteStore;
   fullMode?: boolean;
   onToggleFullMode?: () => void;
   rightPanelOpen?: boolean;
   onToggleRightPanel?: () => void;
-  onRegisterNotePlacer?: (placer: (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => Promise<void> | void) => (() => void) | void;
+  onRegisterNotePlacer?: (placer: (noteId: string, options?: { clientPoint?: { x: number; y: number }; allowDuplicate?: boolean }) => Promise<void> | void) => (() => void) | void;
   onRegisterFocusHandlers?: (handlers: { focusNote: (noteId: string) => void; focusElement: (elementId: string) => void }) => (() => void) | void;
   onSelectNoteId?: (noteId: string | null) => void;
   onOpenInSideCards?: (noteId: string) => void;
+  onOpenNoteInfo?: (noteId: string) => void;
   onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
+  renderShortcutContextMenu?: (workspaceId: string, helpers: { onClose: () => void }) => ReactNode;
   onOutlineChange?: (items: CanvasOutlineItem[], tree?: CanvasOutlineTree) => void;
   onCreateNote?: (request: CreateNoteInstanceRequest) => Promise<CreateNoteInstanceResult>;
   onUpdateNote?: (noteId: string, document: Note["document"], expectedRevision: number) => Promise<Note>;
@@ -125,13 +180,60 @@ type CanvasEditorProps = {
   onRegisterCanvasExport?: (read: () => string) => (() => void) | void;
 };
 
+function CanvasViewportChrome({
+  controller,
+  api,
+  elements,
+  surfaceSize,
+  minimapOpen,
+  fullMode,
+  onAction,
+  onToggleFullMode,
+}: {
+  controller: CanvasController;
+  api: ExcalidrawImperativeAPI | null;
+  elements: readonly OrderedExcalidrawElement[];
+  surfaceSize: { width: number; height: number };
+  minimapOpen: boolean;
+  fullMode: boolean;
+  onAction: (name: CanvasRuntimeActionName) => void;
+  onToggleFullMode?: () => void;
+}) {
+  const viewport = useStore(controller.viewport);
+  const showBackToContent = isViewportEmptyOfElements(elements, viewport, surfaceSize);
+  const narrowCanvas = surfaceSize.width > 0 && surfaceSize.width <= 680;
+  return (
+    <>
+      <CanvasMinimap
+        open={minimapOpen}
+        api={api}
+        elements={elements}
+        viewport={viewport}
+        surfaceSize={surfaceSize}
+        narrowCanvas={narrowCanvas}
+      />
+      <CanvasViewportBar
+        api={api}
+        viewport={viewport}
+        fullMode={fullMode}
+        narrowCanvas={narrowCanvas}
+        showBackToContent={showBackToContent}
+        onAction={onAction}
+        onToggleFullMode={onToggleFullMode}
+      />
+    </>
+  );
+}
+
 export default function CanvasEditor({
-  initial, onChange, focusNoteId, focusBlockId, focusSectionId, focusNonce, dark, palette = DEFAULT_THEME_PALETTE, workspaceId,
-  workspaceTitles, canvasVersion, noteStore, fullMode = false, onToggleFullMode, rightPanelOpen = false, onToggleRightPanel, onRegisterNotePlacer, onRegisterFocusHandlers,
-  onSelectNoteId, onOpenInSideCards, onOpenWorkspaceShortcut, onOutlineChange, onCreateNote, onUpdateNote, onDeleteNoteInstance, onRegisterAuthoringFlush, onRegisterCanvasExport,
+  mode = "workspace", initial, onChange, focusNoteId, focusBlockId, focusSectionId, focusNonce, dark, palette = DEFAULT_THEME_PALETTE, workspaceId,
+  workspaceTitles, workspaceParents, onWorkspaceCreated, workspaceTileDetails, canvasVersion, getCanvasVersion, onFlushCanvas, noteStore, fullMode = false, onToggleFullMode, rightPanelOpen = false, onToggleRightPanel, onRegisterNotePlacer, onRegisterFocusHandlers,
+  onSelectNoteId, onOpenInSideCards, onOpenNoteInfo, onOpenWorkspaceShortcut, renderShortcutContextMenu, onOutlineChange, onCreateNote, onUpdateNote, onDeleteNoteInstance, onRegisterAuthoringFlush, onRegisterCanvasExport,
 }: CanvasEditorProps) {
+  const router = useRouter({ warn: false });
   const { showToast } = useToast();
   const altClickRef = useRef(false);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
   const defaultCanvasBg = paletteCanvasColor(palette, dark);
   useEffect(() => {
     if (typeof window !== "undefined") window.EXCALIDRAW_ASSET_PATH = "/excalidraw-assets/";
@@ -163,6 +265,18 @@ export default function CanvasEditor({
   const overlay = useStore(controller.overlay);
 
   const [trashNoteId, setTrashNoteId] = useState<string | null>(null);
+  const [historyNoteId, setHistoryNoteId] = useState<string | null>(null);
+  const [displayPrefs, setDisplayPrefs] = useState<CanvasDisplayPrefs>(() => loadCanvasDisplayPrefs());
+  const updateDisplayPrefs = useCallback((patch: Partial<CanvasDisplayPrefs>) => {
+    setDisplayPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveCanvasDisplayPrefs(next);
+      return next;
+    });
+  }, []);
+  const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [subBoardDialogOpen, setSubBoardDialogOpen] = useState(false);
+  const [shortcutPickerOpen, setShortcutPickerOpen] = useState(false);
   const [highlightedBlock, setHighlightedBlock] = useState<{ noteId: string; blockId: string } | null>(null);
   const [diagrams, setDiagrams] = useState(() => readStructuredDiagrams(initial.data));
   const diagramsRef = useRef(diagrams);
@@ -197,7 +311,6 @@ export default function CanvasEditor({
   const toolSettingsOpen = overlay.kind === "tool-settings";
   const editingCodeBlockId = overlay.kind === "editing-code" ? overlay.elementId : null;
   const editingNoteElementId = overlay.kind === "editing-note" ? overlay.elementId : null;
-  const notePickerOpen = overlay.kind === "note-picker";
   const objectContextMenu = overlay.kind === "context-menu" ? overlay.point : null;
   const quickPickerTarget = overlay.kind === "diagram-quick-picker" ? overlay.target : null;
 
@@ -206,15 +319,6 @@ export default function CanvasEditor({
   }, [controller]);
   const setEditingNoteElementId = useCallback((id: string | null) => {
     controller.setOverlay(id ? { kind: "editing-note", elementId: id } : { kind: "none" });
-  }, [controller]);
-  const setExpandedNoteElementId = useCallback((id: string | null) => {
-    controller.setOverlay(id ? { kind: "expanded-note", elementId: id } : { kind: "none" });
-  }, [controller]);
-  const setInfoNoteId = useCallback((noteId: string | null) => {
-    controller.setOverlay(noteId ? { kind: "note-info", noteId } : { kind: "none" });
-  }, [controller]);
-  const setNotePickerOpen = useCallback((open: boolean) => {
-    controller.setOverlay(open ? { kind: "note-picker" } : { kind: "none" });
   }, [controller]);
 
   const setSceneElements = useCallback((elements: readonly OrderedExcalidrawElement[]) => {
@@ -323,7 +427,7 @@ export default function CanvasEditor({
     }
   }, [showToast]);
 
-  const { onInitialize, changed, emitSnapshot } = useCanvasExcalidrawBridge({
+  const { onInitialize, changed, emitSnapshot, publishPeerSnapshot } = useCanvasExcalidrawBridge({
     controller,
     initial,
     workspaceId,
@@ -353,11 +457,148 @@ export default function CanvasEditor({
     emitSnapshot(elements, state, diagramsRef.current);
   }, [emitSnapshot]);
 
+  useEffect(() => {
+    const node = surfaceRef.current;
+    if (!node) return;
+    const updateSize = () => {
+      setSurfaceSize((prev) => (
+        prev.width === node.clientWidth && prev.height === node.clientHeight
+          ? prev
+          : { width: node.clientWidth, height: node.clientHeight }
+      ));
+    };
+    updateSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const handleTurnSectionIntoSubWorkspace = useCallback(async (
+    _frameId: string,
+    sectionTitle: string,
+    memberElements: readonly OrderedExcalidrawElement[],
+  ): Promise<string | null> => {
+    try {
+      const child = await createWorkspace(sectionTitle, workspaceId);
+      const minX = memberElements.length > 0 ? Math.min(...memberElements.map((el) => el.x)) : 120;
+      const minY = memberElements.length > 0 ? Math.min(...memberElements.map((el) => el.y)) : 120;
+      const dx = 120 - minX;
+      const dy = 120 - minY;
+
+      const noteMembers: Array<{
+        element: OrderedExcalidrawElement;
+        reference: NonNullable<ReturnType<typeof readCanvasNoteReference>>;
+      }> = [];
+      const nonNoteMembers: OrderedExcalidrawElement[] = [];
+      for (const element of memberElements) {
+        const reference = readCanvasNoteReference(element);
+        if (reference) {
+          noteMembers.push({ element, reference });
+        } else {
+          nonNoteMembers.push(newElementWith(element, { x: element.x + dx, y: element.y + dy, frameId: null }));
+        }
+      }
+
+      let childCanvasState = await updateWorkspaceCanvas(
+        child.id,
+        {
+          format: "excalidraw",
+          version: 1,
+          data: {
+            elements: nonNoteMembers,
+            appState: { viewBackgroundColor: defaultCanvasBg },
+            files: {},
+          },
+        },
+        0,
+      );
+
+      for (const { element, reference } of noteMembers) {
+        const normalizedElement = newElementWith(element, {
+          id: crypto.randomUUID(),
+          x: element.x + dx,
+          y: element.y + dy,
+          frameId: null,
+        });
+        const existingElements = (childCanvasState.canvas.data as { elements?: OrderedExcalidrawElement[] }).elements ?? [];
+        const result = await createNoteInstance(child.id, {
+          clientRequestId: crypto.randomUUID(),
+          clientNoteId: reference.noteId,
+          clientInstanceId: crypto.randomUUID(),
+          existingNoteId: reference.noteId,
+          elementId: normalizedElement.id,
+          expectedCanvasVersion: childCanvasState.version,
+          canvas: {
+            format: "excalidraw",
+            version: 1,
+            data: {
+              elements: [...existingElements, normalizedElement],
+              appState: { viewBackgroundColor: defaultCanvasBg },
+              files: {},
+            },
+          },
+          x: normalizedElement.x,
+          y: normalizedElement.y,
+          width: normalizedElement.width,
+          height: normalizedElement.height,
+          compact: reference.compact === true,
+        });
+        childCanvasState = result.canvas;
+      }
+
+      if (onDeleteNoteInstance && noteMembers.length > 0 && api.current) {
+        if (onFlushCanvas) {
+          const flushed = await onFlushCanvas();
+          if (!flushed) {
+            throw new Error("Could not save pending Canvas changes before moving section notes.");
+          }
+        }
+        let currentElements = api.current.getSceneElementsIncludingDeleted();
+        let version = Math.max(canvasVersion, getCanvasVersion?.() ?? 0);
+        const appState = api.current.getAppState();
+        for (const { element, reference } of noteMembers) {
+          currentElements = currentElements.map((candidate) => (
+            candidate.id === element.id ? newElementWith(candidate, { isDeleted: true }) : candidate
+          )) as OrderedExcalidrawElement[];
+          const deleteResult = await onDeleteNoteInstance(
+            workspaceId,
+            reference.instanceId,
+            {
+              format: "excalidraw",
+              version: 1,
+              data: {
+                elements: currentElements,
+                appState: { viewBackgroundColor: appState.viewBackgroundColor },
+                files: {},
+              },
+            },
+            version,
+          );
+          version = Math.max(version, deleteResult.version, getCanvasVersion?.() ?? 0);
+        }
+      }
+
+      onWorkspaceCreated?.(child);
+      notifyLibraryChanged();
+      showToast({ kind: "success", message: "Section turned into sub-workspace." });
+      return child.id;
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error && error.message ? error.message : "Could not turn section into sub-workspace.",
+      });
+      return null;
+    }
+  }, [canvasVersion, defaultCanvasBg, getCanvasVersion, onDeleteNoteInstance, onFlushCanvas, onWorkspaceCreated, showToast, workspaceId]);
+
   const {
     createSectionAroundSelection,
     fitSectionToContent,
     tidySection,
     ungroupSection,
+    insertWorkspaceShortcut,
+    turnSectionIntoSubWorkspace,
   } = useCanvasSections({
     apiRef: api,
     surfaceRef,
@@ -368,6 +609,7 @@ export default function CanvasEditor({
     setSelectedElementCount,
     setSelectedElementId,
     emitSnapshot: emitSectionSnapshot,
+    onTurnSectionIntoSubWorkspace: handleTurnSectionIntoSubWorkspace,
   });
 
   const focusNoteOnCanvas = useCallback((noteId: string, blockId?: string) => {
@@ -427,7 +669,9 @@ export default function CanvasEditor({
     removeMissingNote,
     duplicateSelectedNote,
     toggleFoldNote,
+    setNotesFolded,
     setNoteColor,
+    setNotesColor,
     setNoteShape,
     fitNoteContent,
     resizeNote,
@@ -440,7 +684,9 @@ export default function CanvasEditor({
     workspaceId,
     dark,
     canvasVersion,
-    diagrams,
+    getCanvasVersion,
+    onFlushCanvas,
+    onPublishPeerSnapshot: publishPeerSnapshot,
     diagramsRef,
     expectedAutoFitHeightRef,
     lastRef: last,
@@ -453,8 +699,7 @@ export default function CanvasEditor({
     viewModeEnabled: sceneState.viewModeEnabled,
     onCreateNote,
     onDeleteNoteInstance,
-    onExpandNote: setExpandedNoteElementId,
-    onOpenNotePicker: onCreateNote ? () => setNotePickerOpen(true) : undefined,
+    onFocusNote: focusNoteOnCanvas,
     setSceneElements,
     setOverlayElements,
     setHasElements,
@@ -588,6 +833,18 @@ export default function CanvasEditor({
     return true;
   }, [controller, spawnSelectedDiagramNode]);
 
+  const handleActivateNoteCard = useCallback((_elementId: string, noteId: string) => {
+    if (!onOpenInSideCards) return false;
+    const doc = noteStore?.readDocument(noteId)
+      ?? readNoteDocuments()[noteId]
+      ?? getSharedNoteStore().readDocument(noteId);
+    if (doc && extractPrimaryMediaFromMarkdown(doc.text)?.mediaType === "pdf") {
+      onOpenInSideCards(noteId);
+      return true;
+    }
+    return false;
+  }, [noteStore, onOpenInSideCards, readNoteDocuments]);
+
   const surfaceHandlers = useCanvasSurfaceEvents({
     controller,
     apiRef: api,
@@ -599,13 +856,16 @@ export default function CanvasEditor({
     editingNoteElementId,
     canvasOverlayInteractionActive,
     flowchartPreviewDirection,
-    canCreateNote: Boolean(onCreateNote),
+    canCreateNote: mode !== "map" && Boolean(onCreateNote),
+    navMode: displayPrefs.navMode,
     toggleFullMode,
     trackFlowchartPointer,
     clearFlowchartHover,
     focusCanvasEditor,
     insertNoteAt,
     startNoteEditing,
+    onActivateNoteCard: handleActivateNoteCard,
+    onOpenWorkspaceShortcut,
     setEditingCodeBlockId,
     spawnDiagramBranch,
     beginNativeFlowchartPreview,
@@ -616,6 +876,7 @@ export default function CanvasEditor({
 
   const currentCanvasNoteIds = useMemo(() => new Set(
     sceneState.elements.flatMap((element) => {
+      if (element.isDeleted) return [];
       const reference = readCanvasNoteReference(element);
       return reference ? [reference.noteId] : [];
     }),
@@ -628,29 +889,51 @@ export default function CanvasEditor({
 
   useEffect(() => {
     if (!onOutlineChange) return;
-    const tree = buildWorkspaceOutlineTree(
-      sceneState.elements,
-      (noteId) => {
-        const doc = noteStore?.readDocument(noteId);
-        const firstLine = doc?.type === "markdown" ? doc.text.split(/\r?\n/, 1)[0]?.replace(/^#+\s*/, "").trim() : "";
-        return firstLine || "Untitled Note";
-      },
-      (wsId) => workspaceTitles?.get(wsId) ?? "Workspace",
-    );
-    const items: CanvasOutlineItem[] = [
-      ...tree.sections.flatMap((section) => [
-        { elementId: section.elementId, label: section.label, kind: "frame" as const },
-        ...section.children,
-      ]),
-      ...tree.ungrouped,
-    ];
-    onOutlineChange(items, tree);
-  }, [noteStore, onOutlineChange, sceneState.elements, workspaceTitles]);
+    const readNoteTitle = (noteId: string) => {
+      const doc = noteStore?.readDocument(noteId);
+      const firstLine = doc?.type === "markdown" ? doc.text.split(/\r?\n/, 1)[0]?.replace(/^#+\s*/, "").trim() : "";
+      return firstLine || "Untitled Note";
+    };
+    const computeTitlesSignature = () => {
+      let signature = "";
+      for (const noteId of currentCanvasNoteIds) {
+        signature += `${noteId}:${readNoteTitle(noteId)}\0`;
+      }
+      return signature;
+    };
+    const emitOutline = () => {
+      const tree = buildWorkspaceOutlineTree(
+        sceneState.elements,
+        readNoteTitle,
+        (wsId) => workspaceTitles?.get(wsId) ?? "Workspace",
+      );
+      const items: CanvasOutlineItem[] = [
+        ...tree.sections.flatMap((section) => [
+          { elementId: section.elementId, label: section.label, kind: "frame" as const },
+          ...section.children,
+        ]),
+        ...tree.ungrouped,
+      ];
+      onOutlineChange(items, tree);
+    };
+
+    let lastTitlesSignature = computeTitlesSignature();
+    emitOutline();
+
+    if (!noteStore || currentCanvasNoteIds.size === 0) return;
+    return noteStore.subscribe(() => {
+      const nextTitlesSignature = computeTitlesSignature();
+      if (nextTitlesSignature === lastTitlesSignature) return;
+      lastTitlesSignature = nextTitlesSignature;
+      emitOutline();
+    });
+  }, [currentCanvasNoteIds, noteStore, onOutlineChange, sceneState.elements, workspaceTitles]);
 
   const selectedNoteElement = selectionState.selectedElementCount === 1
     ? sceneState.elements.find((element) => element.id === selectionState.selectedElementId && !element.isDeleted)
     : undefined;
   const selectedNoteReference = readCanvasNoteReference(selectedNoteElement);
+  const selectedShortcutReference = readCanvasWorkspaceShortcut(selectedNoteElement);
 
   useEffect(() => {
     const noteId = selectedNoteReference?.noteId ?? null;
@@ -660,6 +943,79 @@ export default function CanvasEditor({
       onOpenInSideCards?.(noteId);
     }
   }, [onOpenInSideCards, onSelectNoteId, selectedNoteReference?.noteId]);
+
+  useEffect(() => {
+    const noteId = selectedNoteReference?.noteId;
+    if (!noteId || !onOpenInSideCards) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.key !== "Enter") return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) {
+        return;
+      }
+      event.preventDefault();
+      onOpenInSideCards(noteId);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onOpenInSideCards, selectedNoteReference?.noteId]);
+
+  const handleUploadMediaFile = useCallback(async (file: File, clientPoint?: { x: number; y: number }) => {
+    const mediaType = file.type === "application/pdf"
+      ? "pdf"
+      : file.type.startsWith("video/")
+        ? "video"
+        : file.type.startsWith("audio/")
+          ? "audio"
+          : null;
+    if (!mediaType) {
+      reportCanvasAssetError("Unsupported file type. Upload a PDF, audio, or video file.");
+      return;
+    }
+    try {
+      const created = await createNote({ type: "markdown", text: "" }, { kind: "source" });
+      const uploaded = await uploadNoteMediaAsset(created.id, file);
+      const title = file.name.replace(/\.[^.]+$/, "") || file.name;
+      const text = formatSourceMediaMarkdown({ title, mediaType, src: uploaded.src });
+      const updated = await updateNote(created.id, { type: "markdown", text }, created.revision);
+      noteStore?.seed(updated);
+      await placeLinkedNote(updated.id, clientPoint ? { clientPoint } : undefined);
+      onOpenInSideCards?.(updated.id);
+      notifyLibraryChanged();
+      reportCanvasSuccess(`Uploaded ${file.name}`);
+    } catch (error) {
+      reportCanvasAssetError(error instanceof Error ? error.message : "Failed to upload media file.");
+    }
+  }, [noteStore, onOpenInSideCards, placeLinkedNote, reportCanvasAssetError, reportCanvasSuccess]);
+
+  useEffect(() => {
+    if (mode === "map") return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "u") return;
+      if (isTextInputTarget(event.target)) return;
+      event.preventDefault();
+      mediaInputRef.current?.click();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [mode]);
+  const handleOpenNoteFullPage = useCallback((noteId: string) => {
+    void router?.navigate({
+      to: "/cards/$noteId",
+      params: { noteId },
+    });
+  }, [router]);
+
+  const selectedNoteElements = (() => {
+    if (!objectContextMenu || selectionState.selectedElementCount <= 1 || !canvasApi) return [];
+    const selectedIds = canvasApi.getAppState().selectedElementIds;
+    const selected = sceneState.elements.filter((element) => selectedIds[element.id] && !element.isDeleted);
+    if (selected.length < 2) return [];
+    if (!selected.every((element) => Boolean(readCanvasNoteReference(element)))) return [];
+    return selected;
+  })();
+
   const selectedNoteMenuProps: CanvasContextMenuNoteProps | null = selectedNoteElement && selectedNoteReference
     ? {
         folded: selectedNoteReference.compact === true,
@@ -670,16 +1026,38 @@ export default function CanvasEditor({
         onToggleFold: () => toggleFoldNote(selectedNoteElement.id, selectedNoteReference),
         onColorChange: (color) => setNoteColor(selectedNoteElement.id, color),
         onShapeChange: (shape) => setNoteShape(selectedNoteElement.id, shape),
-        onExpand: () => setExpandedNoteElementId(selectedNoteElement.id),
-        onOpenInfo: () => setInfoNoteId(selectedNoteReference.noteId),
-        onOpenNotePicker: onCreateNote ? () => setNotePickerOpen(true) : undefined,
+        onOpenInfo: onOpenNoteInfo ? () => onOpenNoteInfo(selectedNoteReference.noteId) : undefined,
+        onOpenHistory: () => setHistoryNoteId(selectedNoteReference.noteId),
+        onOpenSidePanel: onOpenInSideCards ? () => onOpenInSideCards(selectedNoteReference.noteId) : undefined,
+        onOpenFullPage: () => handleOpenNoteFullPage(selectedNoteReference.noteId),
+        onCopyMarkdown: () => {
+          const targetId = selectedNoteReference.noteId;
+          void (async () => {
+            try {
+              const doc = noteStore?.readDocument(targetId) ?? (await getNote(targetId)).document;
+              await navigator.clipboard?.writeText(doc.text);
+              showToast({ kind: "success", message: "Markdown copied." });
+            } catch {
+              showToast({ kind: "error", message: "Could not copy Markdown." });
+            }
+          })();
+        },
         onFitContent: () => fitNoteContent(selectedNoteElement.id),
-        onPlaceLinked: () => { void placeLinkedNote(selectedNoteReference.noteId); },
+        onPlaceLinked: () => { void placeLinkedNote(selectedNoteReference.noteId, { allowDuplicate: true }); },
         onDuplicate: () => runCanvasAction("duplicateSelection"),
         onTrash: () => setTrashNoteId(selectedNoteReference.noteId),
         onDelete: () => runCanvasAction("deleteSelectedElements"),
       }
     : null;
+
+  const handleOpenFrameMenu = useCallback((frameId: string, point: { x: number; y: number }) => {
+    controller.setSelection({ selectedElementCount: 1, selectedElementId: frameId });
+    canvasApi?.updateScene({
+      appState: { selectedElementIds: { [frameId]: true }, contextMenu: null },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+    controller.openContextMenu(point);
+  }, [canvasApi, controller]);
 
   return (
     <CanvasControllerProvider controller={controller}>
@@ -687,19 +1065,49 @@ export default function CanvasEditor({
         ref={surfaceRef}
         className="notespace-canvas-surface relative h-full min-h-0 w-full"
         data-notespace-canvas-surface=""
+        data-canvas-dotted-grid={displayPrefs.dottedGrid ? "true" : undefined}
         data-hide-selection-box={editingNoteElementId !== null || editingCodeBlockId !== null ? "true" : undefined}
-        aria-label="Workspace canvas"
+        aria-label={mode === "map" ? "Workspace map canvas" : "Workspace canvas"}
         {...surfaceHandlers}
         onPointerDownCapture={(event) => {
           altClickRef.current = event.altKey;
           surfaceHandlers.onPointerDownCapture?.(event);
         }}
+        onDragOverCapture={(event) => {
+          if (mode === "map") return;
+          const hasMedia = Array.from(event.dataTransfer?.files ?? []).some((file) => isMediaMimeType(file.type))
+            || Array.from(event.dataTransfer?.items ?? []).some((item) => item.kind === "file" && isMediaMimeType(item.type));
+          if (!hasMedia) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onDropCapture={(event) => {
+          if (mode === "map") return;
+          const mediaFile = Array.from(event.dataTransfer?.files ?? []).find((file) => isMediaMimeType(file.type));
+          if (!mediaFile) return;
+          event.preventDefault();
+          event.stopPropagation();
+          void handleUploadMediaFile(mediaFile, { x: event.clientX, y: event.clientY });
+        }}
       >
+        <input
+          ref={mediaInputRef}
+          type="file"
+          accept={ALLOWED_MEDIA_ACCEPT}
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void handleUploadMediaFile(file);
+          }}
+        />
         <CanvasOverlayLayers
           workspaceId={workspaceId}
           noteStore={noteStore}
           dark={dark}
           trashNoteId={trashNoteId}
+          fullFoldedTitles={displayPrefs.fullFoldedTitles}
+          historyNoteId={historyNoteId}
           noteActivationPoint={noteActivationPoint}
           highlightedBlock={highlightedBlock}
           codeRuns={codeRuns}
@@ -709,9 +1117,12 @@ export default function CanvasEditor({
           onAutoFitCodeBlock={autoFitCodeBlock}
           onEditingNoteChange={finishNoteEditing}
           onTrashNoteChange={setTrashNoteId}
-          onDockToSideCards={onOpenInSideCards}
-          onFocusNote={focusNoteOnCanvas}
+          onHistoryNoteChange={setHistoryNoteId}
+          onOpenFrameMenu={handleOpenFrameMenu}
           workspaceTitles={workspaceTitles}
+          workspaceParents={workspaceParents}
+          currentWorkspaceId={mode === "map" ? undefined : workspaceId}
+          workspaceTileDetails={workspaceTileDetails}
           onOpenWorkspaceShortcut={onOpenWorkspaceShortcut}
           onRemoveMissingShortcut={removeMissingNote}
           onRegisterNoteFlush={registerNoteFlush}
@@ -722,18 +1133,24 @@ export default function CanvasEditor({
           onSuccess={reportCanvasSuccess}
           onError={reportCanvasAssetError}
         />
-        <CanvasViewControls
-          api={canvasApi}
-          gridModeEnabled={sceneState.gridModeEnabled}
-          objectsSnapModeEnabled={sceneState.objectsSnapModeEnabled}
-          onAction={runCanvasAction}
-          onToolOverlayOpen={closeCanvasPopovers}
-          onOverlayOpen={() => controller.setOverlay({ kind: "view-menu" })}
-          overlayActive={overlay.kind === "none" || overlay.kind === "view-menu"}
-          toolOverlayOpen={diagramOpen}
-          rightPanelOpen={rightPanelOpen}
-          onToggleRightPanel={onToggleRightPanel}
-        />
+        {mode !== "map" && (
+          <CanvasViewControls
+            api={canvasApi}
+            gridModeEnabled={sceneState.gridModeEnabled}
+            objectsSnapModeEnabled={sceneState.objectsSnapModeEnabled}
+            prefs={displayPrefs}
+            onUpdatePrefs={updateDisplayPrefs}
+            fullMode={fullMode}
+            onToggleFullMode={toggleFullMode}
+            onAction={runCanvasAction}
+            onToolOverlayOpen={closeCanvasPopovers}
+            onOverlayOpen={() => controller.setOverlay({ kind: "view-menu" })}
+            overlayActive={overlay.kind === "none" || overlay.kind === "view-menu"}
+            toolOverlayOpen={diagramOpen}
+            rightPanelOpen={rightPanelOpen}
+            onToggleRightPanel={onToggleRightPanel}
+          />
+        )}
         <CanvasBottomChrome
           activeTool={sceneState.activeTool}
           contextualVisible={toolSettingsOpen && !selectionState.isManipulating && !selectionState.isMarqueeSelecting && !sceneState.nativeContextMenuOpen && !objectContextMenu && !sceneState.viewModeEnabled}
@@ -754,6 +1171,7 @@ export default function CanvasEditor({
               api={canvasApi}
               diagramAnchorRef={diagramAnchorRef}
               activeTool={sceneState.activeTool}
+              allowedTools={mode === "map" ? MAP_ALLOWED_TOOLS : undefined}
               diagramOpen={diagramOpen}
               onOverlayOpen={() => controller.setOverlay({ kind: "none" })}
               onDiagramToggle={() => controller.toggleToolPopover("diagram")}
@@ -765,9 +1183,12 @@ export default function CanvasEditor({
                 }
                 controller.setOverlay(isSameTool && toolSettingsOpen ? { kind: "none" } : { kind: "tool-settings" });
               }}
-              onInsertCodeBlock={insertCodeBlock}
-              onInsertNote={() => { void insertNote(); }}
-              diagramPanel={(
+              onInsertCodeBlock={mode === "map" ? undefined : insertCodeBlock}
+              onInsertNote={mode === "map" ? undefined : () => { void insertNote(); }}
+              onUploadMedia={mode === "map" ? undefined : () => mediaInputRef.current?.click()}
+              onCreateSubBoard={mode === "map" ? undefined : () => setSubBoardDialogOpen(true)}
+              onInsertShortcut={mode === "map" ? undefined : () => setShortcutPickerOpen(true)}
+              diagramPanel={mode === "map" ? undefined : (
                 <DiagramPalette
                   open={diagramOpen}
                   anchorRef={diagramAnchorRef}
@@ -792,31 +1213,35 @@ export default function CanvasEditor({
             />
           )}
         />
-        <CanvasFlowchartHandles
-          anchor={canvasOverlayInteractionActive ? null : flowchartAnchor}
-          activeDirection={canvasOverlayInteractionActive ? null : flowchartActiveDirection}
-          previewDirection={flowchartPreviewDirection}
-          onPreviewStart={(direction) => {
-            if (diagramSelection.nodeIds.length === 1) return;
-            beginNativeFlowchartPreview(direction);
-          }}
-          onPreviewCancel={cancelNativeFlowchartPreview}
-          onCommit={(direction) => {
-            if (spawnDiagramBranch(direction)) return;
-            commitNativeFlowchartPreview(direction);
-          }}
-        />
-        <DiagramNodeQuickPicker
-          target={quickPickerTarget}
-          onSelect={(nodeId, item) => {
-            replaceNodeSpec(nodeId, item);
-            focusCanvasEditor();
-          }}
-          onClose={() => {
-            controller.closeOverlays();
-            focusCanvasEditor();
-          }}
-        />
+        {mode !== "map" && (
+          <>
+            <CanvasFlowchartHandles
+              anchor={canvasOverlayInteractionActive ? null : flowchartAnchor}
+              activeDirection={canvasOverlayInteractionActive ? null : flowchartActiveDirection}
+              previewDirection={flowchartPreviewDirection}
+              onPreviewStart={(direction) => {
+                if (diagramSelection.nodeIds.length === 1) return;
+                beginNativeFlowchartPreview(direction);
+              }}
+              onPreviewCancel={cancelNativeFlowchartPreview}
+              onCommit={(direction) => {
+                if (spawnDiagramBranch(direction)) return;
+                commitNativeFlowchartPreview(direction);
+              }}
+            />
+            <DiagramNodeQuickPicker
+              target={quickPickerTarget}
+              onSelect={(nodeId, item) => {
+                replaceNodeSpec(nodeId, item);
+                focusCanvasEditor();
+              }}
+              onClose={() => {
+                controller.closeOverlays();
+                focusCanvasEditor();
+              }}
+            />
+          </>
+        )}
 
         <Excalidraw
           initialData={initialData}
@@ -827,13 +1252,13 @@ export default function CanvasEditor({
           autoFocus={false}
           handleKeyboardGlobally={false}
           validateEmbeddable={true}
-          UIOptions={canvasUIOptions}
+          UIOptions={mode === "map" ? mapCanvasUIOptions : canvasUIOptions}
         />
-        {!sceneState.hasElements && (
+        {!sceneState.hasElements && mode !== "map" && (
           <div className="pointer-events-none absolute top-1/2 left-1/2 z-[5] flex -translate-x-1/2 -translate-y-[40%] flex-col items-center gap-[7px] text-center text-muted">
-            <span className="grid size-8 place-items-center rounded-[9px] border border-dashed border-accent text-xl text-accent">+</span>
+            <span className="grid size-8 place-items-center rounded-lg border border-dashed border-accent text-title text-accent">+</span>
             <strong className="text-sm font-medium text-ink">Start mapping</strong>
-            <span className="whitespace-nowrap text-[11px] max-[700px]:w-[180px] max-[700px]:whitespace-normal">Add a shape, code block, image, connection, or structured diagram.</span>
+            <span className="whitespace-nowrap text-xs max-[700px]:w-[180px] max-[700px]:whitespace-normal">Add a shape, code block, image, connection, or structured diagram.</span>
           </div>
         )}
         <CanvasObjectContextMenu
@@ -846,15 +1271,29 @@ export default function CanvasEditor({
           objectsSnapModeEnabled={sceneState.objectsSnapModeEnabled}
           viewModeEnabled={sceneState.viewModeEnabled}
           renderCustomBody={
-            selectedCodeMenuProps
-              ? ({ openSub, setOpenSub, onClose }) => (
-                  <CodeBlockContextMenu code={selectedCodeMenuProps} openSub={openSub} setOpenSub={setOpenSub} onClose={onClose} />
-                )
-              : selectedNoteMenuProps
-                ? ({ onClose }) => (
-                    <NoteCardContextMenu note={selectedNoteMenuProps} onClose={onClose} />
+            selectedShortcutReference && renderShortcutContextMenu
+              ? ({ onClose }) => renderShortcutContextMenu(selectedShortcutReference.targetWorkspaceId, { onClose })
+              : selectedCodeMenuProps
+                ? ({ openSub, setOpenSub, onClose }) => (
+                    <CodeBlockContextMenu code={selectedCodeMenuProps} openSub={openSub} setOpenSub={setOpenSub} onClose={onClose} />
                   )
-                : undefined
+                : selectedNoteMenuProps
+                  ? ({ onClose }) => (
+                      <NoteCardContextMenu note={selectedNoteMenuProps} onClose={onClose} />
+                    )
+                  : selectedNoteElements.length >= 2
+                    ? ({ onClose }) => (
+                        <NoteCardsBatchContextMenu
+                          count={selectedNoteElements.length}
+                          onColorChange={(color) => setNotesColor(selectedNoteElements.map((element) => element.id), color)}
+                          onFoldAll={() => setNotesFolded(selectedNoteElements.map((element) => element.id), true)}
+                          onUnfoldAll={() => setNotesFolded(selectedNoteElements.map((element) => element.id), false)}
+                          onDuplicate={() => runCanvasAction("duplicateSelection")}
+                          onDelete={() => runCanvasAction("deleteSelectedElements")}
+                          onClose={onClose}
+                        />
+                      )
+                    : undefined
           }
           onToggleFullMode={toggleFullMode}
           sectionActions={{
@@ -862,16 +1301,44 @@ export default function CanvasEditor({
             onFitSection: (frameId) => fitSectionToContent(frameId),
             onTidySection: (frameId) => tidySection(frameId),
             onUngroupSection: (frameId) => ungroupSection(frameId),
+            onTurnIntoSubWorkspace: (frameId) => { void turnSectionIntoSubWorkspace(frameId); },
           }}
           onAction={runCanvasAction}
           onClose={closeCanvasPopovers}
         />
-        <NotePickerPopover
-          open={notePickerOpen}
-          onOpenChange={setNotePickerOpen}
-          currentCanvasNoteIds={currentCanvasNoteIds}
-          onSelectNote={(noteId) => placeLinkedNote(noteId)}
-        />
+        {mode !== "map" && (
+          <CanvasViewportChrome
+            controller={controller}
+            api={canvasApi}
+            elements={sceneState.elements}
+            surfaceSize={surfaceSize}
+            minimapOpen={displayPrefs.minimapOpen}
+            fullMode={fullMode}
+            onAction={runCanvasAction}
+            onToggleFullMode={toggleFullMode}
+          />
+        )}
+        {mode !== "map" && (
+          <>
+            <CreateSubBoardDialog
+              open={subBoardDialogOpen}
+              parentWorkspaceId={workspaceId}
+              onOpenChange={setSubBoardDialogOpen}
+              onCreated={(created) => {
+                onWorkspaceCreated?.(created);
+                insertWorkspaceShortcut(created.id);
+              }}
+            />
+            <WorkspaceShortcutPickerDialog
+              open={shortcutPickerOpen}
+              currentWorkspaceId={workspaceId}
+              onOpenChange={setShortcutPickerOpen}
+              onSelectWorkspace={(target) => {
+                insertWorkspaceShortcut(target.id);
+              }}
+            />
+          </>
+        )}
       </div>
     </CanvasControllerProvider>
   );

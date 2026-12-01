@@ -39,6 +39,16 @@ export type WorkspaceContent = Pick<
   "title" | "canvas"
 >;
 
+export interface TrashItem {
+  id: string;
+  parentId: string | null;
+  parentTitle?: string;
+  title: string;
+  deletedAt: string;
+  trashGroupId?: string;
+  descendantCount?: number;
+}
+
 export function workspaceContentOf(project: Workspace): WorkspaceContent {
   return {
     title: project.title,

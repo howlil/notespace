@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CardsRouteImport } from './routes/cards'
+import { Route as JournalRouteImport } from './routes/journal'
 import { Route as MapRouteImport } from './routes/map'
 import { Route as CardsIndexRouteImport } from './routes/cards.index'
 import { Route as CardsNoteIdRouteImport } from './routes/cards.$noteId'
@@ -24,6 +25,11 @@ const IndexRoute = IndexRouteImport.update({
 const CardsRoute = CardsRouteImport.update({
   id: '/cards',
   path: '/cards',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const JournalRoute = JournalRouteImport.update({
+  id: '/journal',
+  path: '/journal',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MapRoute = MapRouteImport.update({
@@ -50,6 +56,7 @@ const WorkspacesWorkspaceIdRoute = WorkspacesWorkspaceIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cards': typeof CardsRouteWithChildren
+  '/journal': typeof JournalRoute
   '/map': typeof MapRoute
   '/cards/$noteId': typeof CardsNoteIdRoute
   '/workspaces/$workspaceId': typeof WorkspacesWorkspaceIdRoute
@@ -57,6 +64,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/journal': typeof JournalRoute
   '/map': typeof MapRoute
   '/cards/$noteId': typeof CardsNoteIdRoute
   '/workspaces/$workspaceId': typeof WorkspacesWorkspaceIdRoute
@@ -66,6 +74,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/cards': typeof CardsRouteWithChildren
+  '/journal': typeof JournalRoute
   '/map': typeof MapRoute
   '/cards/$noteId': typeof CardsNoteIdRoute
   '/workspaces/$workspaceId': typeof WorkspacesWorkspaceIdRoute
@@ -76,16 +85,24 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/cards'
+    | '/journal'
     | '/map'
     | '/cards/$noteId'
     | '/workspaces/$workspaceId'
     | '/cards/'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/map' | '/cards/$noteId' | '/workspaces/$workspaceId' | '/cards'
+  to:
+    | '/'
+    | '/journal'
+    | '/map'
+    | '/cards/$noteId'
+    | '/workspaces/$workspaceId'
+    | '/cards'
   id:
     | '__root__'
     | '/'
     | '/cards'
+    | '/journal'
     | '/map'
     | '/cards/$noteId'
     | '/workspaces/$workspaceId'
@@ -95,6 +112,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CardsRoute: typeof CardsRouteWithChildren
+  JournalRoute: typeof JournalRoute
   MapRoute: typeof MapRoute
   WorkspacesWorkspaceIdRoute: typeof WorkspacesWorkspaceIdRoute
 }
@@ -113,6 +131,13 @@ declare module '@tanstack/react-router' {
       path: '/cards'
       fullPath: '/cards'
       preLoaderRoute: typeof CardsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/journal': {
+      id: '/journal'
+      path: '/journal'
+      fullPath: '/journal'
+      preLoaderRoute: typeof JournalRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/map': {
@@ -161,6 +186,7 @@ const CardsRouteWithChildren = CardsRoute._addFileChildren(CardsRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CardsRoute: CardsRouteWithChildren,
+  JournalRoute: JournalRoute,
   MapRoute: MapRoute,
   WorkspacesWorkspaceIdRoute: WorkspacesWorkspaceIdRoute,
 }

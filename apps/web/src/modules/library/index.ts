@@ -1,5 +1,10 @@
-export { WorkspaceLibrary } from "./collection/WorkspaceLibrary";
 export { useWorkspaceLibrary } from "./collection/use-workspace-library";
+export {
+  WorkspaceMapCanvas,
+  type MapCanvasRenderProps,
+  type MapCanvasState,
+  type MapNoteSummary,
+} from "./map/WorkspaceMapCanvas";
 export { LibrarySidebar } from "./explorer/LibrarySidebar";
 export {
   BrowserTabsSection,

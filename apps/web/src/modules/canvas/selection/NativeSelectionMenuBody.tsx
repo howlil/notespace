@@ -4,6 +4,7 @@ import {
   AlignHorizontalJustifyCenter,
   ArrowUpRight,
   Check,
+  CornerDownRight,
   FolderPlus,
   Layers,
   LayoutGrid,
@@ -81,6 +82,7 @@ export function SelectionMenuBody({
     onFitSection: (frameId: string) => void;
     onTidySection: (frameId: string) => void;
     onUngroupSection: (frameId: string) => void;
+    onTurnIntoSubWorkspace?: (frameId: string) => void;
   };
   openSub: string | null;
   setOpenSub: (id: string | null) => void;
@@ -184,13 +186,13 @@ export function SelectionMenuBody({
           <div className="grid gap-1.5 px-1.5 pt-1 pb-1.5" onMouseEnter={() => setOpenSub(null)}>
             <MenuSectionHeader title={selectionTitle} />
             <div className="grid gap-1">
-              <span className="text-[10px] font-medium text-muted">Outline</span>
+              <span className="text-2xs font-medium text-muted">Outline</span>
               <ColorSwatches colors={frameOutlineColors} current={frameStrokeColor} label="Frame outline color" onChange={(color) => updateFrameStyle({ strokeColor: color })} />
             </div>
             <div className="grid gap-1">
-              <div className="flex items-center justify-between text-[10px] font-medium text-muted">
+              <div className="flex items-center justify-between text-2xs font-medium text-muted">
                 <span>Background</span>
-                <span className="text-[10px] font-normal tabular-nums text-muted/80">50%</span>
+                <span className="text-2xs font-normal tabular-nums text-muted/80">50%</span>
               </div>
               <ColorSwatches colors={fillColorOptions} current={frameBgColor} label="Frame background color" onChange={(color) => updateFrameStyle({ backgroundColor: color })} />
             </div>
@@ -216,6 +218,14 @@ export function SelectionMenuBody({
                 onHover={() => setOpenSub(null)}
                 onClick={() => { sectionActions.onUngroupSection(selectedElements[0].id); onClose(); }}
               />
+              {sectionActions.onTurnIntoSubWorkspace && (
+                <MenuActionRow
+                  icon={<CornerDownRight className="size-3.5" />}
+                  label="Turn into sub-workspace"
+                  onHover={() => setOpenSub(null)}
+                  onClick={() => { sectionActions.onTurnIntoSubWorkspace?.(selectedElements[0].id); onClose(); }}
+                />
+              )}
             </>
           )}
           <MenuDivider />
@@ -227,19 +237,19 @@ export function SelectionMenuBody({
             <MenuSectionHeader title={selectionTitle} />
             {showStroke && (
               <div className="grid gap-1">
-                <span className="text-[10px] font-medium text-muted">Stroke</span>
+                <span className="text-2xs font-medium text-muted">Stroke</span>
                 <ColorSwatches colors={strokeColorOptions} current={strokeColor} label="Stroke color" onChange={(color) => updateStyle({ strokeColor: color })} />
               </div>
             )}
             {showFill && (
               <div className="grid gap-1">
-                <span className="text-[10px] font-medium text-muted">Fill</span>
+                <span className="text-2xs font-medium text-muted">Fill</span>
                 <ColorSwatches colors={fillColorOptions} current={backgroundColor} label="Fill color" onChange={(color) => updateStyle({ backgroundColor: color })} />
               </div>
             )}
             {showInlineStrokeWidth && (
               <div className="grid gap-1">
-                <span className="text-[10px] font-medium text-muted">Width</span>
+                <span className="text-2xs font-medium text-muted">Width</span>
                 <div className="grid grid-cols-3 gap-1" role="group" aria-label="Stroke width">
                   {strokeWidthOptions.map(({ value, label }) => {
                     const active = strokeWidth === value;
@@ -391,7 +401,7 @@ export function SelectionMenuBody({
               <div className="grid gap-0.5">
                 {fontFamilyOptions.map(({ value, label }) => (
                   <button key={label} type="button" className={cn(rowClass, fontFamily === value && "bg-tint text-accent")} aria-pressed={fontFamily === value} onClick={() => updateStyle({ fontFamily: value })}>
-                    <span className="w-5 text-center text-[12px]">Aa</span>
+                    <span className="w-5 text-center text-sm">Aa</span>
                     <span>{label}</span>
                   </button>
                 ))}
@@ -401,7 +411,7 @@ export function SelectionMenuBody({
               <OptionGrid columns={4}>
                 {fontSizeOptions.map((value) => (
                   <Choice key={value} label={`Font size ${value}`} active={fontSize === value} onClick={() => updateStyle({ fontSize: value })}>
-                    <span className="text-[10px] font-medium tabular-nums">{value}</span>
+                    <span className="text-2xs font-medium tabular-nums">{value}</span>
                   </Choice>
                 ))}
               </OptionGrid>
@@ -548,7 +558,7 @@ export function CanvasMenuBody({
         <>
           <MenuActionRow
             icon={fullMode ? <Minimize2 className="size-3.5 text-accent" /> : <Maximize2 className="size-3.5" />}
-            label={fullMode ? "Exit full mode" : "Full mode"}
+            label={fullMode ? "Exit focus mode" : "Focus mode"}
             shortcut="Alt+Z"
             active={fullMode}
             onClick={() => { onToggleFullMode(); onClose(); }}
@@ -571,7 +581,7 @@ export function CanvasMenuBody({
       />
       <MenuActionRow
         icon={objectsSnapModeEnabled ? <Check className="size-3.5 text-accent" /> : nativeActionIcon(api, "objectsSnapMode")}
-        label="Snap to objects"
+        label="Object snapping"
         shortcut="Alt+S"
         active={objectsSnapModeEnabled}
         onClick={() => runAndClose("objectsSnapMode")}

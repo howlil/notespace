@@ -4,7 +4,10 @@ import type { NoteDocument } from "../../../entities/note";
 import { useStore } from "../../../shared/lib/use-store";
 import type { CanvasNoteStore, NoteActivationPoint } from "../../note-editor";
 import { CanvasFrameStyleLayer } from "../objects/frame/CanvasFrameStyleLayer";
-import { CanvasWorkspaceShortcutLayer } from "../objects/shortcut/CanvasWorkspaceShortcutLayer";
+import {
+  CanvasWorkspaceShortcutLayer,
+  type WorkspaceShortcutTileDetail,
+} from "../objects/shortcut/CanvasWorkspaceShortcutLayer";
 import { CanvasCodeBlockLayer, type CodeBlockViewOptions } from "../objects/code-block/CanvasCodeBlockLayer";
 import type { CanvasCodeBlockData } from "../objects/code-block/model/canvas-code-block";
 import type { CodeRunView } from "../objects/code-block/execution/use-code-runner";
@@ -21,6 +24,8 @@ export function CanvasOverlayLayers({
   noteStore,
   dark,
   trashNoteId,
+  fullFoldedTitles = false,
+  historyNoteId = null,
   noteActivationPoint,
   highlightedBlock,
   codeRuns,
@@ -30,9 +35,12 @@ export function CanvasOverlayLayers({
   onAutoFitCodeBlock,
   onEditingNoteChange,
   onTrashNoteChange,
-  onDockToSideCards,
-  onFocusNote,
+  onHistoryNoteChange,
+  onOpenFrameMenu,
   workspaceTitles,
+  workspaceParents,
+  currentWorkspaceId,
+  workspaceTileDetails,
   onOpenWorkspaceShortcut,
   onRemoveMissingShortcut,
   onRegisterNoteFlush,
@@ -47,6 +55,8 @@ export function CanvasOverlayLayers({
   noteStore?: CanvasNoteStore;
   dark: boolean;
   trashNoteId: string | null;
+  fullFoldedTitles?: boolean;
+  historyNoteId?: string | null;
   noteActivationPoint: NoteActivationPoint | null;
   highlightedBlock: { noteId: string; blockId: string } | null;
   codeRuns: Record<string, CodeRunView>;
@@ -56,9 +66,12 @@ export function CanvasOverlayLayers({
   onAutoFitCodeBlock: (elementId: string, height: number) => void;
   onEditingNoteChange: (elementId: string | null) => void;
   onTrashNoteChange: (noteId: string | null) => void;
-  onDockToSideCards?: (noteId: string) => void;
-  onFocusNote: (noteId: string) => void;
+  onHistoryNoteChange?: (noteId: string | null) => void;
+  onOpenFrameMenu?: (frameId: string, point: { x: number; y: number }) => void;
   workspaceTitles?: ReadonlyMap<string, string>;
+  workspaceParents?: ReadonlyMap<string, string | null>;
+  currentWorkspaceId?: string;
+  workspaceTileDetails?: ReadonlyMap<string, WorkspaceShortcutTileDetail>;
   onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
   onRemoveMissingShortcut?: (elementId: string) => void;
   onRegisterNoteFlush: (flush: () => Promise<void>) => (() => void) | void;
@@ -77,29 +90,27 @@ export function CanvasOverlayLayers({
 
   const editingCodeBlockId = overlay.kind === "editing-code" ? overlay.elementId : null;
   const editingNoteElementId = overlay.kind === "editing-note" ? overlay.elementId : null;
-  const expandedNoteElementId = overlay.kind === "expanded-note" ? overlay.elementId : null;
-  const infoNoteId = overlay.kind === "note-info" ? overlay.noteId : null;
 
   const handleEditingCodeChange = useCallback((id: string | null) => {
     controller.setOverlay(id ? { kind: "editing-code", elementId: id } : { kind: "none" });
   }, [controller]);
 
-  const handleExpandedNoteChange = useCallback((id: string | null) => {
-    controller.setOverlay(id ? { kind: "expanded-note", elementId: id } : { kind: "none" });
-  }, [controller]);
-
-  const handleInfoNoteChange = useCallback((noteId: string | null) => {
-    controller.setOverlay(noteId ? { kind: "note-info", noteId } : { kind: "none" });
-  }, [controller]);
-
   return (
     <>
-      <CanvasFrameStyleLayer elements={scene.elements} viewport={viewport} appDark={dark} />
+      <CanvasFrameStyleLayer
+        elements={scene.elements}
+        viewport={viewport}
+        appDark={dark}
+        onOpenFrameMenu={onOpenFrameMenu}
+      />
       {workspaceTitles && onOpenWorkspaceShortcut && (
         <CanvasWorkspaceShortcutLayer
           elements={scene.elements}
           viewport={viewport}
           workspaceTitles={workspaceTitles}
+          workspaceParents={workspaceParents}
+          currentWorkspaceId={currentWorkspaceId}
+          workspaceTileDetails={workspaceTileDetails}
           selectedElementId={selection.selectedElementId}
           onOpenWorkspace={onOpenWorkspaceShortcut}
           onRemoveMissing={onRemoveMissingShortcut}
@@ -125,18 +136,15 @@ export function CanvasOverlayLayers({
         viewport={viewport}
         selectedElementId={selection.selectedElementId}
         editingElementId={editingNoteElementId}
-        expandedElementId={expandedNoteElementId}
-        infoNoteId={infoNoteId}
+        fullFoldedTitles={fullFoldedTitles}
+        historyNoteId={historyNoteId}
         trashNoteId={trashNoteId}
         activationPoint={noteActivationPoint}
         highlightNoteId={highlightedBlock?.noteId ?? null}
         highlightBlockId={highlightedBlock?.blockId ?? null}
         onEditingChange={onEditingNoteChange}
-        onExpandedChange={handleExpandedNoteChange}
-        onInfoNoteChange={handleInfoNoteChange}
+        onHistoryNoteChange={onHistoryNoteChange}
         onTrashNoteChange={onTrashNoteChange}
-        onDockToSideCards={onDockToSideCards}
-        onFocusNote={onFocusNote}
         onRegisterFlush={onRegisterNoteFlush}
         onRegisterDocuments={onRegisterNoteDocuments}
         onUpdateNote={onUpdateNote}

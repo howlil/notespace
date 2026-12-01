@@ -4,7 +4,7 @@ import "github.com/howlil/notespace/apps/server/internal/domain/apperr"
 
 const (
 	LibraryBackupFormat  = "notespace-backup"
-	LibraryBackupVersion = 6
+	LibraryBackupVersion = 7
 )
 
 type WorkspaceEnvelope struct {
@@ -14,11 +14,12 @@ type WorkspaceEnvelope struct {
 }
 
 type TrashRecord struct {
-	ID        string            `json:"id"`
-	ParentID  *string           `json:"parentId"`
-	Title     string            `json:"title"`
-	DeletedAt string            `json:"deletedAt"`
-	Payload   WorkspaceEnvelope `json:"payload"`
+	ID           string            `json:"id"`
+	ParentID     *string           `json:"parentId"`
+	Title        string            `json:"title"`
+	DeletedAt    string            `json:"deletedAt"`
+	TrashGroupID string            `json:"trashGroupId,omitempty"`
+	Payload      WorkspaceEnvelope `json:"payload"`
 }
 
 type LibraryBackup struct {
@@ -31,6 +32,7 @@ type LibraryBackup struct {
 	Workspaces  []WorkspaceEnvelope `json:"workspaces"`
 	Trash       []TrashRecord       `json:"trash"`
 	Redirects   []CategoryRedirect  `json:"redirects,omitempty"`
+	MapCanvas   *CanvasState        `json:"mapCanvas,omitempty"`
 }
 
 func ValidateWorkspaceEnvelope(envelope WorkspaceEnvelope) error {
@@ -60,6 +62,14 @@ func ValidateWorkspaceEnvelope(envelope WorkspaceEnvelope) error {
 func ValidateLibraryBackup(value LibraryBackup) error {
 	if value.Format != LibraryBackupFormat || (value.Version < 2 || value.Version > LibraryBackupVersion) {
 		return ErrBackupInvalid
+	}
+	if value.MapCanvas != nil {
+		if value.MapCanvas.Version < 1 {
+			return ErrBackupInvalid
+		}
+		if _, err := ParseScene(value.MapCanvas.Canvas); err != nil {
+			return ErrBackupInvalid
+		}
 	}
 	noteIDs := map[string]bool{}
 	for _, n := range value.Notes {

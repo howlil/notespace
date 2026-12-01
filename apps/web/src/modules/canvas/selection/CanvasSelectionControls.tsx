@@ -25,7 +25,7 @@ export function Choice({ label, active, children, onClick }: { label: string; ac
 export function Section({ label, mixed, children }: { label: string; mixed?: boolean; children: ReactNode }) {
   return (
     <section className="grid gap-1.5" aria-label={label}>
-      <h3 className="m-0 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted/80">{label}{mixed && <span className="font-normal normal-case tracking-normal text-muted">Mixed</span>}</h3>
+      <h3 className="m-0 flex items-center justify-between gap-2 text-2xs font-semibold uppercase tracking-[0.06em] text-muted/80">{label}{mixed && <span className="font-normal normal-case tracking-normal text-muted">Mixed</span>}</h3>
       {children}
     </section>
   );
@@ -48,7 +48,7 @@ export function OpacityControl({ value, onChange }: { value: number | undefined;
         className="h-1.5 min-w-0 flex-1 cursor-pointer accent-accent"
         onChange={(event) => onChange(Number(event.target.value))}
       />
-      <output className="w-10 shrink-0 rounded-md border border-line/80 bg-background/70 px-1 py-0.5 text-center text-[10.5px] font-medium tabular-nums text-ink/80">
+      <output className="w-10 shrink-0 rounded-md border border-line/80 bg-background/70 px-1 py-0.5 text-center text-2xs font-medium tabular-nums text-ink/80">
         {value === undefined ? "Mixed" : `${Math.round(value)}%`}
       </output>
     </div>
@@ -80,7 +80,7 @@ function TransparentMark() {
 function ColorChip({ color, sizeClass = "size-4" }: { color: string; sizeClass?: string }) {
   return (
     <span
-      className={cn("relative block rounded-[4px] border border-line", sizeClass)}
+      className={cn("relative block rounded-sm border border-line", sizeClass)}
       style={{ backgroundColor: color === "transparent" ? "var(--surface)" : color }}
       aria-hidden="true"
     >
@@ -100,8 +100,8 @@ export function ColorTrigger({ strokeColor, fillColor, showStroke, showFill, ope
   return (
     <CompactButton label="Colors" open={open} onClick={onClick}>
       <span className="relative block size-5" aria-hidden="true">
-        {showStroke && <span className="absolute top-0 left-0 grid size-4 place-items-center rounded-full border border-line text-[9px] text-muted" style={{ backgroundColor: strokeColor ?? "var(--surface)" }}>{strokeColor === undefined ? "—" : null}</span>}
-        {showFill && <span className="absolute right-0 bottom-0">{fillColor === undefined ? <span className="grid size-3.5 place-items-center rounded-full border border-line bg-surface text-[9px]">—</span> : <ColorChip color={fillColor} sizeClass="size-[14px]" />}</span>}
+        {showStroke && <span className="absolute top-0 left-0 grid size-4 place-items-center rounded-full border border-line text-2xs text-muted" style={{ backgroundColor: strokeColor ?? "var(--surface)" }}>{strokeColor === undefined ? "—" : null}</span>}
+        {showFill && <span className="absolute right-0 bottom-0">{fillColor === undefined ? <span className="grid size-3.5 place-items-center rounded-full border border-line bg-surface text-2xs">—</span> : <ColorChip color={fillColor} sizeClass="size-[14px]" />}</span>}
       </span>
     </CompactButton>
   );

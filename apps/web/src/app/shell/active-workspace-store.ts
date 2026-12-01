@@ -2,6 +2,7 @@ import { createStore } from "../../shared/lib/store.ts";
 
 export type CanvasNotePlacerOptions = {
   clientPoint?: { x: number; y: number };
+  allowDuplicate?: boolean;
 };
 
 export type CanvasNotePlacer = (noteId: string, options?: CanvasNotePlacerOptions) => Promise<void> | void;

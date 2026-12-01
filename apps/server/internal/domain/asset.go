@@ -14,18 +14,49 @@ type StoredAsset struct {
 	CreatedAt   string
 }
 
-// NormalizeAssetMimeType accepts only raster image MIME types used by durable
-// assets. SVG/XML/HTML are rejected because assets are served inline without an
-// isolating CSP.
+var allowedMediaMimeTypes = map[string]bool{
+	"application/pdf": true,
+	"audio/mpeg":      true,
+	"audio/mp4":       true,
+	"audio/ogg":       true,
+	"audio/wav":       true,
+	"audio/webm":      true,
+	"audio/flac":      true,
+	"audio/aac":       true,
+	"video/mp4":       true,
+	"video/webm":      true,
+	"video/ogg":       true,
+	"video/quicktime": true,
+}
+
+// IsImageMimeType reports whether value is a safe raster image MIME type.
+func IsImageMimeType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(value))
+	if err != nil {
+		return false
+	}
+	lower := strings.ToLower(mediaType)
+	return strings.HasPrefix(lower, "image/") &&
+		!strings.HasPrefix(lower, "image/svg") &&
+		!strings.HasPrefix(lower, "image/xml") &&
+		!strings.HasPrefix(lower, "image/html") &&
+		!strings.HasSuffix(lower, "+xml") &&
+		!strings.HasSuffix(lower, "+html")
+}
+
+// NormalizeAssetMimeType accepts raster image MIME types and safe media/document
+// MIME types used by durable assets. SVG/XML/HTML are rejected because assets
+// may be served inline.
 func NormalizeAssetMimeType(value string) (string, error) {
 	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(value))
-	lower := strings.ToLower(mediaType)
-	if err != nil || !strings.HasPrefix(lower, "image/") || strings.HasPrefix(lower, "image/svg") ||
-		strings.HasPrefix(lower, "image/xml") || strings.HasPrefix(lower, "image/html") ||
-		strings.HasSuffix(lower, "+xml") || strings.HasSuffix(lower, "+html") {
+	if err != nil {
 		return "", ErrAssetInvalid
 	}
-	return mediaType, nil
+	lower := strings.ToLower(mediaType)
+	if IsImageMimeType(lower) || allowedMediaMimeTypes[lower] {
+		return mediaType, nil
+	}
+	return "", ErrAssetInvalid
 }
 
 func looksLikeMarkupDocument(data []byte) bool {

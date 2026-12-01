@@ -1,6 +1,6 @@
-// Package library coordinates Notespace's transactional SQLite persistence
-// across Categories, Workspaces, Canvas scenes, Notes, Placements, Assets,
-// Trash, FTS5 Search, and portable Backups.
+// Package store coordinates Notespace's transactional SQLite persistence
+// across Workspaces, Canvas scenes, Notes, Placements, Highlights, Tags,
+// Assets, Trash, FTS5 Search, and portable Backups.
 package store
 
 import (

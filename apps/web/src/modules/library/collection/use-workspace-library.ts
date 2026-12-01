@@ -6,11 +6,9 @@ import {
   createWorkspace,
   deleteWorkspace,
   listAllWorkspaces,
-  listRecentWorkspaces,
   listRootWorkspaces,
   moveWorkspaceParent,
   renameWorkspace,
-  reparentWorkspaceChildren,
 } from "../../../platform/api/workspace-api";
 import { notifyLibraryChanged } from "../../../platform/api/library-invalidation";
 import { useLibraryRevision } from "../use-library-revision";
@@ -24,16 +22,20 @@ type UseWorkspaceLibraryOptions = {
   initialView: LibraryView;
   initialPage: WorkspacePage;
   initialError?: string | null;
-  recentWorkspaces: WorkspaceSummary[];
   initialAllWorkspaces?: WorkspaceSummary[];
+  beforeDeleteWorkspace?: (workspaceId: string) => Promise<boolean | number>;
+  onWorkspaceRenamed?: (workspaceId: string, title: string) => void;
+  onWorkspaceDeleted?: (workspaceId: string) => void;
 };
 
 export function useWorkspaceLibrary({
   initialView,
   initialPage,
   initialError = null,
-  recentWorkspaces: initialRecent,
   initialAllWorkspaces = [],
+  beforeDeleteWorkspace,
+  onWorkspaceRenamed,
+  onWorkspaceDeleted,
 }: UseWorkspaceLibraryOptions) {
   const navigate = useNavigate();
   const routeView = useRouterState({
@@ -50,7 +52,6 @@ export function useWorkspaceLibrary({
 
   const [view, setView] = useState<LibraryView>(initialView);
   const [page, setPage] = useState<WorkspacePage | null>(initialError ? null : initialPage);
-  const [recentWorkspaces, setRecentWorkspaces] = useState<WorkspaceSummary[]>(initialRecent);
   const [allWorkspaces, setAllWorkspaces] = useState<WorkspaceSummary[]>(initialAllWorkspaces);
   const [pageLoading, setPageLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError);
@@ -61,12 +62,10 @@ export function useWorkspaceLibrary({
   const [createLoading, setCreateLoading] = useState(false);
   const createSubmitting = useRef(false);
   const pendingWorkspaceCreate = useRef<{ id: string; title: string; parentId: string | null } | null>(null);
-  const [recentlyCreatedWorkspaceId, setRecentlyCreatedWorkspaceId] = useState<string | null>(null);
   const [editingWorkspaceId, setEditingWorkspaceId] = useState<string | null>(null);
   const [workspaceTitleDraft, setWorkspaceTitleDraft] = useState("");
   const [savingWorkspaceId, setSavingWorkspaceId] = useState<string | null>(null);
   const [deletingWorkspace, setDeletingWorkspace] = useState<WorkspaceSummary | null>(null);
-  const [blockedDeleteParent, setBlockedDeleteParent] = useState<WorkspaceSummary | null>(null);
   const [movingWorkspace, setMovingWorkspace] = useState<WorkspaceSummary | null>(null);
   const workspaceRenameSubmitting = useRef(false);
   const workspaceRenameCancelled = useRef(false);
@@ -118,12 +117,11 @@ export function useWorkspaceLibrary({
     const loader = view === "all"
       ? listAllWorkspaces({ limit: 50, snapshot: "start" })
       : listRootWorkspaces({ limit: 50, snapshot: "start" });
-    void Promise.all([loader, listRecentWorkspaces(4), listAllWorkspaces({ limit: 100, snapshot: "start" })])
-      .then(([nextPage, nextRecent, nextAll]) => {
+    void Promise.all([loader, listAllWorkspaces({ limit: 100, snapshot: "start" })])
+      .then(([nextPage, nextAll]) => {
         if (pageRequestGeneration.current !== generation) return;
         snapshotRef.current = nextPage.snapshot ? { view, token: nextPage.snapshot } : null;
         setPage(nextPage);
-        setRecentWorkspaces(nextRecent);
         setAllWorkspaces(nextAll.items);
       })
       .catch((err) => {
@@ -143,20 +141,6 @@ export function useWorkspaceLibrary({
     refreshLibrary();
   }, [libraryRevision, refreshLibrary]);
 
-  useEffect(() => {
-    if (!recentlyCreatedWorkspaceId) return;
-    const timeout = window.setTimeout(() => setRecentlyCreatedWorkspaceId(null), 600);
-    return () => window.clearTimeout(timeout);
-  }, [recentlyCreatedWorkspaceId]);
-
-  function switchView(nextView: LibraryView) {
-    if (nextView === view) return;
-    void navigate({
-      to: "/map",
-      search: nextView === "all" ? { view: "all" } : {},
-    });
-  }
-
   async function handleCreateWorkspace(event: FormEvent) {
     event.preventDefault();
     const title = newWorkspaceTitle.trim();
@@ -171,7 +155,6 @@ export function useWorkspaceLibrary({
       pendingWorkspaceCreate.current = draft;
       const workspace = await createWorkspace(title, creatingParentId, draft.id);
       pendingWorkspaceCreate.current = null;
-      setRecentlyCreatedWorkspaceId(workspace.id);
 
       setNewWorkspaceTitle("");
       setCreatingWorkspace(false);
@@ -202,7 +185,6 @@ export function useWorkspaceLibrary({
   function replaceWorkspaceInLists(updated: WorkspaceSummary) {
     const replace = (workspace: WorkspaceSummary) => workspace.id === updated.id ? { ...workspace, ...updated } : workspace;
     setPage((current) => current ? { ...current, items: current.items.map(replace) } : current);
-    setRecentWorkspaces((current) => current.map(replace));
   }
 
   async function saveWorkspaceTitle(workspace: WorkspaceSummary) {
@@ -224,6 +206,7 @@ export function useWorkspaceLibrary({
       setEditingWorkspaceId(null);
       setWorkspaceTitleDraft("");
       workspaceRenameCancelled.current = false;
+      onWorkspaceRenamed?.(workspace.id, renamed.title);
       notifyLibraryChanged();
       showToast({ kind: "success", message: "Workspace renamed." });
     } catch (err) {
@@ -235,10 +218,6 @@ export function useWorkspaceLibrary({
   }
 
   function requestDeleteWorkspace(workspace: WorkspaceSummary) {
-    if (workspace.childCount > 0) {
-      setBlockedDeleteParent(workspace);
-      return;
-    }
     setDeletingWorkspace(workspace);
   }
 
@@ -247,36 +226,23 @@ export function useWorkspaceLibrary({
     const target = deletingWorkspace;
     setDeletingWorkspace(null);
     try {
-      await deleteWorkspace(target.id, target.version);
+      const prepared = beforeDeleteWorkspace ? await beforeDeleteWorkspace(target.id) : true;
+      if (prepared === false) return;
+      const expectedVersion = typeof prepared === "number"
+        ? Math.max(target.version, prepared)
+        : target.version;
+      await deleteWorkspace(target.id, expectedVersion);
       setPage((current) => {
         if (!current) return current;
         const items = current.items.filter((workspace) => workspace.id !== target.id);
         return items.length === current.items.length ? current : { ...current, items, total: Math.max(0, current.total - 1) };
       });
-      setRecentWorkspaces((current) => current.filter((w) => w.id !== target.id));
       if (editingWorkspaceId === target.id) cancelWorkspaceRename();
+      onWorkspaceDeleted?.(target.id);
       notifyLibraryChanged();
       showToast({ kind: "success", message: "Workspace deleted." });
     } catch (err) {
-      if (err instanceof APIError && err.code === "workspace_has_children") {
-        setBlockedDeleteParent(target);
-        return;
-      }
       showToast({ kind: "error", message: errorMessage(err, "Could not delete workspace.") });
-    }
-  }
-
-  async function reparentChildrenToParent(parent: WorkspaceSummary) {
-    try {
-      await reparentWorkspaceChildren(parent.id, parent.parentId ?? null);
-      setBlockedDeleteParent(null);
-      notifyLibraryChanged();
-      showToast({
-        kind: "success",
-        message: parent.parentId ? "Sub-workspaces moved to parent." : "Sub-workspaces moved to top level.",
-      });
-    } catch (err) {
-      showToast({ kind: "error", message: errorMessage(err, "Could not move sub-workspaces.") });
     }
   }
 
@@ -292,31 +258,25 @@ export function useWorkspaceLibrary({
   }
 
   const items = page?.items ?? [];
-  const heading = "Workspace Map";
-  const isLibraryEmpty = !pageLoading && !loadError && page?.total === 0 && recentWorkspaces.length === 0;
+  const heading = "Map";
 
   return {
     view,
     page,
-    recentWorkspaces,
     allWorkspaces,
     pageLoading,
     loadError,
-    isLibraryEmpty,
     creatingWorkspace,
     creatingParentId,
     newWorkspaceTitle,
     createLoading,
-    recentlyCreatedWorkspaceId,
     editingWorkspaceId,
     workspaceTitleDraft,
     savingWorkspaceId,
     deletingWorkspace,
-    blockedDeleteParent,
     movingWorkspace,
     items,
     heading,
-    switchView,
     fetchPage,
     retry: () => void fetchPage(view, 0, false),
     setCreatingWorkspace,
@@ -324,7 +284,6 @@ export function useWorkspaceLibrary({
     setNewWorkspaceTitle,
     setWorkspaceTitleDraft,
     setDeletingWorkspace,
-    setBlockedDeleteParent,
     setMovingWorkspace,
     handleCreateWorkspace,
     beginWorkspaceRename,
@@ -332,7 +291,6 @@ export function useWorkspaceLibrary({
     saveWorkspaceTitle,
     requestDeleteWorkspace,
     confirmDeleteWorkspace,
-    reparentChildrenToParent,
     moveWorkspaceToParent,
     refreshLibrary,
   };

@@ -30,7 +30,8 @@ export const Route = createFileRoute("/workspaces/$workspaceId")({
         listAllWorkspaces({ limit: 50, snapshot: "start" }).catch(() => ({ items: [] })),
       ]);
       const workspaceTitles = Object.fromEntries(allPage.items.map((w) => [w.id, w.title]));
-      return { workspace, workspaceTitles };
+      const workspaceParents = Object.fromEntries(allPage.items.map((w) => [w.id, w.parentId ?? null]));
+      return { workspace, workspaceTitles, workspaceParents };
     },
   },
   component: WorkspaceRoute,
@@ -45,6 +46,7 @@ function WorkspaceRoute() {
     <WorkspacePage
       workspace={data.workspace}
       workspaceTitles={data.workspaceTitles}
+      workspaceParents={data.workspaceParents}
       focusNoteId={search.noteId}
       focusBlockId={search.blockId}
       focusSectionId={search.sectionId}

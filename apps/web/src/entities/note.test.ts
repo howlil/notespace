@@ -97,8 +97,12 @@ test("native duplicates of a Note instance are found; the first live instance ke
   assert.deepEqual(duplicatedNoteInstanceIds([]), []);
 });
 
-test("safe Note links allow internal workspace links, http/https, and mailto while rejecting unsafe schemes", () => {
+test("safe Note links allow internal workspace and card links, http/https, and mailto while rejecting unsafe schemes", () => {
   assert.equal(isSafeNoteLink("/workspaces/ws-1?noteId=note-2"), true);
+  assert.equal(isSafeNoteLink("/cards/note-2"), true);
+  assert.equal(isSafeNoteLink("/cards/note-2?blockId=b1"), true);
+  assert.equal(isSafeNoteLink("/cards/"), false);
+  assert.equal(isSafeNoteLink("/cards/note-2/extra"), false);
   assert.equal(isSafeNoteLink("https://example.com/docs"), true);
   assert.equal(isSafeNoteLink("http://example.com"), true);
   assert.equal(isSafeNoteLink("mailto:team@example.com"), true);

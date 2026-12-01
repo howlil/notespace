@@ -53,11 +53,13 @@ type WorkspaceQuery struct {
 }
 
 type TrashItem struct {
-	ID          string  `json:"id"`
-	ParentID    *string `json:"parentId"`
-	ParentTitle string  `json:"parentTitle,omitempty"`
-	Title       string  `json:"title"`
-	DeletedAt   string  `json:"deletedAt"`
+	ID              string  `json:"id"`
+	ParentID        *string `json:"parentId"`
+	ParentTitle     string  `json:"parentTitle,omitempty"`
+	Title           string  `json:"title"`
+	DeletedAt       string  `json:"deletedAt"`
+	TrashGroupID    string  `json:"trashGroupId,omitempty"`
+	DescendantCount int     `json:"descendantCount,omitempty"`
 }
 
 type CategoryRedirect struct {

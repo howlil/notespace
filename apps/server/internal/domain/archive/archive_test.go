@@ -168,3 +168,99 @@ func TestArchiveDecodesV5ManifestWithoutTags(t *testing.T) {
 		t.Fatalf("unexpected v5 decoded backup: %+v", decoded)
 	}
 }
+
+func TestArchiveV7RoundTripWithMapCanvasNoteKindAndTrashGroup(t *testing.T) {
+	now := "2026-11-27T00:00:00Z"
+	b := sampleBackup()
+	b.Notes = []domain.Note{{
+		ID:            "note-journal",
+		SchemaVersion: domain.NoteSchemaVersion,
+		Kind:          domain.NoteKindJournal,
+		Revision:      1,
+		Document:      json.RawMessage(`{"type":"markdown","text":"# Journal"}`),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}}
+	b.MapCanvas = &domain.CanvasState{
+		Canvas: domain.CanvasSnapshot{
+			Format:  "excalidraw",
+			Version: 1,
+			Data:    json.RawMessage(`{"elements":[{"id":"tile-1","type":"rectangle"}],"appState":{},"files":{}}`),
+		},
+		Version:   2,
+		UpdatedAt: now,
+	}
+	trashed := b.Workspaces[0]
+	trashed.Project.ID = "ws-trashed"
+	trashed.Assets = nil
+	b.Trash = []domain.TrashRecord{{
+		ID:           "ws-trashed",
+		ParentID:     nil,
+		Title:        "Trashed",
+		DeletedAt:    now,
+		TrashGroupID: "ws-trashed",
+		Payload:      trashed,
+	}}
+
+	raw, err := Encode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Notes) != 1 || decoded.Notes[0].Kind != domain.NoteKindJournal {
+		t.Fatalf("decoded note kind = %+v, want journal", decoded.Notes)
+	}
+	if decoded.MapCanvas == nil || decoded.MapCanvas.Version != 2 {
+		t.Fatalf("decoded mapCanvas = %+v, want version 2", decoded.MapCanvas)
+	}
+	if len(decoded.Trash) != 1 || decoded.Trash[0].TrashGroupID != "ws-trashed" {
+		t.Fatalf("decoded trash = %+v, want trashGroupId ws-trashed", decoded.Trash)
+	}
+}
+
+func TestArchiveV6ImportNormalizesNoteKind(t *testing.T) {
+	now := "2026-11-26T00:00:00Z"
+	manifest := Manifest{
+		Format:        domain.LibraryBackupFormat,
+		Version:       6,
+		SchemaVersion: 18,
+		GeneratedAt:   now,
+		Notes: []domain.Note{{
+			ID:            "note-legacy-kind",
+			SchemaVersion: domain.NoteSchemaVersion,
+			Revision:      1,
+			Document:      json.RawMessage(`{"type":"markdown","text":"Plain"}`),
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}},
+		Workspaces: []WorkspaceEnvelope{{
+			Project: sampleBackup().Workspaces[0].Project,
+			Assets:  []Asset{},
+		}},
+		Trash: []TrashRecord{},
+		Blobs: []Blob{},
+	}
+	raw, err := writeArchive(manifest, map[string][]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode v6 failed: %v", err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatalf("Validate v6 failed: %v", err)
+	}
+	if len(decoded.Notes) != 1 || decoded.Notes[0].Kind != domain.NoteKindNote {
+		t.Fatalf("decoded v6 note kind = %+v, want %q", decoded.Notes, domain.NoteKindNote)
+	}
+	if decoded.MapCanvas != nil {
+		t.Fatalf("decoded v6 mapCanvas = %+v, want nil", decoded.MapCanvas)
+	}
+}

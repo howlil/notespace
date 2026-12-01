@@ -1,4 +1,5 @@
 import { fetchTransport, json, request, type HttpTransport } from "./client";
+import { notifyLibraryChanged } from "./library-invalidation";
 
 export type Tag = {
   id: string;
@@ -25,28 +26,48 @@ function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttp
       if (Array.isArray(response)) return response;
       return Array.isArray(response?.tags) ? response.tags : [];
     },
-    createTag: (name) => request<Tag>("/api/tags", {
-      method: "POST",
-      ...json({ name }),
-    }, transport),
-    renameTag: (tagId, name) => request<Tag>(`/api/tags/${encodeURIComponent(tagId)}`, {
-      method: "PATCH",
-      ...json({ name }),
-    }, transport),
-    deleteTag: (tagId) => request<void>(`/api/tags/${encodeURIComponent(tagId)}`, {
-      method: "DELETE",
-    }, transport),
-    assignNoteTag: (noteId, tagId) => request<void>(`/api/notes/${encodeURIComponent(noteId)}/tags`, {
-      method: "POST",
-      ...json({ tagId }),
-    }, transport),
-    removeNoteTag: (noteId, tagId) => request<void>(`/api/notes/${encodeURIComponent(noteId)}/tags/${encodeURIComponent(tagId)}`, {
-      method: "DELETE",
-    }, transport),
-    batchUpdateNoteTags: (noteIds, addTagIds, removeTagIds) => request<void>("/api/notes/batch-tags", {
-      method: "POST",
-      ...json({ noteIds, addTagIds, removeTagIds }),
-    }, transport),
+    createTag: async (name) => {
+      const created = await request<Tag>("/api/tags", {
+        method: "POST",
+        ...json({ name }),
+      }, transport);
+      notifyLibraryChanged();
+      return created;
+    },
+    renameTag: async (tagId, name) => {
+      const renamed = await request<Tag>(`/api/tags/${encodeURIComponent(tagId)}`, {
+        method: "PATCH",
+        ...json({ name }),
+      }, transport);
+      notifyLibraryChanged();
+      return renamed;
+    },
+    deleteTag: async (tagId) => {
+      await request<void>(`/api/tags/${encodeURIComponent(tagId)}`, {
+        method: "DELETE",
+      }, transport);
+      notifyLibraryChanged();
+    },
+    assignNoteTag: async (noteId, tagId) => {
+      await request<void>(`/api/notes/${encodeURIComponent(noteId)}/tags`, {
+        method: "POST",
+        ...json({ tagId }),
+      }, transport);
+      notifyLibraryChanged();
+    },
+    removeNoteTag: async (noteId, tagId) => {
+      await request<void>(`/api/notes/${encodeURIComponent(noteId)}/tags/${encodeURIComponent(tagId)}`, {
+        method: "DELETE",
+      }, transport);
+      notifyLibraryChanged();
+    },
+    batchUpdateNoteTags: async (noteIds, addTagIds, removeTagIds) => {
+      await request<void>("/api/notes/batch-tags", {
+        method: "POST",
+        ...json({ noteIds, addTagIds, removeTagIds }),
+      }, transport);
+      notifyLibraryChanged();
+    },
   };
 }
 

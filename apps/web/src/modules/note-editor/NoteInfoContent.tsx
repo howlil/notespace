@@ -18,6 +18,7 @@ import {
   AsyncStateView,
   Badge,
   Button,
+  EmptyState,
   Skeleton,
   cn,
 } from "../../shared/ui";
@@ -81,9 +82,10 @@ export function NoteInfoContent({
 
   if (!noteId) {
     return (
-      <p className="m-0 rounded-md border border-line bg-canvas px-3 py-4 text-center text-xs text-muted">
-        Select a Note to inspect its Workspace placements and incoming backlinks.
-      </p>
+      <EmptyState
+        compact
+        message="Select a card to inspect its workspaces and incoming backlinks."
+      />
     );
   }
 
@@ -214,7 +216,7 @@ export function NoteInfoContent({
                     onClick={() => onPlaceNote(state.info.noteId)}
                   >
                     <Plus size={11} aria-hidden="true" />
-                    <span>{currentWorkspaceId ? "Place here" : "Place on…"}</span>
+                    <span>{currentWorkspaceId ? "Place here" : "Place"}</span>
                   </Button>
                 )}
                 <span className="text-xs font-medium tabular-nums text-muted">
@@ -224,9 +226,7 @@ export function NoteInfoContent({
             </div>
 
             {state.info.placements.length === 0 ? (
-              <p className="m-0 rounded-md border border-line bg-canvas px-2.5 py-2 text-xs text-muted">
-                Not placed on any Canvas yet.
-              </p>
+              <EmptyState compact message="Not placed in any workspace yet." />
             ) : (
               <div className="grid gap-1">
                 {state.info.placements.map((placement) => {
@@ -254,7 +254,7 @@ export function NoteInfoContent({
                 })}
                 {onlyOnCurrentCanvas && (
                   <p className="m-0 px-2.5 pt-0.5 text-xs text-muted">
-                    Only placed on this Canvas
+                    Only placed in this workspace
                   </p>
                 )}
               </div>
@@ -273,9 +273,7 @@ export function NoteInfoContent({
             </div>
 
             {state.info.backlinks.length === 0 ? (
-              <p className="m-0 rounded-md border border-line bg-canvas px-2.5 py-2 text-xs text-muted">
-                No incoming backlinks yet
-              </p>
+              <EmptyState compact message="No incoming backlinks yet" />
             ) : (
               <div className="grid gap-1">
                 {state.info.backlinks.map((backlink) => {
@@ -288,7 +286,7 @@ export function NoteInfoContent({
                       <button
                         type="button"
                         disabled={!canOpen}
-                        title={canOpen ? undefined : "Unplaced Note — place it on a Canvas to open"}
+                        title={canOpen ? undefined : "Unplaced card — place it in a workspace to open"}
                         className={cn(
                           "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                           canOpen ? "text-ink" : "cursor-not-allowed text-muted opacity-60",
@@ -297,7 +295,7 @@ export function NoteInfoContent({
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium text-ink">
-                            {backlink.label.trim() || "Untitled Note"}
+                            {backlink.label.trim() || "Untitled card"}
                           </span>
                           {backlink.excerpt ? (
                             <span className="block truncate text-2xs text-muted">
@@ -305,7 +303,7 @@ export function NoteInfoContent({
                             </span>
                           ) : (
                             <span className="block truncate text-2xs text-muted">
-                              {backlink.workspaceTitle.trim() || (backlink.workspaceId ? "Workspace" : "Unplaced Note")}
+                              {backlink.workspaceTitle.trim() || (backlink.workspaceId ? "Workspace" : "Unplaced card")}
                             </span>
                           )}
                         </span>
@@ -342,9 +340,7 @@ export function NoteInfoContent({
             </div>
 
             {(state.info.outgoing ?? []).length === 0 ? (
-              <p className="m-0 rounded-md border border-line bg-canvas px-2.5 py-2 text-xs text-muted">
-                No outgoing links yet
-              </p>
+              <EmptyState compact message="No outgoing links yet" />
             ) : (
               <div className="grid gap-1">
                 {(state.info.outgoing ?? []).map((ref) => {
@@ -366,7 +362,7 @@ export function NoteInfoContent({
                       >
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium text-ink">
-                            {ref.label.trim() || "Untitled Note"}
+                            {ref.label.trim() || "Untitled card"}
                           </span>
                           {ref.excerpt && (
                             <span className="block truncate text-2xs text-muted">

@@ -407,7 +407,7 @@ func TestVersionedTrashRejectsStaleDelete(t *testing.T) {
 	}
 }
 
-func TestDeleteParentBlockedByChildWorkspace(t *testing.T) {
+func TestTrashParentCascadesSubtreeAndRestores(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(ctx, filepath.Join(t.TempDir(), "parent-child-trash.db"))
 	if err != nil {
@@ -422,14 +422,78 @@ func TestDeleteParentBlockedByChildWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrashWorkspace(ctx, parent.ID, parent.Version); !errors.Is(err, domain.ErrWorkspaceHasChildren) {
-		t.Fatalf("nonempty parent delete error = %v, want ErrWorkspaceHasChildren", err)
-	}
-	if err := store.TrashWorkspace(ctx, child.ID, child.Version); err != nil {
+	grandchild, err := store.CreateWorkspace(ctx, "Leaf workspace", &child.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	card, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindJournal,
+		Document: json.RawMessage(`{"type":"markdown","text":"# Survival"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if err := store.TrashWorkspace(ctx, parent.ID, parent.Version); err != nil {
-		t.Fatalf("empty parent delete error = %v", err)
+		t.Fatalf("cascade trash parent error = %v", err)
+	}
+	for _, id := range []string{parent.ID, child.ID, grandchild.ID} {
+		if _, err := store.GetWorkspace(ctx, id); !errors.Is(err, domain.ErrWorkspaceNotFound) {
+			t.Fatalf("trashed workspace %s still live: %v", id, err)
+		}
+	}
+	if _, err := store.GetNote(ctx, card.ID); err != nil {
+		t.Fatalf("card should survive workspace cascade trash: %v", err)
+	}
+
+	trashItems, err := store.ListTrash(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trashItems) != 3 {
+		t.Fatalf("trash items = %d, want 3", len(trashItems))
+	}
+	for _, item := range trashItems {
+		if item.TrashGroupID != parent.ID {
+			t.Fatalf("item %s trashGroupId = %q, want %q", item.ID, item.TrashGroupID, parent.ID)
+		}
+		if item.ID == parent.ID && item.DescendantCount != 2 {
+			t.Fatalf("parent descendantCount = %d, want 2", item.DescendantCount)
+		}
+		if item.ID == child.ID && item.DescendantCount != 1 {
+			t.Fatalf("child descendantCount = %d, want 1", item.DescendantCount)
+		}
+	}
+
+	restored, err := store.RestoreTrashedWorkspace(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.RestoredToRoot {
+		t.Fatalf("root restore should not set RestoredToRoot")
+	}
+	gotChild, err := store.GetWorkspace(ctx, child.ID)
+	if err != nil || gotChild.ParentID == nil || *gotChild.ParentID != parent.ID {
+		t.Fatalf("restored child = %+v, err=%v", gotChild, err)
+	}
+	gotGrandchild, err := store.GetWorkspace(ctx, grandchild.ID)
+	if err != nil || gotGrandchild.ParentID == nil || *gotGrandchild.ParentID != child.ID {
+		t.Fatalf("restored grandchild = %+v, err=%v", gotGrandchild, err)
+	}
+
+	// Re-trash and permanently delete subtree.
+	if err := store.TrashWorkspace(ctx, parent.ID, restored.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteTrashedWorkspace(ctx, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	remainingTrash, err := store.ListTrash(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remainingTrash) != 0 {
+		t.Fatalf("remaining trash = %d, want 0", len(remainingTrash))
 	}
 }
 

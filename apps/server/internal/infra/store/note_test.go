@@ -494,3 +494,897 @@ func TestCanvasNoteTrashLifecycle(t *testing.T) {
 		t.Fatalf("note after permanent delete = %v, want ErrNotFound", err)
 	}
 }
+
+func TestListNotesKindFilter(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "notes-kind-filter.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, tc := range []struct {
+		kind string
+		text string
+	}{
+		{kind: domain.NoteKindNote, text: "Plain note"},
+		{kind: domain.NoteKindJournal, text: "Daily journal"},
+		{kind: domain.NoteKindSource, text: "PDF source"},
+		{kind: domain.NoteKindHighlight, text: "Key highlight"},
+	} {
+		if _, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+			Kind:     tc.kind,
+			Document: mdDoc(tc.text),
+		}); err != nil {
+			t.Fatalf("CreateNote(%q): %v", tc.kind, err)
+		}
+	}
+
+	for _, kind := range []string{domain.NoteKindJournal, domain.NoteKindSource, domain.NoteKindHighlight} {
+		res, err := store.ListNotes(ctx, domain.NoteListQuery{Kind: kind, Limit: 50})
+		if err != nil {
+			t.Fatalf("ListNotes(Kind=%q): %v", kind, err)
+		}
+		if res.Total != 1 || len(res.Notes) != 1 || res.Notes[0].Kind != kind {
+			t.Fatalf("ListNotes(Kind=%q) = %+v, want 1 note of kind %q", kind, res, kind)
+		}
+	}
+
+	allRes, err := store.ListNotes(ctx, domain.NoteListQuery{Kind: "all", Limit: 50})
+	if err != nil {
+		t.Fatalf("ListNotes(Kind=all): %v", err)
+	}
+	if allRes.Total != 4 || len(allRes.Notes) != 4 {
+		t.Fatalf("ListNotes(Kind=all) = %+v, want 4 notes", allRes)
+	}
+
+	if _, err := store.ListNotes(ctx, domain.NoteListQuery{Kind: "invalid-kind"}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("ListNotes(Kind=invalid-kind) error = %v, want ErrNoteInvalid", err)
+	}
+}
+
+func TestNoteRevisionHistoryAndRestore(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "note-revisions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	created, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: mdDoc("# Initial Title\nFirst body"),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	revisions, err := store.ListNoteRevisions(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("ListNoteRevisions(empty): %v", err)
+	}
+	if len(revisions) != 0 {
+		t.Fatalf("initial revisions = %d, want 0", len(revisions))
+	}
+
+	updated1, err := store.UpdateNote(ctx, created.ID, domain.UpdateNoteRequest{
+		Document:         mdDoc("# Second Title\nSecond body"),
+		ExpectedRevision: created.Revision,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNote 1: %v", err)
+	}
+	updated2, err := store.UpdateNote(ctx, created.ID, domain.UpdateNoteRequest{
+		Document:         mdDoc("# Third Title\nThird body"),
+		ExpectedRevision: updated1.Revision,
+	})
+	if err != nil {
+		t.Fatalf("UpdateNote 2: %v", err)
+	}
+
+	revisions, err = store.ListNoteRevisions(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("ListNoteRevisions: %v", err)
+	}
+	if len(revisions) != 2 {
+		t.Fatalf("revisions len = %d, want 2", len(revisions))
+	}
+	if revisions[0].Revision != 2 || revisions[0].Label != "Second Title" {
+		t.Fatalf("revisions[0] = %+v, want revision 2 / Second Title", revisions[0])
+	}
+	if revisions[1].Revision != 1 || revisions[1].Label != "Initial Title" {
+		t.Fatalf("revisions[1] = %+v, want revision 1 / Initial Title", revisions[1])
+	}
+
+	restored, err := store.RestoreNoteRevision(ctx, created.ID, revisions[1].ID)
+	if err != nil {
+		t.Fatalf("RestoreNoteRevision: %v", err)
+	}
+	if restored.Revision != updated2.Revision+1 {
+		t.Fatalf("restored revision = %d, want %d", restored.Revision, updated2.Revision+1)
+	}
+	if string(restored.Document) != string(created.Document) {
+		t.Fatalf("restored document = %s, want %s", restored.Document, created.Document)
+	}
+
+	afterRestore, err := store.ListNoteRevisions(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("ListNoteRevisions after restore: %v", err)
+	}
+	if len(afterRestore) != 3 {
+		t.Fatalf("revisions len after restore = %d, want 3", len(afterRestore))
+	}
+	if afterRestore[0].Revision != updated2.Revision || afterRestore[0].Label != "Third Title" {
+		t.Fatalf("pre-restore snapshot = %+v, want revision %d / Third Title", afterRestore[0], updated2.Revision)
+	}
+
+	// Restore is reversible: restoring the pre-restore snapshot brings back Third Title.
+	reverted, err := store.RestoreNoteRevision(ctx, created.ID, afterRestore[0].ID)
+	if err != nil {
+		t.Fatalf("RestoreNoteRevision (reverse): %v", err)
+	}
+	if string(reverted.Document) != string(updated2.Document) {
+		t.Fatalf("reverted document = %s, want %s", reverted.Document, updated2.Document)
+	}
+}
+
+func TestNoteHighlightsCRUDAndCascade(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "note-highlights.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	source, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Paper Title\nSource body"),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote source: %v", err)
+	}
+
+	emptyList, err := store.ListNoteHighlights(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("ListNoteHighlights empty: %v", err)
+	}
+	if len(emptyList) != 0 {
+		t.Fatalf("emptyList len = %d, want 0", len(emptyList))
+	}
+
+	// Text highlight (default color -> yellow)
+	textRes, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:       "text",
+		Page:       3,
+		Rects:      []domain.NoteHighlightRect{{X: 0.1, Y: 0.2, Width: 0.5, Height: 0.04}},
+		Quote:      "Important claim",
+		Annotation: "Check methodology",
+	})
+	if err != nil {
+		t.Fatalf("CreateNoteHighlight text: %v", err)
+	}
+	if textRes.Highlight.Color != "yellow" {
+		t.Fatalf("default color = %q, want yellow", textRes.Highlight.Color)
+	}
+	if textRes.Note.Kind != domain.NoteKindHighlight || textRes.Note.Revision != 1 {
+		t.Fatalf("highlight note = %+v, want kind=highlight revision=1", textRes.Note)
+	}
+	if !strings.Contains(string(textRes.Note.Document), "> Important claim") ||
+		!strings.Contains(string(textRes.Note.Document), "Check methodology") ||
+		!strings.Contains(string(textRes.Note.Document), "Source: [Paper Title · p. 3](/cards/"+source.ID+"?page=3&highlightId="+textRes.Highlight.ID+")") {
+		t.Fatalf("unexpected text highlight document: %s", textRes.Note.Document)
+	}
+
+	// Area highlight
+	areaRes, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:         "area",
+		Color:        "blue",
+		Page:         1,
+		Rects:        []domain.NoteHighlightRect{{X: 0.2, Y: 0.3, Width: 0.4, Height: 0.2}},
+		CropAssetSrc: "/api/notes/src/assets/crop.png",
+	})
+	if err != nil {
+		t.Fatalf("CreateNoteHighlight area: %v", err)
+	}
+	if !strings.Contains(string(areaRes.Note.Document), "![Area highlight](/api/notes/src/assets/crop.png)") ||
+		!strings.Contains(string(areaRes.Note.Document), "Source: [Paper Title · p. 1](/cards/"+source.ID+"?page=1&highlightId="+areaRes.Highlight.ID+")") {
+		t.Fatalf("unexpected area highlight document: %s", areaRes.Note.Document)
+	}
+
+	// Timestamp highlight
+	tsRes, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:             "timestamp",
+		Color:            "green",
+		TimestampSeconds: 42.5,
+		Quote:            "Key moment",
+	})
+	if err != nil {
+		t.Fatalf("CreateNoteHighlight timestamp: %v", err)
+	}
+	if !strings.Contains(string(tsRes.Note.Document), "Source: [Paper Title](/cards/"+source.ID+"?t=42.5&highlightId="+tsRes.Highlight.ID+")") {
+		t.Fatalf("unexpected timestamp highlight document: %s", tsRes.Note.Document)
+	}
+
+	// Validation checks
+	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{Kind: "bogus"}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("invalid kind err = %v, want ErrNoteInvalid", err)
+	}
+	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{Kind: "text", Color: "red"}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("invalid color err = %v, want ErrNoteInvalid", err)
+	}
+	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:  "text",
+		Rects: []domain.NoteHighlightRect{{X: 1.5, Y: 0.1, Width: 0.2, Height: 0.2}},
+	}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("invalid rect err = %v, want ErrNoteInvalid", err)
+	}
+	if _, err := store.CreateNoteHighlight(ctx, "missing-note", domain.CreateNoteHighlightRequest{Kind: "text"}); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("missing source err = %v, want ErrNoteNotFound", err)
+	}
+
+	// Ordering: page 0 (ts 42.5), page 1 (area), page 3 (text)
+	list, err := store.ListNoteHighlights(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("ListNoteHighlights: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("list len = %d, want 3", len(list))
+	}
+	if list[0].ID != tsRes.Highlight.ID || list[1].ID != areaRes.Highlight.ID || list[2].ID != textRes.Highlight.ID {
+		t.Fatalf("unexpected order: %+v", list)
+	}
+	if list[2].Label == "" || list[2].Excerpt == "" {
+		t.Fatalf("expected derived Label and Excerpt, got %+v", list[2])
+	}
+
+	// Delete one highlight
+	if err := store.DeleteNoteHighlight(ctx, source.ID, areaRes.Highlight.ID); err != nil {
+		t.Fatalf("DeleteNoteHighlight: %v", err)
+	}
+	if err := store.DeleteNoteHighlight(ctx, source.ID, areaRes.Highlight.ID); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("repeat DeleteNoteHighlight err = %v, want ErrNoteNotFound", err)
+	}
+
+	// Cascade on source note deletion
+	if err := store.TrashNote(ctx, source.ID); err != nil {
+		t.Fatalf("TrashNote: %v", err)
+	}
+	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{Kind: "text"}); !errors.Is(err, domain.ErrNoteTrashed) {
+		t.Fatalf("trashed source err = %v, want ErrNoteTrashed", err)
+	}
+	if err := store.DeleteTrashedNote(ctx, source.ID); err != nil {
+		t.Fatalf("DeleteTrashedNote: %v", err)
+	}
+
+	var remaining int
+	if err := store.db.ReadPool().QueryRowContext(ctx, `SELECT COUNT(*) FROM note_highlights WHERE source_note_id=?`, source.ID).Scan(&remaining); err != nil {
+		t.Fatalf("count remaining highlights: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("remaining highlights after cascade = %d, want 0", remaining)
+	}
+}
+
+func TestUpdateNoteHighlight(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "note-highlights-update.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	source, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# PDF Manual\nDetails"),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote source: %v", err)
+	}
+
+	otherSource, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Other Source"),
+	})
+	if err != nil {
+		t.Fatalf("CreateNote otherSource: %v", err)
+	}
+
+	created, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:  "text",
+		Color: "yellow",
+		Page:  4,
+		Rects: []domain.NoteHighlightRect{{X: 0.1, Y: 0.25, Width: 0.4, Height: 0.05}},
+		Quote: "Deep link highlight",
+	})
+	if err != nil {
+		t.Fatalf("CreateNoteHighlight: %v", err)
+	}
+	wantLink := "/cards/" + source.ID + "?page=4&highlightId=" + created.Highlight.ID
+	if !strings.Contains(string(created.Note.Document), "Source: [PDF Manual · p. 4]("+wantLink+")") {
+		t.Fatalf("highlight document missing deep link %q: %s", wantLink, created.Note.Document)
+	}
+
+	// Page 0 omits "· p. 0" while keeping highlightId in link
+	pageZero, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:  "text",
+		Quote: "No page number",
+	})
+	if err != nil {
+		t.Fatalf("CreateNoteHighlight page 0: %v", err)
+	}
+	wantZeroLink := "Source: [PDF Manual](/cards/" + source.ID + "?page=0&highlightId=" + pageZero.Highlight.ID + ")"
+	if !strings.Contains(string(pageZero.Note.Document), wantZeroLink) {
+		t.Fatalf("page 0 highlight document missing %q: %s", wantZeroLink, pageZero.Note.Document)
+	}
+
+	// Valid color update
+	updated, err := store.UpdateNoteHighlight(ctx, source.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{
+		Color: "purple",
+	})
+	if err != nil {
+		t.Fatalf("UpdateNoteHighlight: %v", err)
+	}
+	if updated.ID != created.Highlight.ID ||
+		updated.SourceNoteID != source.ID ||
+		updated.HighlightNoteID != created.Highlight.HighlightNoteID ||
+		updated.Color != "purple" ||
+		updated.Page != 4 ||
+		len(updated.Rects) != 1 ||
+		updated.Quote != "Deep link highlight" ||
+		updated.Label == "" ||
+		updated.Excerpt == "" {
+		t.Fatalf("unexpected updated highlight: %+v", updated)
+	}
+
+	// Verify persisted via ListNoteHighlights
+	list, err := store.ListNoteHighlights(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("ListNoteHighlights: %v", err)
+	}
+	foundUpdated := false
+	for _, item := range list {
+		if item.ID == created.Highlight.ID {
+			foundUpdated = true
+			if item.Color != "purple" {
+				t.Fatalf("persisted color = %q, want purple", item.Color)
+			}
+		}
+	}
+	if !foundUpdated {
+		t.Fatalf("updated highlight %q not found in list: %+v", created.Highlight.ID, list)
+	}
+
+	// Invalid color
+	if _, err := store.UpdateNoteHighlight(ctx, source.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: "red"}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("invalid color err = %v, want ErrNoteInvalid", err)
+	}
+	if _, err := store.UpdateNoteHighlight(ctx, source.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: ""}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("empty color err = %v, want ErrNoteInvalid", err)
+	}
+
+	// Invalid IDs
+	if _, err := store.UpdateNoteHighlight(ctx, "", created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: "blue"}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("invalid sourceNoteID err = %v, want ErrNoteInvalid", err)
+	}
+	if _, err := store.UpdateNoteHighlight(ctx, source.ID, "", domain.UpdateNoteHighlightRequest{Color: "blue"}); !errors.Is(err, domain.ErrNoteInvalid) {
+		t.Fatalf("invalid highlightID err = %v, want ErrNoteInvalid", err)
+	}
+
+	// Missing highlight ID or mismatched source note ID
+	if _, err := store.UpdateNoteHighlight(ctx, source.ID, "missing-highlight", domain.UpdateNoteHighlightRequest{Color: "blue"}); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("missing highlight err = %v, want ErrNoteNotFound", err)
+	}
+	if _, err := store.UpdateNoteHighlight(ctx, otherSource.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: "blue"}); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("wrong source note err = %v, want ErrNoteNotFound", err)
+	}
+}
+
+func TestUpdateCanvasReconcilesNoteInstancesUndoRedoAndTrash(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "canvas-reconcile.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.CreateWorkspace(ctx, "Reconcile Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type sceneItem struct {
+		elementID  string
+		noteID     string
+		instanceID string
+		deleted    bool
+		compact    *bool
+		x, y, w, h float64
+	}
+	buildScene := func(items ...sceneItem) domain.CanvasSnapshot {
+		elements := make([]any, 0, len(items))
+		for _, it := range items {
+			ref := map[string]any{
+				"noteId":     it.noteID,
+				"instanceId": it.instanceID,
+			}
+			if it.compact != nil {
+				ref["compact"] = *it.compact
+			}
+			elements = append(elements, map[string]any{
+				"id":        it.elementID,
+				"isDeleted": it.deleted,
+				"x":         it.x,
+				"y":         it.y,
+				"width":     it.w,
+				"height":    it.h,
+				"customData": map[string]any{
+					"notespaceNote": ref,
+				},
+			})
+		}
+		data, _ := json.Marshal(map[string]any{
+			"elements": elements,
+			"appState": map[string]any{},
+			"files":    map[string]any{},
+		})
+		return domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: data}
+	}
+
+	itemA := sceneItem{elementID: "el-a", noteID: "note-a", instanceID: "inst-a", x: 10, y: 20, w: 320, h: 180}
+	itemB := sceneItem{elementID: "el-b", noteID: "note-b", instanceID: "inst-b", x: 400, y: 20, w: 320, h: 180}
+	itemC := sceneItem{elementID: "el-c", noteID: "note-c", instanceID: "inst-c", x: 780, y: 20, w: 320, h: 180}
+	itemD := sceneItem{elementID: "el-d", noteID: "note-d", instanceID: "inst-d", x: 1160, y: 20, w: 320, h: 180}
+
+	resA, err := st.CreateNoteInstance(ctx, ws.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-a", ClientNoteID: itemA.noteID, ClientInstanceID: itemA.instanceID, ElementID: itemA.elementID,
+		ExpectedCanvasVersion: ws.CanvasVersion, Document: mdDoc("# Active Alpha\n\nquicksilver payload"),
+		Canvas: buildScene(itemA), X: itemA.x, Y: itemA.y, Width: itemA.w, Height: itemA.h,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB, err := st.CreateNoteInstance(ctx, ws.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-b", ClientNoteID: itemB.noteID, ClientInstanceID: itemB.instanceID, ElementID: itemB.elementID,
+		ExpectedCanvasVersion: resA.Canvas.Version, Document: mdDoc("# Active Beta\n\nsteady anchor"),
+		Canvas: buildScene(itemA, itemB), X: itemB.x, Y: itemB.y, Width: itemB.w, Height: itemB.h,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resC, err := st.CreateNoteInstance(ctx, ws.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-c", ClientNoteID: itemC.noteID, ClientInstanceID: itemC.instanceID, ElementID: itemC.elementID,
+		ExpectedCanvasVersion: resB.Canvas.Version, Document: mdDoc("# Soon Trashed\n\nvanishing card"),
+		Canvas: buildScene(itemA, itemB, itemC), X: itemC.x, Y: itemC.y, Width: itemC.w, Height: itemC.h,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resD, err := st.CreateNoteInstance(ctx, ws.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-d", ClientNoteID: itemD.noteID, ClientInstanceID: itemD.instanceID, ElementID: itemD.elementID,
+		ExpectedCanvasVersion: resC.Canvas.Version, Document: mdDoc("# Soon Purged\n\npermanently gone"),
+		Canvas: buildScene(itemA, itemB, itemC, itemD), X: itemD.x, Y: itemD.y, Width: itemD.w, Height: itemD.h,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm search index so note-a is indexed as placed in ws.
+	initialHits, err := st.Search(ctx, "quicksilver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initialHits) != 1 || initialHits[0].NoteID != itemA.noteID || initialHits[0].WorkspaceID != ws.ID || initialHits[0].InstanceID != itemA.instanceID {
+		t.Fatalf("initial search hits = %+v, want placed note-a", initialHits)
+	}
+
+	// Trash note-c (element still live on canvas -> PlacementCount stays 1), and trash+purge note-d.
+	if err := st.TrashNote(ctx, itemC.noteID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TrashNote(ctx, itemD.noteID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteTrashedNote(ctx, itemD.noteID); err != nil {
+		t.Fatal(err)
+	}
+
+	trashedBefore, err := st.ListTrashedNotes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trashedBefore) != 1 || trashedBefore[0].ID != itemC.noteID || trashedBefore[0].PlacementCount != 1 {
+		t.Fatalf("trashed notes before canvas delete = %+v, want note-c with placementCount=1", trashedBefore)
+	}
+
+	// Canvas Undo / delete marks note-a and note-c elements as isDeleted: true (note-d already purged).
+	itemADeleted := itemA
+	itemADeleted.deleted = true
+	itemCDeleted := itemC
+	itemCDeleted.deleted = true
+	itemDDeleted := itemD
+	itemDDeleted.deleted = true
+
+	afterUndo, err := st.UpdateCanvas(ctx, ws.ID, domain.CanvasUpdate{
+		Canvas:  buildScene(itemADeleted, itemB, itemCDeleted, itemDDeleted),
+		Version: resD.Canvas.Version,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify canvas_note_instances pruned note-a and note-c while keeping note-b.
+	var instCount int
+	if err := st.db.ReadPool().QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_note_instances WHERE workspace_id=?`, ws.ID).Scan(&instCount); err != nil {
+		t.Fatal(err)
+	}
+	if instCount != 1 {
+		t.Fatalf("canvas_note_instances count after undo = %d, want 1", instCount)
+	}
+
+	// ListNotes reports note-a with PlacementCount 0 and returns it under Unplaced.
+	allNotes, err := st.ListNotes(ctx, domain.NoteListQuery{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryByID := map[string]domain.NoteSummary{}
+	for _, n := range allNotes.Notes {
+		summaryByID[n.ID] = n
+	}
+	if sA, ok := summaryByID[itemA.noteID]; !ok || sA.PlacementCount != 0 || len(sA.WorkspaceIDs) != 0 {
+		t.Fatalf("note-a summary after undo = %+v (ok=%v), want placementCount=0", sA, ok)
+	}
+	if sB, ok := summaryByID[itemB.noteID]; !ok || sB.PlacementCount != 1 {
+		t.Fatalf("note-b summary after undo = %+v (ok=%v), want placementCount=1", sB, ok)
+	}
+
+	unplaced, err := st.ListNotes(ctx, domain.NoteListQuery{Unplaced: true, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unplaced.Notes) != 1 || unplaced.Notes[0].ID != itemA.noteID {
+		t.Fatalf("unplaced notes after undo = %+v, want [note-a]", unplaced.Notes)
+	}
+
+	// GetNoteInfo for note-a has 0 placements.
+	infoAfterUndo, err := st.GetNoteInfo(ctx, itemA.noteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infoAfterUndo.Placements) != 0 {
+		t.Fatalf("note-a placements after undo = %+v, want empty", infoAfterUndo.Placements)
+	}
+
+	// ListTrashedNotes now reports note-c with PlacementCount 0.
+	trashedAfterUndo, err := st.ListTrashedNotes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trashedAfterUndo) != 1 || trashedAfterUndo[0].ID != itemC.noteID || trashedAfterUndo[0].PlacementCount != 0 {
+		t.Fatalf("trashed notes after undo = %+v, want note-c placementCount=0", trashedAfterUndo)
+	}
+
+	// Search must have invalidated note-a's meta BEFORE pruning and now report note-a as unplaced.
+	searchAfterUndo, err := st.Search(ctx, "quicksilver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchAfterUndo) != 1 || searchAfterUndo[0].NoteID != itemA.noteID || searchAfterUndo[0].WorkspaceID != "" || searchAfterUndo[0].InstanceID != "" {
+		t.Fatalf("search after undo = %+v, want unplaced note-a", searchAfterUndo)
+	}
+
+	// Canvas Redo restores note-a, note-c (trashed), and note-d (deleted) elements back to isDeleted: false.
+	compactTrue := true
+	itemARedo := itemA
+	itemARedo.x = 120
+	itemARedo.y = 140
+	itemARedo.compact = &compactTrue
+
+	if _, err := st.UpdateCanvas(ctx, ws.ID, domain.CanvasUpdate{
+		Canvas:  buildScene(itemARedo, itemB, itemC, itemD),
+		Version: afterUndo.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active note-a placement is restored with updated geometry and compact flag.
+	infoAfterRedo, err := st.GetNoteInfo(ctx, itemA.noteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infoAfterRedo.Placements) != 1 || infoAfterRedo.Placements[0].InstanceID != itemA.instanceID || !infoAfterRedo.Placements[0].Compact {
+		t.Fatalf("note-a placements after redo = %+v, want restored compact placement", infoAfterRedo.Placements)
+	}
+	searchAfterRedo, err := st.Search(ctx, "quicksilver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchAfterRedo) != 1 || searchAfterRedo[0].WorkspaceID != ws.ID || searchAfterRedo[0].InstanceID != itemA.instanceID {
+		t.Fatalf("search after redo = %+v, want placed note-a in ws", searchAfterRedo)
+	}
+
+	// Trashed note-c and permanently deleted note-d must NOT have placement rows re-inserted.
+	trashedAfterRedo, err := st.ListTrashedNotes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trashedAfterRedo) != 1 || trashedAfterRedo[0].ID != itemC.noteID || trashedAfterRedo[0].PlacementCount != 0 {
+		t.Fatalf("trashed notes after redo = %+v, want note-c placementCount=0", trashedAfterRedo)
+	}
+	var nonActiveInstances int
+	if err := st.db.ReadPool().QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_note_instances WHERE note_id IN (?,?)`, itemC.noteID, itemD.noteID).Scan(&nonActiveInstances); err != nil {
+		t.Fatal(err)
+	}
+	if nonActiveInstances != 0 {
+		t.Fatalf("redo recreated instances for trashed/deleted notes = %d, want 0", nonActiveInstances)
+	}
+}
+
+func TestDeleteNoteHighlightTrashesNoteAndClearsBacklinkAndSearch(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "highlight-delete-clean.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	source, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Distributed Paper\n\nMain thesis"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := st.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
+		Kind:       "text",
+		Page:       2,
+		Rects:      []domain.NoteHighlightRect{{X: 0.1, Y: 0.2, Width: 0.4, Height: 0.05}},
+		Quote:      "ephemeron consensus quote",
+		Annotation: "highlight annotation",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Before delete: backlink exists on source, highlight appears in ListNotes and Search.
+	infoBefore, err := st.GetNoteInfo(ctx, source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infoBefore.Backlinks) != 1 || infoBefore.Backlinks[0].NoteID != created.Note.ID {
+		t.Fatalf("backlinks before delete = %+v, want highlight note %q", infoBefore.Backlinks, created.Note.ID)
+	}
+	hitsBefore, err := st.Search(ctx, "ephemeron")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hitsBefore) != 1 || hitsBefore[0].NoteID != created.Note.ID {
+		t.Fatalf("search before delete = %+v, want highlight note", hitsBefore)
+	}
+
+	// Delete the highlight.
+	if err := st.DeleteNoteHighlight(ctx, source.ID, created.Highlight.ID); err != nil {
+		t.Fatalf("DeleteNoteHighlight: %v", err)
+	}
+
+	// Linked highlight note is soft-trashed, outgoing refs cleared, backlink gone, excluded from ListNotes & Search.
+	hlNote, err := st.GetNote(ctx, created.Note.ID)
+	if err != nil {
+		t.Fatalf("GetNote(highlight): %v", err)
+	}
+	if hlNote.DeletedAt == "" {
+		t.Fatalf("expected highlight note to be soft-trashed, got %+v", hlNote)
+	}
+
+	infoAfter, err := st.GetNoteInfo(ctx, source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infoAfter.Backlinks) != 0 {
+		t.Fatalf("backlinks after highlight delete = %+v, want empty", infoAfter.Backlinks)
+	}
+
+	var refCount int
+	if err := st.db.ReadPool().QueryRowContext(ctx, `SELECT COUNT(*) FROM note_references WHERE source_note_id=?`, created.Note.ID).Scan(&refCount); err != nil {
+		t.Fatal(err)
+	}
+	if refCount != 0 {
+		t.Fatalf("highlight outgoing note_references count = %d, want 0", refCount)
+	}
+
+	listed, err := st.ListNotes(ctx, domain.NoteListQuery{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range listed.Notes {
+		if n.ID == created.Note.ID {
+			t.Fatalf("deleted highlight note still returned by ListNotes: %+v", n)
+		}
+	}
+
+	hitsAfter, err := st.Search(ctx, "ephemeron")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hitsAfter) != 0 {
+		t.Fatalf("search hits after highlight delete = %+v, want 0", hitsAfter)
+	}
+}
+
+func TestTrashNoteClearsReferencesAndExcludesRelatedIntermediaries(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "trash-related-clean.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	board, err := st.CreateWorkspace(ctx, "Focus Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateWorkspace(ctx, "Remote Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeScene := func(items ...[3]string) domain.CanvasSnapshot {
+		elements := make([]any, 0, len(items))
+		for _, item := range items {
+			elements = append(elements, map[string]any{
+				"id": item[0], "isDeleted": false, "x": 10, "y": 20, "width": 320, "height": 180,
+				"customData": map[string]any{"notespaceNote": map[string]any{
+					"noteId": item[1], "instanceId": item[2],
+				}},
+			})
+		}
+		data, _ := json.Marshal(map[string]any{"elements": elements, "appState": map[string]any{}, "files": map[string]any{}})
+		return domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: data}
+	}
+
+	anchor, err := st.CreateNoteInstance(ctx, board.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-anchor", ClientNoteID: "note-anchor", ClientInstanceID: "inst-anchor", ElementID: "el-anchor",
+		ExpectedCanvasVersion: board.CanvasVersion, Document: mdDoc("# Anchor"),
+		Canvas: makeScene([3]string{"el-anchor", "note-anchor", "inst-anchor"}),
+		X:      10, Y: 20, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intermediary, err := st.CreateNoteInstance(ctx, board.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-inter", ClientNoteID: "note-inter", ClientInstanceID: "inst-inter", ElementID: "el-inter",
+		ExpectedCanvasVersion: anchor.Canvas.Version,
+		Document:              mdDoc("# Intermediary soliloquy\n\nLinks [out](/workspaces/" + other.ID + "?noteId=note-out)"),
+		Canvas:                makeScene([3]string{"el-anchor", "note-anchor", "inst-anchor"}, [3]string{"el-inter", "note-inter", "inst-inter"}),
+		X:                     400, Y: 20, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outNote, err := st.CreateNoteInstance(ctx, other.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-out", ClientNoteID: "note-out", ClientInstanceID: "inst-out", ElementID: "el-out",
+		ExpectedCanvasVersion: other.CanvasVersion, Document: mdDoc("# Outgoing Target"),
+		Canvas: makeScene([3]string{"el-out", "note-out", "inst-out"}),
+		X:      10, Y: 20, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inNote, err := st.CreateNoteInstance(ctx, other.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-in", ClientNoteID: "note-in", ClientInstanceID: "inst-in", ElementID: "el-in",
+		ExpectedCanvasVersion: outNote.Canvas.Version,
+		Document:              mdDoc("# Incoming Source\n\nPoints to [inter](/workspaces/" + board.ID + "?noteId=note-inter)"),
+		Canvas:                makeScene([3]string{"el-out", "note-out", "inst-out"}, [3]string{"el-in", "note-in", "inst-in"}),
+		X:                     400, Y: 20, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taggedPeer, err := st.CreateNoteInstance(ctx, other.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-tag", ClientNoteID: "note-tag-peer", ClientInstanceID: "inst-tag", ElementID: "el-tag",
+		ExpectedCanvasVersion: inNote.Canvas.Version, Document: mdDoc("# Tagged Peer"),
+		Canvas: makeScene([3]string{"el-out", "note-out", "inst-out"}, [3]string{"el-in", "note-in", "inst-in"}, [3]string{"el-tag", "note-tag-peer", "inst-tag"}),
+		X:      780, Y: 20, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tag, err := st.CreateTag(ctx, "BridgeTag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BatchUpdateNoteTags(ctx, domain.BatchNoteTagsRequest{
+		NoteIDs:   []string{intermediary.Note.ID, taggedPeer.Note.ID},
+		AddTagIDs: []string{tag.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm search index and verify pre-trash related results.
+	if hits, err := st.Search(ctx, "soliloquy"); err != nil || len(hits) != 1 {
+		t.Fatalf("pre-trash search = %+v, err=%v", hits, err)
+	}
+	relBefore, err := st.ListNotes(ctx, domain.NoteListQuery{
+		Scope:          "related",
+		WorkspaceID:    board.ID,
+		SelectedNoteID: anchor.Note.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relBefore.Notes) != 4 {
+		t.Fatalf("related before trash = %+v, want 4 notes", relBefore.Notes)
+	}
+
+	// Trash the intermediary note.
+	if err := st.TrashNote(ctx, intermediary.Note.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Outgoing references and search meta for the trashed note are cleared.
+	var refCount int
+	if err := st.db.ReadPool().QueryRowContext(ctx, `SELECT COUNT(*) FROM note_references WHERE source_note_id=?`, intermediary.Note.ID).Scan(&refCount); err != nil {
+		t.Fatal(err)
+	}
+	if refCount != 0 {
+		t.Fatalf("trashed note outgoing references = %d, want 0", refCount)
+	}
+
+	if hits, err := st.Search(ctx, "soliloquy"); err != nil || len(hits) != 0 {
+		t.Fatalf("post-trash search = %+v, err=%v; want 0", hits, err)
+	}
+	var metaCount int
+	if err := st.db.ReadPool().QueryRowContext(ctx, `SELECT COUNT(*) FROM canvas_note_search_meta WHERE note_id=?`, intermediary.Note.ID).Scan(&metaCount); err != nil {
+		t.Fatal(err)
+	}
+	if metaCount != 0 {
+		t.Fatalf("trashed note search meta rows = %d, want 0", metaCount)
+	}
+
+	// Neither outgoing-linked, incoming-linked, nor shared-tag peers leak through the trashed intermediary.
+	relAfterTrash, err := st.ListNotes(ctx, domain.NoteListQuery{
+		Scope:          "related",
+		WorkspaceID:    board.ID,
+		SelectedNoteID: anchor.Note.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relAfterTrash.Notes) != 0 {
+		t.Fatalf("related after trashing intermediary = %+v, want empty", relAfterTrash.Notes)
+	}
+	outInfoAfterTrash, err := st.GetNoteInfo(ctx, outNote.Note.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outInfoAfterTrash.Backlinks) != 0 {
+		t.Fatalf("outNote backlinks after trash = %+v, want empty", outInfoAfterTrash.Backlinks)
+	}
+
+	// RestoreTrashedNote cleanly rebuilds outgoing references, related connections, and search hits.
+	if err := st.RestoreTrashedNote(ctx, intermediary.Note.ID); err != nil {
+		t.Fatal(err)
+	}
+	outInfoRestored, err := st.GetNoteInfo(ctx, outNote.Note.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outInfoRestored.Backlinks) != 1 || outInfoRestored.Backlinks[0].NoteID != intermediary.Note.ID {
+		t.Fatalf("outNote backlinks after restore = %+v, want intermediary", outInfoRestored.Backlinks)
+	}
+	relAfterRestore, err := st.ListNotes(ctx, domain.NoteListQuery{
+		Scope:          "related",
+		WorkspaceID:    board.ID,
+		SelectedNoteID: anchor.Note.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relAfterRestore.Notes) != 4 {
+		t.Fatalf("related after restore = %+v, want 4 notes", relAfterRestore.Notes)
+	}
+	if hits, err := st.Search(ctx, "soliloquy"); err != nil || len(hits) != 1 || hits[0].NoteID != intermediary.Note.ID {
+		t.Fatalf("post-restore search = %+v, err=%v; want intermediary hit", hits, err)
+	}
+}

@@ -322,3 +322,144 @@ test("trash aborts and keeps the draft when the pending save fails", async () =>
   assert.equal(store.getSnapshot().saves.a, "conflict");
   assert.equal(store.getSnapshot().entries.a?.status, "ready");
 });
+
+test("seed populates missing entries, updates newer revisions or trash state, ignores stale revisions, and protects pending drafts", async () => {
+  const { store } = setup({
+    getNote: async () => { throw httpError(404); },
+  });
+  store.seed(note("a", 2, doc("v2")));
+  assert.equal(store.getSnapshot().entries.a?.status, "ready");
+  assert.equal(source(store.readDocument("a")!), "v2");
+
+  // Ignores stale or equal revision with same trash state
+  store.seed(note("a", 1, doc("stale")));
+  assert.equal(source(store.readDocument("a")!), "v2");
+
+  // Updates newer revision
+  store.seed(note("a", 3, doc("v3")));
+  assert.equal(source(store.readDocument("a")!), "v3");
+
+  // Updates trash state even at same revision
+  store.seed({ ...note("a", 3, doc("v3")), deletedAt: "2026-01-01T00:00:00Z" });
+  assert.equal(store.getSnapshot().entries.a?.status, "trashed");
+
+  // Restores from trashed when deletedAt clears
+  store.seed(note("a", 3, doc("v3-restored")));
+  assert.equal(store.getSnapshot().entries.a?.status, "ready");
+  assert.equal(source(store.readDocument("a")!), "v3-restored");
+
+  // Protects pending local draft from being overwritten by seed
+  store.queue("a", doc("local-draft"));
+  store.seed(note("a", 10, doc("remote-v10")));
+  assert.equal(source(store.readDocument("a")!), "local-draft");
+
+  // Replaces missing entry when seeded
+  store.ensure(["missing-note"]);
+  await settle();
+  assert.equal(store.getSnapshot().entries["missing-note"]?.status, "missing");
+  store.seed(note("missing-note", 1, doc("found")));
+  assert.equal(store.getSnapshot().entries["missing-note"]?.status, "ready");
+  assert.equal(source(store.readDocument("missing-note")!), "found");
+});
+
+test("refresh silently re-fetches without flashing loading, handles 404, and skips pending drafts", async () => {
+  let current = note("a", 1, doc("initial"));
+  let failMode: "none" | "404" | "500" = "none";
+  const pendingGet = deferred<Note>();
+  let useDeferred = false;
+
+  const { store } = setup({
+    getNote: async () => {
+      if (useDeferred) return pendingGet.promise;
+      if (failMode === "404") throw httpError(404);
+      if (failMode === "500") throw httpError(500, "Server error");
+      return current;
+    },
+  });
+
+  store.ensure(["a"]);
+  await settle();
+  assert.equal(store.getSnapshot().entries.a?.status, "ready");
+
+  // Silent refresh does not flash loading
+  useDeferred = true;
+  current = note("a", 2, doc("updated"));
+  const statuses: string[] = [];
+  const unsub = store.subscribe(() => {
+    const entry = store.getSnapshot().entries.a;
+    if (entry) statuses.push(entry.status);
+  });
+  store.refresh("a");
+  assert.equal(store.getSnapshot().entries.a?.status, "ready");
+  assert.deepEqual(statuses, []);
+  pendingGet.resolve(current);
+  await settle();
+  unsub();
+  assert.equal(source(store.readDocument("a")!), "updated");
+  useDeferred = false;
+
+  // Non-404 error preserves existing ready entry
+  failMode = "500";
+  store.refresh("a");
+  await settle();
+  assert.equal(store.getSnapshot().entries.a?.status, "ready");
+
+  // Skips refresh when pending draft exists
+  failMode = "none";
+  current = note("a", 5, doc("remote"));
+  store.queue("a", doc("local-draft"));
+  store.refresh("a");
+  await settle();
+  assert.equal(source(store.readDocument("a")!), "local-draft");
+
+  // 404 marks non-pending entry as missing
+  await store.flush("a");
+  failMode = "404";
+  store.refresh("a");
+  await settle();
+  assert.equal(store.getSnapshot().entries.a?.status, "missing");
+});
+
+test("markDeleted cancels pending drafts, transitions ready->trashed->missing, fences in-flight loads, and ignores unknown notes", async () => {
+  const inflight = deferred<Note>();
+  const { store, timers } = setup({
+    getNote: async (id) => (id === "loading-note" ? inflight.promise : note(id, 1, doc("initial"))),
+  });
+
+  // Unknown note is a no-op and does not notify subscribers.
+  let notifications = 0;
+  const unsub = store.subscribe(() => { notifications += 1; });
+  store.markDeleted("never-loaded");
+  assert.equal(store.getSnapshot().entries["never-loaded"], undefined);
+  assert.equal(notifications, 0);
+  unsub();
+
+  // Ready note with queued draft cancels timer, clears save status, and becomes trashed immediately.
+  store.ensure(["a"]);
+  await settle();
+  store.queue("a", doc("unsaved"));
+  assert.equal(timers.size, 1);
+  assert.equal(store.getSnapshot().saves.a, "pending");
+
+  store.markDeleted("a");
+  assert.equal(timers.size, 0);
+  assert.equal(store.getSnapshot().saves.a, undefined);
+  assert.equal(store.getSnapshot().save.state, "saved");
+  const trashedEntry = store.getSnapshot().entries.a;
+  assert.equal(trashedEntry?.status, "trashed");
+  assert.ok(trashedEntry?.status === "trashed" && trashedEntry.note.deletedAt);
+  assert.equal(store.readDocument("a"), undefined);
+
+  // Subsequent markDeleted on an already-trashed entry transitions it to missing (permanent delete).
+  store.markDeleted("a");
+  assert.deepEqual(store.getSnapshot().entries.a, { status: "missing" });
+
+  // In-flight load started before markDeleted is fenced and cannot revert missing back to ready.
+  store.ensure(["loading-note"]);
+  assert.deepEqual(store.getSnapshot().entries["loading-note"], { status: "loading" });
+  store.markDeleted("loading-note");
+  assert.deepEqual(store.getSnapshot().entries["loading-note"], { status: "missing" });
+  inflight.resolve(note("loading-note", 1, doc("stale")));
+  await settle();
+  assert.deepEqual(store.getSnapshot().entries["loading-note"], { status: "missing" });
+});

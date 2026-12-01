@@ -29,7 +29,7 @@ export function NotespaceLogo({
   showWordmark = true,
 }: Props) {
   return (
-    <span className={cn("inline-flex items-center text-lg font-semibold tracking-[-.7px] text-ink", gapClasses[gap], className)}>
+    <span className={cn("inline-flex items-center text-base font-semibold tracking-[-.7px] text-ink", gapClasses[gap], className)}>
       <img
         src="/brand/notespace-fox-head.svg"
         alt=""

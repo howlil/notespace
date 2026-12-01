@@ -91,7 +91,7 @@ func TestChildWorkspaceBrowserSupportsScopedQueryAndPagination(t *testing.T) {
 	}
 }
 
-func TestWorkspaceParentDeletionGuardAndReparent(t *testing.T) {
+func TestWorkspaceReparentAndSubtreeCascadeTrash(t *testing.T) {
 	ctx := context.Background()
 	store, err := store.Open(ctx, filepath.Join(t.TempDir(), "management.db"))
 	if err != nil {
@@ -107,16 +107,40 @@ func TestWorkspaceParentDeletionGuardAndReparent(t *testing.T) {
 
 	child := decodeWorkspace(t, call(t, api, "POST", "/api/workspaces", map[string]any{"title": "Go", "parentId": parent.ID}))
 
-	// Deleting a non-empty parent is blocked with 409 workspace_has_children.
-	expect(t, deleteWorkspaceRequest(t, api, "/api/workspaces/"+parent.ID), 409)
-	expect(t, call(t, api, "GET", "/api/workspaces/"+child.ID, nil), 200)
-
 	// Reparent children to root, then delete the now-empty parent.
 	expect(t, call(t, api, "POST", "/api/workspaces/"+parent.ID+"/reparent-children", map[string]any{"targetParentId": nil}), 200)
 	expect(t, deleteWorkspaceRequest(t, api, "/api/workspaces/"+parent.ID), 204)
 	promoted := decodeWorkspace(t, call(t, api, "GET", "/api/workspaces/"+child.ID, nil))
 	if promoted.ParentID != nil {
 		t.Fatalf("promoted child parentId = %v, want nil", promoted.ParentID)
+	}
+
+	// Cascade-trash a non-empty parent and restore the entire subtree.
+	p2 := decodeWorkspace(t, call(t, api, "POST", "/api/workspaces", map[string]string{"title": "Systems"}))
+	c2 := decodeWorkspace(t, call(t, api, "POST", "/api/workspaces", map[string]any{"title": "Storage", "parentId": p2.ID}))
+	expect(t, deleteWorkspaceRequest(t, api, "/api/workspaces/"+p2.ID), 204)
+	expect(t, call(t, api, "GET", "/api/workspaces/"+c2.ID, nil), 404)
+
+	trashRes := call(t, api, "GET", "/api/trash", nil)
+	expect(t, trashRes, 200)
+	var trashItems []domain.TrashItem
+	if err := json.Unmarshal(trashRes.Body.Bytes(), &trashItems); err != nil {
+		t.Fatal(err)
+	}
+	foundGroup := false
+	for _, item := range trashItems {
+		if item.ID == p2.ID && item.TrashGroupID == p2.ID && item.DescendantCount == 1 {
+			foundGroup = true
+		}
+	}
+	if !foundGroup {
+		t.Fatalf("expected grouped trash item for %s, got %+v", p2.ID, trashItems)
+	}
+
+	expect(t, call(t, api, "POST", "/api/trash/"+p2.ID, nil), 200)
+	restoredChild := decodeWorkspace(t, call(t, api, "GET", "/api/workspaces/"+c2.ID, nil))
+	if restoredChild.ParentID == nil || *restoredChild.ParentID != p2.ID {
+		t.Fatalf("restored child parentId = %v, want %q", restoredChild.ParentID, p2.ID)
 	}
 }
 

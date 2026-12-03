@@ -63,7 +63,7 @@ export function CanvasFlowchartHandles({
         animate={{ scale: previewDirection === activeDirection ? 1.08 : 1, opacity: 1 }}
         transition={{ duration: 0.12 }}
         aria-label={`Add connected shape ${activeDirection}`}
-        title={`Add connected shape ${activeDirection} (Alt + ${arrowFor(activeDirection)})`}
+        title={`Add connected shape ${activeDirection} (Alt + Shift + ${arrowFor(activeDirection)})`}
         onPointerEnter={() => onPreviewStart(activeDirection)}
         onPointerLeave={onPreviewCancel}
         onPointerDown={(event) => {
@@ -94,6 +94,7 @@ export function CanvasFlowchartHandles({
             >
               <span className="inline-flex items-center gap-1">
                 <kbd className="rounded-md border border-line bg-canvas px-1 py-0.5 font-sans text-2xs text-ink">Alt</kbd>
+                <kbd className="rounded-md border border-line bg-canvas px-1 py-0.5 font-sans text-2xs text-ink">Shift</kbd>
                 <kbd className="rounded-md border border-line bg-canvas px-1 py-0.5 font-sans text-2xs text-ink">{arrowFor(previewDirection)}</kbd>
               </span>
             </motion.div>

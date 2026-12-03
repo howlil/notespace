@@ -99,7 +99,7 @@ export function useCanvasCodeBlocks({
         customData: withCanvasCodeBlock(element.customData, block),
       });
     }) as OrderedExcalidrawElement[];
-    value.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
+    value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
   }, [apiRef, clearCodeRun, updateCodeView]);
 
   const autoFitCodeBlock = useCallback((elementId: string, targetHeight: number) => {

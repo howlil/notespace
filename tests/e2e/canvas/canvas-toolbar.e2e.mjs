@@ -502,7 +502,7 @@ test("directional spawn from a code block creates another code block", { timeout
     await click(role("button", "Code block", { exact: true, scope: canvasTools() }));
     const blocks = "[data-canvas-code-block]";
     await expectCount(blocks, 1);
-    await press("Alt+ArrowRight");
+    await press("Alt+Shift+ArrowRight");
     await expectCount(blocks, 2);
 
     await waitFor(async () => {
@@ -538,7 +538,7 @@ test("property editing suppresses directional spawn affordances and hotkeys", { 
 
     const before = await storedWorkspace(id);
     const beforeCount = (before.canvas.data.elements ?? []).filter((element) => !element.isDeleted).length;
-    await press("Alt+ArrowRight");
+    await press("Alt+Shift+ArrowRight");
     await sleep(300);
     const after = await storedWorkspace(id);
     assert.equal((after.canvas.data.elements ?? []).filter((element) => !element.isDeleted).length, beforeCount);
@@ -571,7 +571,7 @@ test("property editing suppresses directional spawn affordances and hotkeys", { 
     await press("Control+Shift+z");
     const afterRedoMenu = await openContextMenuAt(bounds.x + 290, bounds.y + 215);
     await expectAttribute(role("button", "Medium", { exact: true, scope: role("group", "Stroke width", { exact: true, scope: afterRedoMenu }) }), "aria-pressed", "true");
-    await click(role("menuitem", /Group/, { scope: afterRedoMenu }));
+    await click(role("menuitem", /Group\s*Ctrl\+G/, { scope: afterRedoMenu }));
     const groupedMenu = await openContextMenuAt(bounds.x + 290, bounds.y + 215);
     await visible(role("menuitem", /Ungroup/, { scope: groupedMenu }));
     await click(role("menuitem", /Ungroup/, { scope: groupedMenu }));

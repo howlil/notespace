@@ -26,18 +26,18 @@ func TestParseDocumentAcceptsOnlyCanonicalDocV2(t *testing.T) {
 		t.Fatalf("valid Doc JSON v2 rejected: %v", err)
 	}
 	for name, raw := range map[string]string{
-		"retired rich doc":    `{"type":"doc","content":[]}`,
-		"legacy markdown":     `{"type":"markdown","text":"# ok"}`,
-		"wrong version":       `{"type":"doc","version":1,"content":[]}`,
-		"extra root key":      `{"type":"doc","version":2,"content":[],"html":"<b>"}`,
-		"missing content":     `{"type":"doc","version":2}`,
-		"non-array content":   `{"type":"doc","version":2,"content":"x"}`,
-		"nul byte in text":    `{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"a\u0000b"}]}]}`,
-		"invalid blockId":     `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"has space"}}]}`,
-		"javascript link":     `{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:alert(1)"}}]}]}]}`,
-		"data url image":      `{"type":"doc","version":2,"content":[{"type":"imageBlock","attrs":{"src":"data:image/svg+xml,<svg/>"}}]}`,
-		"not an object":       `"doc"`,
-		"empty":               ``,
+		"retired rich doc":  `{"type":"doc","content":[]}`,
+		"legacy markdown":   `{"type":"markdown","text":"# ok"}`,
+		"wrong version":     `{"type":"doc","version":1,"content":[]}`,
+		"extra root key":    `{"type":"doc","version":2,"content":[],"html":"<b>"}`,
+		"missing content":   `{"type":"doc","version":2}`,
+		"non-array content": `{"type":"doc","version":2,"content":"x"}`,
+		"nul byte in text":  `{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"a\u0000b"}]}]}`,
+		"invalid blockId":   `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"has space"}}]}`,
+		"javascript link":   `{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:alert(1)"}}]}]}]}`,
+		"data url image":    `{"type":"doc","version":2,"content":[{"type":"imageBlock","attrs":{"src":"data:image/svg+xml,<svg/>"}}]}`,
+		"not an object":     `"doc"`,
+		"empty":             ``,
 	} {
 		if _, err := ParseDocument(json.RawMessage(raw)); !errors.Is(err, ErrNoteInvalid) {
 			t.Errorf("%s: error = %v, want ErrNoteInvalid", name, err)

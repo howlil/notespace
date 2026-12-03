@@ -5,6 +5,11 @@ import {
   injectFault, role, start, stop, visible, waitFor, api,
 } from "../support/harness.mjs";
 
+async function choosePlacement(label) {
+  await click(role("button", "Filter cards by placement", { exact: true }));
+  await click(role("menuitemradio", label, { exact: true }));
+}
+
 before(start);
 after(stop);
 
@@ -158,10 +163,10 @@ test("critical: latest Library scope selection wins over stale responses", async
       },
     });
 
-    await click(role("button", "Unplaced", { exact: true }));
+    await choosePlacement("Unplaced");
     await waitFor(() => held, "Unplaced request must reach transport boundary");
 
-    await click(role("button", "Placed", { exact: true }));
+    await choosePlacement("Placed");
     await visible(`[data-note-card-id="${placedId}"]`);
 
     release();

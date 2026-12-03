@@ -23,7 +23,7 @@ test("critical: Welcome and Canvas expose one shell with optional Explorer", asy
   await visible(role("button", "Open Notespace settings"));
 
   await press("Control+k");
-  await expectFocused(placeholder("Search workspaces or notes…"));
+  await expectFocused(placeholder("Search workspaces or cards…"));
   await press("Escape");
 
   await expectAttribute(role("button", "Hide Explorer", { exact: true }), "aria-expanded", "true");
@@ -315,7 +315,7 @@ test("Heptabase-clean creation points: Map creates workspaces, Cards creates car
     await visible(quickOpen);
     await expectCount(role("button", /Create workspace/, { scope: quickOpen }), 0);
     await expectCount(role("button", /Create card/, { scope: quickOpen }), 0);
-    await fill(placeholder("Search workspaces or notes…", { scope: quickOpen }), createdWorkspaceTitle);
+    await fill(placeholder("Search workspaces or cards…", { scope: quickOpen }), createdWorkspaceTitle);
     await click(role("button", new RegExp(createdWorkspaceTitle), { scope: quickOpen }));
     await waitUrl(new RegExp(`/workspaces/${wsId}$`));
   } finally {

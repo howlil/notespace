@@ -187,9 +187,10 @@ export function WorkspaceMapCanvas({
   }, [libraryRevision]);
 
   const rootWorkspaces = useMemo(() => {
-    const roots = items.filter((workspace) => workspace.parentId === null);
-    if (roots.length > 0) return roots;
-    return allWorkspaces.filter((workspace) => workspace.parentId === null);
+    // `items` is one listing page; roots past it come from the wider `allWorkspaces` listing.
+    const paged = items.filter((workspace) => workspace.parentId === null);
+    const pagedIds = new Set(paged.map((workspace) => workspace.id));
+    return [...paged, ...allWorkspaces.filter((workspace) => workspace.parentId === null && !pagedIds.has(workspace.id))];
   }, [allWorkspaces, items]);
 
   const rootById = useMemo(

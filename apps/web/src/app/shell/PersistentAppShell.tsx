@@ -3,7 +3,9 @@ import { useMatches, useNavigate } from "@tanstack/react-router";
 import { noteFirstLine } from "../../entities/note";
 import type { Workspace } from "../../entities/workspace";
 import { subscribeEntityEvents } from "../../platform/api/library-invalidation";
-import type { Note } from "../../platform/api/note-api";
+import { APIError } from "../../platform/api/client";
+import { getNote, type Note } from "../../platform/api/note-api";
+import { getWorkspace } from "../../platform/api/workspace-api";
 import { useStore } from "../../shared/lib/use-store";
 import {
   hasActiveOverlay,
@@ -205,8 +207,20 @@ export function PersistentAppShell({ children }: Props) {
       if (isHomeRoute && !explicitHome && !hasLegacyCategoryRedirect) {
         const restorable = getRestorableActiveTarget();
         if (restorable) {
-          restoringTargetRef.current = restorable.target;
-          navigateToDestinationRef.current(restorable.target, { replace: true });
+          const { target } = restorable;
+          restoringTargetRef.current = target;
+          // A target deleted while the app was closed must not strand startup on an error page.
+          const lookup: Promise<unknown> = target.kind === "workspace" ? getWorkspace(target.workspaceId) : getNote(target.noteId);
+          void lookup.then(() => false, (error: unknown) => error instanceof APIError && error.status === 404).then((missing) => {
+            if (restoringTargetRef.current !== target || window.location.pathname !== "/") return;
+            if (!missing) {
+              navigateToDestinationRef.current(target, { replace: true });
+              return;
+            }
+            restoringTargetRef.current = null;
+            if (target.kind === "workspace") pruneDeletedWorkspace(target.workspaceId);
+            else pruneDeletedCard(target.noteId);
+          });
           return;
         }
       }

@@ -74,7 +74,7 @@ function WorkspaceRowActions({
     <div
       className={cn(
         "flex shrink-0 items-center gap-0.5 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100",
-        menuOpen ? "opacity-100" : "opacity-0",
+        menuOpen ? "opacity-100" : "opacity-0 [@media(hover:none)]:opacity-100",
       )}
     >
       <IconButton

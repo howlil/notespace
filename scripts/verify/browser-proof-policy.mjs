@@ -29,7 +29,7 @@ export const browserProofPolicy = {
   "library/unified-shell.e2e.mjs": suite("P1", "Persistent shell, mounted drafts, native fallback and recoverable load failure", [
     override(/compact viewport|contextual Explorer|Quick Open can open Settings|inline workspace rename/, "P2", "Drawer/focus/utility/tree interaction and contextual Explorer routing"),
   ]),
-  "library/workspace-pagination.e2e.mjs": suite("P1", "Root workspace traversal keeps its snapshot during a remote rename"),
+  "library/workspace-pagination.e2e.mjs": suite("P1", "Map reaches every listed Workspace and shows a remote rename after reload"),
   "settings/recovery.e2e.mjs": suite("P0", "Trash restore and ZIP backup restore preserve authored Workspaces"),
   "settings/settings.e2e.mjs": suite("P2", "Settings/data/palette have one accessible owner", [
     override(/cannot dismiss while portable restore/, "P0", "An in-flight portable restore cannot be abandoned through dialog dismissal"),

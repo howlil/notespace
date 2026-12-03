@@ -161,3 +161,29 @@ test("isViewportEmptyOfElements detects when live elements are outside vs inside
     true,
   );
 });
+
+test("computeSceneBounds and isViewportEmptyOfElements include extraBounds (mindmaps)", () => {
+  const mindmapBounds = [{ x: 400, y: 200, width: 320, height: 180 }];
+  const surface = { width: 800, height: 600 };
+
+  assert.deepEqual(computeSceneBounds([], mindmapBounds), {
+    minX: 400,
+    minY: 200,
+    maxX: 720,
+    maxY: 380,
+    width: 320,
+    height: 180,
+  });
+
+  // Viewport sees the mindmap -> not empty
+  assert.equal(
+    isViewportEmptyOfElements([], { zoom: 1, scrollX: 0, scrollY: 0 }, surface, mindmapBounds),
+    false,
+  );
+
+  // Viewport panned away from the mindmap -> shows "Back to content"
+  assert.equal(
+    isViewportEmptyOfElements([], { zoom: 1, scrollX: -1200, scrollY: -1200 }, surface, mindmapBounds),
+    true,
+  );
+});

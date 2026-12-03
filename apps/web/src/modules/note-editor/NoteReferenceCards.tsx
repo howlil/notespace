@@ -6,8 +6,10 @@ import { FloatingRectPortal, cn, type FloatingAnchorRect } from "../../shared/ui
 import { findBlockById, findBlockPreviewInDoc, noteDocBodyExcerpt } from "./model/note-doc-helpers";
 import { ensureNoteDocument, parseInternalNoteHref } from "./model/note-markdown-codec";
 import { parseSourceLocationFromHref } from "./model/note-media";
+import { resolveUnresolvedReferenceKind } from "./model/unresolved-reference";
 import { NoteReadView } from "./NoteReadView";
 import { useNoteSurfaceActions, type SideCardOpenOptions } from "./note-surface-actions";
+import { UnresolvedReferencePopover } from "./UnresolvedReferencePopover";
 import { useReferencedCanvasNote } from "./use-note-store";
 
 /**
@@ -249,6 +251,7 @@ export function InternalNoteLink({
   const openOptions = useMemo(() => extractSideCardOpenOptions(href), [href]);
   const resolvedHref = useMemo(() => resolveInternalCardHref(href, route), [href, route]);
   const [previewRect, setPreviewRect] = useState<FloatingAnchorRect | null>(null);
+  const [recoveryAnchor, setRecoveryAnchor] = useState<FloatingAnchorRect | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
 
   const resolvedType = targetType ?? route?.targetType ?? "note";
@@ -268,15 +271,36 @@ export function InternalNoteLink({
     [normalizedDoc, resolvedBlockId],
   );
 
+  const isMissingBlock = Boolean(state === "ready" && resolvedBlockId && normalizedDoc && !blockMatch);
   const isUnresolved = Boolean(
     liveTitle
     && resolvedNoteId
     && (
       state === "missing"
       || state === "trashed"
-      || (state === "ready" && resolvedBlockId && normalizedDoc && !blockMatch)
+      || isMissingBlock
     ),
   );
+  const unresolvedKind = useMemo(
+    () => (
+      isUnresolved
+        ? resolveUnresolvedReferenceKind({
+            entryStatus: state,
+            targetNoteId: resolvedNoteId,
+            missingBlock: isMissingBlock,
+          })
+        : null
+    ),
+    [isMissingBlock, isUnresolved, resolvedNoteId, state],
+  );
+
+  useEffect(() => {
+    if (!isUnresolved && recoveryAnchor) {
+      setRecoveryAnchor(null);
+    }
+  }, [isUnresolved, recoveryAnchor]);
+
+  const fallbackTextLabel = typeof children === "string" ? children : "";
 
   const displayContent: ReactNode = useMemo(() => {
     if (!liveTitle || !resolvedNoteId) return children;
@@ -310,16 +334,16 @@ export function InternalNoteLink({
     "pointer-events-auto",
     isDateChip && "inline-flex items-center gap-1 rounded bg-tint/80 px-1.5 py-0.5 text-accent no-underline hover:bg-tint",
     isWorkspaceChip && "inline-flex items-center gap-1 rounded bg-canvas px-1.5 py-0.5 text-ink no-underline border border-line hover:bg-tint",
-    isUnresolved && "inline-flex items-center gap-1 rounded border border-danger/35 bg-danger/10 px-1.5 py-0.5 text-danger no-underline",
+    isUnresolved && "inline-flex cursor-pointer items-center gap-1 rounded border border-danger/35 bg-danger/10 px-1.5 py-0.5 text-danger no-underline hover:bg-danger/15",
     className,
   );
 
   const unresolvedTitle = state === "trashed"
-    ? "Unresolved reference: card is in Trash"
+    ? "Unresolved reference: card is in Trash (click to recover)"
     : state === "missing"
-      ? "Unresolved reference: card not found"
+      ? "Unresolved reference: card not found (click to recover)"
       : isUnresolved
-        ? "Unresolved reference: target block was deleted"
+        ? "Unresolved reference: target block was deleted (click to recover)"
         : undefined;
 
   return (
@@ -331,8 +355,33 @@ export function InternalNoteLink({
         data-note-ref-type={resolvedType}
         title={unresolvedTitle}
         onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => {
+          if (
+            event.button === 1
+            && resolvedNoteId
+            && !isWorkspaceChip
+            && !isUnresolved
+            && surfaceActions.onOpenNoteInBackgroundTab
+          ) {
+            event.preventDefault();
+          }
+        }}
+        onAuxClick={(event) => {
+          if (
+            event.button === 1
+            && resolvedNoteId
+            && !isWorkspaceChip
+            && !isUnresolved
+            && surfaceActions.onOpenNoteInBackgroundTab
+          ) {
+            cancelPreview();
+            event.preventDefault();
+            event.stopPropagation();
+            surfaceActions.onOpenNoteInBackgroundTab(resolvedNoteId);
+          }
+        }}
         onMouseEnter={(event) => {
-          if (!resolvedNoteId) return;
+          if (!resolvedNoteId || recoveryAnchor) return;
           const r = event.currentTarget.getBoundingClientRect();
           const rect: FloatingAnchorRect = { left: r.left, top: r.top, bottom: r.bottom };
           if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
@@ -344,6 +393,21 @@ export function InternalNoteLink({
         onMouseLeave={cancelPreview}
         onClick={(event) => {
           cancelPreview();
+          if (isUnresolved && unresolvedKind) {
+            event.preventDefault();
+            event.stopPropagation();
+            const r = event.currentTarget.getBoundingClientRect();
+            setRecoveryAnchor({ left: r.left, top: r.top, bottom: r.bottom });
+            return;
+          }
+          if ((event.ctrlKey || event.metaKey) && event.button === 0 && !event.altKey) {
+            if (resolvedNoteId && !isWorkspaceChip && surfaceActions.onOpenNoteInBackgroundTab) {
+              event.preventDefault();
+              event.stopPropagation();
+              surfaceActions.onOpenNoteInBackgroundTab(resolvedNoteId);
+              return;
+            }
+          }
           if (event.altKey && event.button === 0 && !event.ctrlKey && !event.metaKey) {
             if (resolvedNoteId && surfaceActions.openInSideCards) {
               event.preventDefault();
@@ -364,11 +428,20 @@ export function InternalNoteLink({
         {!isUnresolved && isWorkspaceChip && <Layers size={12} className="shrink-0 text-muted" aria-hidden="true" />}
         <span>{displayContent}</span>
       </a>
-      {previewRect && resolvedNoteId && (
+      {previewRect && !recoveryAnchor && resolvedNoteId && (
         <InternalNoteLinkPreviewCard
           noteId={resolvedNoteId}
           blockId={resolvedBlockId || undefined}
           rect={previewRect}
+        />
+      )}
+      {recoveryAnchor && unresolvedKind && (
+        <UnresolvedReferencePopover
+          anchor={recoveryAnchor}
+          kind={unresolvedKind}
+          targetNoteId={resolvedNoteId}
+          label={fallbackTextLabel}
+          onClose={() => setRecoveryAnchor(null)}
         />
       )}
     </>
@@ -399,6 +472,7 @@ export function NoteEmbedCard({
   const ancestors = useContext(EmbedCycleContext);
   const surfaceActions = useNoteSurfaceActions();
   const { note, state } = useReferencedNote(noteId);
+  const [recoveryAnchor, setRecoveryAnchor] = useState<FloatingAnchorRect | null>(null);
 
   const targetRoute = useMemo(() => (targetHref ? parseCardRoute(targetHref) : null), [targetHref]);
   const resolvedTargetBlockId = targetBlockId || targetRoute?.blockId || undefined;
@@ -442,6 +516,24 @@ export function NoteEmbedCard({
   const isUnresolvedNote = state === "missing" || state === "trashed";
   const isUnresolvedBlock = Boolean(state === "ready" && normalizedDoc && resolvedTargetBlockId && !embeddedBlockMatch);
   const isUnresolved = isUnresolvedNote || isUnresolvedBlock;
+  const unresolvedKind = useMemo(
+    () => (
+      !isCyclic && !isTooDeep && isUnresolved
+        ? resolveUnresolvedReferenceKind({
+            entryStatus: state,
+            targetNoteId: noteId,
+            missingBlock: isUnresolvedBlock,
+          })
+        : null
+    ),
+    [isCyclic, isTooDeep, isUnresolved, isUnresolvedBlock, noteId, state],
+  );
+
+  useEffect(() => {
+    if (!isUnresolved && recoveryAnchor) {
+      setRecoveryAnchor(null);
+    }
+  }, [isUnresolved, recoveryAnchor]);
 
   const title = (state === "ready" && normalizedDoc ? noteFirstLine(normalizedDoc) : "")
     || label.trim()
@@ -476,6 +568,14 @@ export function NoteEmbedCard({
               ? "Unresolved reference — target block was deleted."
               : "Empty card";
 
+  const openRecovery = (event: MouseEvent<HTMLElement>) => {
+    if (!unresolvedKind) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const r = event.currentTarget.getBoundingClientRect();
+    setRecoveryAnchor({ left: r.left, top: r.top, bottom: r.bottom });
+  };
+
   return (
     <div
       className={cn(
@@ -497,6 +597,16 @@ export function NoteEmbedCard({
           <strong className={cn("truncate font-semibold", isUnresolved && "text-danger")}>{title}</strong>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {unresolvedKind && (
+            <button
+              type="button"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={openRecovery}
+              className="pointer-events-auto rounded border border-danger/35 bg-surface px-1.5 py-0.5 text-2xs font-medium text-danger transition-colors hover:bg-danger/10"
+            >
+              Recover
+            </button>
+          )}
           {surfaceActions.openInSideCards && !isUnresolvedNote && (
             <button
               type="button"
@@ -531,9 +641,25 @@ export function NoteEmbedCard({
           </div>
         </EmbedCycleContext.Provider>
       ) : (
-        <p className={cn("m-0 mt-1 text-xs", isUnresolved ? "text-danger" : "text-muted")}>
+        <p
+          className={cn(
+            "m-0 mt-1 text-xs",
+            isUnresolved ? "cursor-pointer text-danger hover:underline" : "text-muted",
+          )}
+          onClick={unresolvedKind ? openRecovery : undefined}
+        >
           {statusMessage}
         </p>
+      )}
+
+      {recoveryAnchor && unresolvedKind && (
+        <UnresolvedReferencePopover
+          anchor={recoveryAnchor}
+          kind={unresolvedKind}
+          targetNoteId={noteId}
+          label={label}
+          onClose={() => setRecoveryAnchor(null)}
+        />
       )}
     </div>
   );
@@ -560,6 +686,7 @@ export function NoteBlockReferenceCard({
   const ancestors = useContext(EmbedCycleContext);
   const surfaceActions = useNoteSurfaceActions();
   const { note, state } = useReferencedNote(noteId);
+  const [recoveryAnchor, setRecoveryAnchor] = useState<FloatingAnchorRect | null>(null);
 
   const cycleKey = embedCycleKey(noteId, blockId);
   const isCyclic = ancestors.has(cycleKey);
@@ -594,7 +721,27 @@ export function NoteBlockReferenceCard({
     [blockId, noteId, targetHref, targetRoute, workspaceId],
   );
 
-  const isUnresolved = state === "missing" || state === "trashed" || (state === "ready" && !blockMatch);
+  const isMissingBlock = state === "ready" && !blockMatch;
+  const isUnresolved = state === "missing" || state === "trashed" || isMissingBlock;
+  const unresolvedKind = useMemo(
+    () => (
+      !isCyclic && !isTooDeep && isUnresolved
+        ? resolveUnresolvedReferenceKind({
+            entryStatus: state,
+            targetNoteId: noteId,
+            missingBlock: isMissingBlock,
+          })
+        : null
+    ),
+    [isCyclic, isMissingBlock, isTooDeep, isUnresolved, noteId, state],
+  );
+
+  useEffect(() => {
+    if (!isUnresolved && recoveryAnchor) {
+      setRecoveryAnchor(null);
+    }
+  }, [isUnresolved, recoveryAnchor]);
+
   const canRenderLive = !isCyclic && !isTooDeep && !isUnresolved && Boolean(singleBlockDoc) && Boolean(note);
 
   const fallbackText = isCyclic
@@ -608,6 +755,14 @@ export function NoteBlockReferenceCard({
           : state === "missing"
             ? "Unresolved reference — card not found"
             : "Unresolved reference — target block was deleted";
+
+  const openRecovery = (event: MouseEvent<HTMLElement>) => {
+    if (!unresolvedKind) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const r = event.currentTarget.getBoundingClientRect();
+    setRecoveryAnchor({ left: r.left, top: r.top, bottom: r.bottom });
+  };
 
   return (
     <div
@@ -636,12 +791,28 @@ export function NoteBlockReferenceCard({
               : <NoteReadView noteId={note.id} document={singleBlockDoc} isBlockEmbed className="p-0" />}
           </EmbedCycleContext.Provider>
         ) : (
-          <span className={cn("block truncate text-xs", isUnresolved ? "text-danger" : "text-muted")}>
+          <span
+            className={cn(
+              "block truncate text-xs",
+              isUnresolved ? "cursor-pointer text-danger hover:underline" : "text-muted",
+            )}
+            onClick={unresolvedKind ? openRecovery : undefined}
+          >
             {fallbackText}
           </span>
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        {unresolvedKind && (
+          <button
+            type="button"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={openRecovery}
+            className="pointer-events-auto rounded border border-danger/35 bg-surface px-1.5 py-0.5 text-2xs font-medium text-danger transition-colors hover:bg-danger/10"
+          >
+            Recover
+          </button>
+        )}
         {surfaceActions.openInSideCards && state !== "missing" && state !== "trashed" && (
           <button
             type="button"
@@ -667,6 +838,14 @@ export function NoteBlockReferenceCard({
           </InternalNoteLink>
         )}
       </div>
+      {recoveryAnchor && unresolvedKind && (
+        <UnresolvedReferencePopover
+          anchor={recoveryAnchor}
+          kind={unresolvedKind}
+          targetNoteId={noteId}
+          onClose={() => setRecoveryAnchor(null)}
+        />
+      )}
     </div>
   );
 }

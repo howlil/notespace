@@ -10,7 +10,12 @@ import {
   NoteInfoContent,
 } from "../../modules/note-editor";
 import { useStore } from "../../shared/lib/use-store";
-import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
+import {
+  hasActiveOverlay,
+  isBlockEditorTarget,
+  isSafeGlobalShellShortcut,
+  isTextInputTarget,
+} from "../../shared/browser/keyboard-guards";
 import { useDesktopChrome } from "../../platform/desktop";
 import { useLibraryExplorer } from "../../modules/library";
 import { IconButton, cn } from "../../shared/ui";
@@ -23,6 +28,7 @@ import { DockedOutlineView } from "./DockedOutlineView";
 import {
   RIGHT_DOCK_MAX_WIDTH,
   clampRightDockWidth,
+  clearRightDockLibraryTagFilter,
   closeRightDock,
   closeSideCard,
   filterRightDockLibraryByTag,
@@ -66,8 +72,17 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   const [resizingWidth, setResizingWidth] = useState<number | null>(null);
   const railRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const prevOpenRef = useRef(dock.open);
+  const prevWorkspaceIdRef = useRef<string | undefined>(activeWorkspace?.id);
+  const workspaceChanged = prevWorkspaceIdRef.current !== activeWorkspace?.id;
 
   const contextNoteId = dock.selectedNoteId ?? activeCard?.id ?? null;
+
+  useEffect(() => {
+    if (prevWorkspaceIdRef.current !== activeWorkspace?.id) {
+      prevWorkspaceIdRef.current = activeWorkspace?.id;
+      clearRightDockLibraryTagFilter();
+    }
+  }, [activeWorkspace?.id]);
 
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
@@ -95,12 +110,29 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || hasActiveOverlay()) return;
-      if ((event.ctrlKey || event.metaKey) && event.altKey && event.key === "\\") {
+      const blockedByInput = isTextInputTarget(event.target)
+        && !(isBlockEditorTarget(event.target) && isSafeGlobalShellShortcut(event));
+
+      if (
+        (event.ctrlKey || event.metaKey)
+        && event.altKey
+        && !event.shiftKey
+        && (event.key === "\\" || event.code === "Backslash")
+        && !blockedByInput
+      ) {
         event.preventDefault();
         toggleRightDock();
         return;
       }
-      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "i" && !isTextInputTarget(event.target)) {
+
+      if (
+        event.altKey
+        && event.shiftKey
+        && !event.ctrlKey
+        && !event.metaKey
+        && event.key.toLowerCase() === "i"
+        && !isTextInputTarget(event.target)
+      ) {
         event.preventDefault();
         if (contextNoteId) {
           if (dock.open && dock.mode === "sidecards" && dock.expandedInfoNoteId === contextNoteId) {
@@ -113,20 +145,26 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
         }
         return;
       }
-      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isTextInputTarget(event.target)) {
+
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !blockedByInput) {
         const keyMap: Record<string, RightDockMode> = {
           "1": "library",
           "2": "sidecards",
           "3": "info",
           "4": "outline",
+          Digit1: "library",
+          Digit2: "sidecards",
+          Digit3: "info",
+          Digit4: "outline",
         };
-        const targetMode = keyMap[event.key];
+        const targetMode = keyMap[event.key] ?? keyMap[event.code];
         if (targetMode) {
           event.preventDefault();
           toggleRightDockMode(targetMode);
           return;
         }
       }
+
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && !isTextInputTarget(event.target)) {
         const lower = event.key.toLowerCase();
         if (event.code === "Digit1" || event.key === "1" || event.key === "!") {
@@ -150,8 +188,16 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           return;
         }
       }
-      if (event.key === "Escape" && dock.open && !isTextInputTarget(event.target)) {
+
+      if (
+        event.key === "Escape"
+        && !event.defaultPrevented
+        && !hasActiveOverlay()
+        && dock.open
+        && !isTextInputTarget(event.target)
+      ) {
         event.preventDefault();
+        event.stopPropagation();
         closeRightDock();
         railRefs.current[dock.mode]?.focus({ preventScroll: true });
       }
@@ -193,11 +239,12 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
     if (dock.mode === "library") {
       return (
         <DockedCardLibraryView
+          key={activeWorkspace?.id ?? "__global__"}
           drawerWidth={dock.width}
           activeWorkspaceId={activeWorkspace?.id}
           selectedNoteId={contextNoteId}
-          requestedTagFilterId={dock.libraryTagFilterId}
-          requestedTagFilterToken={dock.libraryTagFilterToken}
+          requestedTagFilterId={workspaceChanged ? null : dock.libraryTagFilterId}
+          requestedTagFilterToken={workspaceChanged ? 0 : dock.libraryTagFilterToken}
           onOpenInSideCards={(noteId) => openNoteInSideCards(noteId, { focusDock: true })}
           onPlaceNote={handlePlaceNote}
           onOpenWorkspace={(wsId) => {

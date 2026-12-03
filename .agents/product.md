@@ -45,7 +45,7 @@ Close while dirty ─▶ flush pending Canvas/Note/asset saves or block close cl
 - **Markdown Note Editor (`DEC5`):** Single CodeMirror Markdown authority with live inline syntax hiding, clickable read-view checkboxes/toggles, slash menu (blocks/templates/dates/highlights), selection formatting toolbar (7 highlight/text colors, math, turn-into, extract to new card), gutter block menu, live table toolbar, lazy Mermaid diagrams, and version history diff.
 - **Knowledge Workflows:**
   - `/highlights`: Library-wide text/area/PDF/timestamp (`MM:SS`) highlights with 7-color editing, inline annotation editing, workspace placement, and `ConfirmDialog`-guarded deletion.
-  - `/tags`: Tag Database workspace with per-tag custom properties (`text`, `number`, `select`, `multi_select`, `date`, `checkbox`, `url`, `phone`, `email`, `relation`), debounced type-aware filters, multi-sort, CSV/TSV/XML export, paginated Table/Kanban views, and inline Kanban column management.
+  - `/tags`: Tag Database workspace with per-tag custom properties (`text`, `number`, `select`, `multi_select`, `date`, `checkbox`, `url`, `phone`, `email`, `relation`), debounced type-aware filters, multi-sort, CSV/TSV/XML export, paginated Table/Kanban views grouped by select/multi-select/checkbox with persisted manual order, nested tags, bulk tag/property/Trash actions, and inline Kanban column management.
   - `/cards` & `/journal`: Kind/placement/tag filtering, URL/file Source upload with auto-detected media type & orphan cleanup, `ConfirmDialog`-guarded empty delete/Trash (`Settings → Data & backup` owns restore & permanent purge), and daily Journal overview + open due todos.
 
 ## Canvas Code Module (#199)

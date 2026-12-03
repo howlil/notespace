@@ -642,6 +642,29 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 			invPath := filepath.Join(dir, "inventory.json")
 
 			seedStoreMilestoneDB(t, ctx, dbPath, ms.stopBefore, func(ctx context.Context, db *sql.DB) error {
+				seededMainDoc := mainNoteDoc
+				seededMainRev := 3
+				seededRefDoc := refNoteDoc
+				seededTrashedDoc := trashedNoteDoc
+				post0045 := strings.Compare(ms.stopBefore, migrations.BlockDocumentV2Migration) > 0
+				if post0045 {
+					v2Main, _, err := domain.UpgradeDocumentToV2(json.RawMessage(mainNoteDoc))
+					if err != nil {
+						return err
+					}
+					v2Ref, _, err := domain.UpgradeDocumentToV2(json.RawMessage(refNoteDoc))
+					if err != nil {
+						return err
+					}
+					v2Trashed, _, err := domain.UpgradeDocumentToV2(json.RawMessage(trashedNoteDoc))
+					if err != nil {
+						return err
+					}
+					seededMainDoc = string(v2Main)
+					seededMainRev = 4
+					seededRefDoc = string(v2Ref)
+					seededTrashedDoc = string(v2Trashed)
+				}
 				rows := []struct {
 					table  string
 					values map[string]any
@@ -685,7 +708,7 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 						table: "canvas_notes",
 						values: map[string]any{
 							"id": "note-main", "schema_version": 1, "kind": "note",
-							"document_state": mainNoteDoc, "revision": 3,
+							"document_state": seededMainDoc, "revision": seededMainRev,
 							"created_at": now, "updated_at": now, "deleted_at": nil,
 						},
 					},
@@ -693,7 +716,7 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 						table: "canvas_notes",
 						values: map[string]any{
 							"id": "note-ref", "schema_version": 1, "kind": "source",
-							"document_state": refNoteDoc, "revision": 2,
+							"document_state": seededRefDoc, "revision": 2,
 							"created_at": now, "updated_at": now, "deleted_at": nil,
 						},
 					},
@@ -701,7 +724,7 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 						table: "canvas_notes",
 						values: map[string]any{
 							"id": "note-trashed", "schema_version": 1, "kind": "note",
-							"document_state": trashedNoteDoc, "revision": 1,
+							"document_state": seededTrashedDoc, "revision": 1,
 							"created_at": now, "updated_at": now, "deleted_at": now,
 						},
 					},
@@ -721,6 +744,17 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 							"deleted_at": now, "trash_group_id": "", "payload": trashEnvelope,
 						},
 					},
+				}
+				if post0045 {
+					rows = append(rows, struct {
+						table  string
+						values map[string]any
+					}{
+						table: "canvas_note_markdown_legacy_documents",
+						values: map[string]any{
+							"note_id": "note-main", "document_state": mainNoteDoc, "migrated_at": now,
+						},
+					})
 				}
 				for _, row := range rows {
 					if err := insertStoreDynamicRow(ctx, db, row.table, row.values); err != nil {

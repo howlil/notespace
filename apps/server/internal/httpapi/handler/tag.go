@@ -21,12 +21,13 @@ func (h *Handler) ListTags(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) CreateTag(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name string `json:"name"`
+		Name     string  `json:"name"`
+		ParentID *string `json:"parentId,omitempty"`
 	}
 	if !transport.DecodeJSON(w, r, &body) {
 		return
 	}
-	tag, err := h.deps.Library.CreateTag(r.Context(), body.Name)
+	tag, err := h.deps.Library.CreateTag(r.Context(), body.Name, body.ParentID)
 	if err != nil {
 		transport.Fail(w, err)
 		return
@@ -34,14 +35,12 @@ func (h *Handler) CreateTag(w http.ResponseWriter, r *http.Request) {
 	transport.SendJSON(w, http.StatusCreated, tag)
 }
 
-func (h *Handler) RenameTag(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name string `json:"name"`
-	}
+func (h *Handler) UpdateTag(w http.ResponseWriter, r *http.Request) {
+	var body domain.UpdateTagRequest
 	if !transport.DecodeJSON(w, r, &body) {
 		return
 	}
-	tag, err := h.deps.Library.RenameTag(r.Context(), r.PathValue("id"), body.Name)
+	tag, err := h.deps.Library.UpdateTag(r.Context(), r.PathValue("id"), body)
 	if err != nil {
 		transport.Fail(w, err)
 		return
@@ -110,12 +109,49 @@ func (h *Handler) GetTagDatabase(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	db, err := h.deps.Library.GetTagDatabasePage(r.Context(), r.PathValue("id"), offset, limit)
+	includeDescendants := false
+	switch strings.TrimSpace(r.URL.Query().Get("includeDescendants")) {
+	case "", "false", "0":
+	case "true", "1":
+		includeDescendants = true
+	default:
+		transport.Fail(w, domain.ErrTagInvalid)
+		return
+	}
+	filterGroup, err := domain.ParseTagFilterGroup(r.URL.Query().Get("filterJson"))
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	sortRules, err := domain.ParseTagSortRules(r.URL.Query().Get("sortJson"))
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	db, err := h.deps.Library.GetTagDatabaseWithQuery(r.Context(), r.PathValue("id"), domain.TagDatabaseQuery{
+		Offset:             offset,
+		Limit:              limit,
+		IncludeDescendants: includeDescendants,
+		Filter:             filterGroup,
+		Sort:               sortRules,
+	})
 	if err != nil {
 		transport.Fail(w, err)
 		return
 	}
 	transport.SendJSON(w, http.StatusOK, db)
+}
+
+func (h *Handler) BatchPutCardPropertyValues(w http.ResponseWriter, r *http.Request) {
+	var body domain.BatchTagPropertyValuesRequest
+	if !transport.DecodeJSON(w, r, &body) {
+		return
+	}
+	if err := h.deps.Library.BatchPutCardPropertyValues(r.Context(), r.PathValue("id"), body); err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendNoContent(w)
 }
 
 func (h *Handler) CreateTagProperty(w http.ResponseWriter, r *http.Request) {

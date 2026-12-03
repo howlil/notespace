@@ -15,6 +15,7 @@ import {
 } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { openAppSettings, openQuickOpen } from "../shell/app-shell-store";
+import { openBackgroundTab } from "../shell/browser-nav-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
 type Props = {
@@ -74,6 +75,23 @@ function WorkspacePaperStackCard({
       params={{ workspaceId: workspace.id }}
       search={{ noteId: undefined }}
       aria-label={`Open ${workspace.title}`}
+      onMouseDown={(event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+        }
+      }}
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          openBackgroundTab({ kind: "workspace", workspaceId: workspace.id }, workspace.title);
+        }
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+          openBackgroundTab({ kind: "workspace", workspaceId: workspace.id }, workspace.title);
+        }
+      }}
       className="group block w-full max-w-[196px] rounded-2xl text-left text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
     >
       <article className="relative aspect-square overflow-hidden rounded-2xl border border-line bg-tint transition-[transform,border-color] duration-200 group-hover:-translate-y-0.5 group-hover:border-accent/50">
@@ -289,6 +307,29 @@ export function HomePage({ onCreateWorkspace }: Props) {
                           to="/workspaces/$workspaceId"
                           params={{ workspaceId: latestWorkspace.id }}
                           search={{ noteId: undefined }}
+                          onMouseDown={(event) => {
+                            if (event.button === 1) {
+                              event.preventDefault();
+                            }
+                          }}
+                          onClick={(event) => {
+                            if (event.ctrlKey || event.metaKey) {
+                              event.preventDefault();
+                              openBackgroundTab(
+                                { kind: "workspace", workspaceId: latestWorkspace.id },
+                                latestWorkspace.title,
+                              );
+                            }
+                          }}
+                          onAuxClick={(event) => {
+                            if (event.button === 1) {
+                              event.preventDefault();
+                              openBackgroundTab(
+                                { kind: "workspace", workspaceId: latestWorkspace.id },
+                                latestWorkspace.title,
+                              );
+                            }
+                          }}
                         >
                           <span className="max-w-[160px] truncate">Resume {latestWorkspace.title}</span>
                           <ArrowRight size={13} aria-hidden="true" />

@@ -2,20 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCanvasController, isOverlayBlockingCanvas } from "./canvas-controller.ts";
 
-test("CanvasController isolates viewport, selection, scene, and overlay slices with dedupe", () => {
+test("CanvasController isolates viewport, selection, selectionAnchor, scene, and overlay slices with dedupe", () => {
   const controller = createCanvasController({
     elements: [],
     overlayElements: [],
     backgroundColor: "#ffffff",
   });
 
+  // Alignment guides default ON
+  assert.equal(controller.scene.getSnapshot().objectsSnapModeEnabled, true);
+
   let viewportUpdates = 0;
   let selectionUpdates = 0;
+  let anchorUpdates = 0;
   let sceneUpdates = 0;
   let overlayUpdates = 0;
 
   controller.viewport.subscribe(() => { viewportUpdates += 1; });
   controller.selection.subscribe(() => { selectionUpdates += 1; });
+  controller.selectionAnchor.subscribe(() => { anchorUpdates += 1; });
   controller.scene.subscribe(() => { sceneUpdates += 1; });
   controller.overlay.subscribe(() => { overlayUpdates += 1; });
 
@@ -24,20 +29,26 @@ test("CanvasController isolates viewport, selection, scene, and overlay slices w
   controller.setViewport({ zoom: 1.5, scrollX: 10, scrollY: 20 });
   assert.equal(viewportUpdates, 1);
   assert.equal(selectionUpdates, 0);
+  assert.equal(anchorUpdates, 0);
   assert.equal(sceneUpdates, 0);
   assert.equal(overlayUpdates, 0);
 
-  // Selection anchor dedupes structurally equal rectangles
+  // Selection updates dedupe identical metadata
   controller.setSelection({
     selectedElementId: "el-1",
     selectedElementCount: 1,
-    selectionAnchor: { left: 10, top: 20, right: 110, bottom: 80 },
   });
   controller.setSelection({
     selectedElementId: "el-1",
     selectedElementCount: 1,
-    selectionAnchor: { left: 10, top: 20, right: 110, bottom: 80 },
   });
+  assert.equal(selectionUpdates, 1);
+
+  // Selection anchor dedupes structurally equal rectangles AND never notifies coarse selection subscribers
+  controller.setSelectionAnchor({ left: 10, top: 20, right: 110, bottom: 80 });
+  controller.setSelectionAnchor({ left: 10, top: 20, right: 110, bottom: 80 });
+  controller.setSelectionAnchor({ left: 25, top: 35, right: 125, bottom: 95 });
+  assert.equal(anchorUpdates, 2);
   assert.equal(selectionUpdates, 1);
 
   // Scene slice dedupes identical values

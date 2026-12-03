@@ -24,15 +24,25 @@ import {
 } from "lucide-react";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import {
+  KANBAN_NONE_COLUMN,
   TAG_OPTION_COLORS,
   TAG_PROPERTY_KINDS,
   TagPropertyValueCell,
-  evaluateTagFilter,
+  applyCardOrderToGroup,
+  buildTagTree,
+  collectTagDescendantIds,
+  computeUpdatedCardOrder,
   formatPropertyDisplayValue,
+  groupCardsByKanbanColumn,
+  isKanbanGroupKind,
+  isValidTagParent,
+  kanbanColumnsForProperty,
+  kanbanOrderGroupKey,
+  kanbanValueAfterMove,
+  moveCardInOrder,
   serializeTagTableCsv,
   serializeTagTableExcelXml,
   serializeTagTableTsv,
-  sortTagCards,
   type CardPropertyValue,
   type Note,
   type NoteSummary,
@@ -44,6 +54,7 @@ import {
   type TagPropertyKind,
   type TagPropertyOption,
   type TagSortRule,
+  type TagTreeNode,
   type TagView,
 } from "../../modules/note-editor";
 import {
@@ -60,17 +71,34 @@ import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
 import { openNoteInSideCards } from "../shell/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
+import { TagBulkActionBar } from "./TagBulkActionBar";
+import { TagTreeList, type TagRow } from "./TagTreeList";
 
 const TAG_DATABASE_PAGE_SIZE = 100;
 const FILTER_DEBOUNCE_MS = 300;
 
+type TagDatabaseQuery = {
+  limit?: number;
+  offset?: number;
+  includeDescendants?: boolean;
+  filter?: TagFilterGroup;
+  sort?: TagSortRule[];
+};
+
 type TagsPageProps = {
   initialTagId?: string;
   listTags: () => Promise<Tag[]>;
-  createTag: (name: string) => Promise<Tag>;
+  createTag: (name: string, parentId?: string | null) => Promise<Tag>;
   renameTag: (tagId: string, name: string) => Promise<Tag>;
+  updateTag: (tagId: string, patch: { name?: string; parentId?: string | null }) => Promise<Tag>;
   deleteTag: (tagId: string) => Promise<void>;
-  getTagDatabase: (tagId: string, options?: { limit?: number; offset?: number }) => Promise<TagDatabase>;
+  getTagDatabase: (tagId: string, options?: TagDatabaseQuery) => Promise<TagDatabase>;
+  batchUpdateNoteTags: (noteIds: string[], addTagIds: string[], removeTagIds: string[]) => Promise<void>;
+  batchUpdateTagPropertyValues: (
+    tagId: string,
+    input: { noteIds: string[]; propertyId: string; value: unknown },
+  ) => Promise<void>;
+  batchTrashNotes: (noteIds: string[]) => Promise<void>;
   createTagProperty: (
     tagId: string,
     input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[] },
@@ -95,6 +123,7 @@ type TagsPageProps = {
       filter?: TagFilterGroup;
       sort?: TagSortRule[];
       hiddenColumns?: string[];
+      cardOrder?: Record<string, string[]>;
       sortOrder?: number;
     },
   ) => Promise<TagView>;
@@ -185,6 +214,10 @@ function optionColorClasses(colorId: string): string {
   return `${found.bg} ${found.text} border-line`;
 }
 
+function queryKeyOf(query: TagDatabaseQuery): string {
+  return JSON.stringify([query.includeDescendants ?? false, query.filter ?? null, query.sort ?? []]);
+}
+
 function downloadFile(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -202,8 +235,12 @@ export function TagsPage({
   listTags,
   createTag,
   renameTag,
+  updateTag,
   deleteTag,
   getTagDatabase,
+  batchUpdateNoteTags,
+  batchUpdateTagPropertyValues,
+  batchTrashNotes,
   createTagProperty,
   updateTagProperty,
   deleteTagProperty,
@@ -223,8 +260,6 @@ export function TagsPage({
   const [tagQuery, setTagQuery] = useState("");
   const [newTagName, setNewTagName] = useState("");
   const [creatingTag, setCreatingTag] = useState(false);
-  const [editingTagId, setEditingTagId] = useState<string | null>(null);
-  const [editingTagName, setEditingTagName] = useState("");
 
   const [database, setDatabase] = useState<TagDatabase | null>(null);
   const [activeViewId, setActiveViewId] = useState<string | null>(null);
@@ -255,7 +290,21 @@ export function TagsPage({
   const [deletingKanbanOption, setDeletingKanbanOption] = useState<TagPropertyOption | null>(null);
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
-  const [cardOrderByView, setCardOrderByView] = useState<Record<string, string[]>>({});
+  const [draggingFromColId, setDraggingFromColId] = useState<string | null>(null);
+  const [collapsedTagIds, setCollapsedTagIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [includeSubtags, setIncludeSubtags] = useState(false);
+  const [selectedNoteIds, setSelectedNoteIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [refetching, setRefetching] = useState(false);
+  const [debouncedQuery, setDebouncedQuery] = useState<{
+    scope: string;
+    filter?: TagFilterGroup;
+    sort: TagSortRule[];
+  }>({ scope: "", sort: [] });
+  const appliedQueryRef = useRef<TagDatabaseQuery>({});
+  const loadSeqRef = useRef(0);
+  const loadedTagIdRef = useRef<string | null>(null);
+  const queryScopeRef = useRef("");
   const [placingNote, setPlacingNote] = useState<{ id: string; title: string } | null>(null);
   const [deletingTag, setDeletingTag] = useState<Tag | null>(null);
   const [deletingProperty, setDeletingProperty] = useState<TagProperty | null>(null);
@@ -321,31 +370,64 @@ export function TagsPage({
     }
   }, [initialTagId, listTags]);
 
-  const refreshDatabase = useCallback(async (tagId: string) => {
-    setLoadingDb(true);
-    setError(null);
+  const refreshDatabase = useCallback(async (tagId: string, opts?: { fresh?: boolean }) => {
+    const fresh = opts?.fresh === true;
+    const seq = ++loadSeqRef.current;
+    if (fresh) {
+      appliedQueryRef.current = { includeDescendants: false };
+      setLoadingDb(true);
+      setError(null);
+    } else {
+      setRefetching(true);
+    }
     try {
-      const db = await getTagDatabase(tagId, { offset: 0, limit: TAG_DATABASE_PAGE_SIZE });
-      setDatabase(db);
+      const db = await getTagDatabase(tagId, {
+        ...appliedQueryRef.current,
+        offset: 0,
+        limit: TAG_DATABASE_PAGE_SIZE,
+      });
+      if (seq !== loadSeqRef.current) return;
+      setDatabase((prev) => {
+        if (fresh || !prev || prev.tag.id !== db.tag.id) return db;
+        // Views are patched locally (filter, sort, card order); keep them authoritative.
+        return {
+          ...prev,
+          tag: db.tag,
+          properties: db.properties,
+          cards: db.cards,
+          values: db.values,
+          totalCards: db.totalCards,
+          hasMore: db.hasMore,
+        };
+      });
       setActiveViewId((prev) => {
         if (prev && db.views.some((v) => v.id === prev)) return prev;
         return db.views[0]?.id ?? null;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load tag database");
+      if (seq !== loadSeqRef.current) return;
+      const message = err instanceof Error ? err.message : "Failed to load tag database";
+      if (fresh) setError(message);
+      else showToast({ kind: "error", message });
     } finally {
-      setLoadingDb(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingDb(false);
+        setRefetching(false);
+      }
     }
-  }, [getTagDatabase]);
+  }, [getTagDatabase, showToast]);
 
   const handleLoadMoreCards = useCallback(async () => {
     if (!database || !database.hasMore || loadingMore) return;
+    const seq = loadSeqRef.current;
     setLoadingMore(true);
     try {
       const page = await getTagDatabase(database.tag.id, {
+        ...appliedQueryRef.current,
         offset: database.cards.length,
         limit: TAG_DATABASE_PAGE_SIZE,
       });
+      if (seq !== loadSeqRef.current) return;
       setDatabase((prev) => {
         if (!prev || prev.tag.id !== database.tag.id) return prev;
         const seenCards = new Set(prev.cards.map((c) => c.id));
@@ -383,13 +465,16 @@ export function TagsPage({
 
   useEffect(() => {
     if (!selectedTagId) {
+      loadedTagIdRef.current = null;
       setDatabase(null);
       setActiveViewId(null);
       return;
     }
-    void refreshDatabase(selectedTagId);
+    loadedTagIdRef.current = selectedTagId;
+    setIncludeSubtags(false);
+    setSelectedNoteIds(new Set());
+    void refreshDatabase(selectedTagId, { fresh: true });
   }, [refreshDatabase, selectedTagId]);
-
   const selectTag = (tagId: string) => {
     setSelectedTagId(tagId);
     setOpenMenu(null);
@@ -398,11 +483,57 @@ export function TagsPage({
     void navigate({ to: "/tags" as "/", search: { tagId } as Record<string, unknown> });
   };
 
-  const filteredTags = useMemo(() => {
+  const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+
+  const tagPathById = useMemo(() => {
+    const map = new Map<string, string>();
+    const walk = (nodes: TagTreeNode[], prefix: string) => {
+      for (const node of nodes) {
+        const path = prefix ? `${prefix} / ${node.tag.name}` : node.tag.name;
+        map.set(node.tag.id, path);
+        walk(node.children, path);
+      }
+    };
+    walk(tagTree, "");
+    return map;
+  }, [tagTree]);
+
+  const visibleTagRows = useMemo(() => {
     const q = tagQuery.trim().toLowerCase();
-    if (!q) return tags;
-    return tags.filter((t) => t.name.toLowerCase().includes(q));
-  }, [tagQuery, tags]);
+    const rows: TagRow[] = [];
+    const matches = (node: TagTreeNode): boolean =>
+      node.tag.name.toLowerCase().includes(q) || node.children.some(matches);
+    const walk = (nodes: TagTreeNode[]) => {
+      for (const node of nodes) {
+        if (q && !matches(node)) continue;
+        const hasChildren = node.children.length > 0;
+        const expanded = q ? true : !collapsedTagIds.has(node.tag.id);
+        rows.push({ tag: node.tag, depth: node.depth, hasChildren, expanded });
+        if (hasChildren && expanded) walk(node.children);
+      }
+    };
+    walk(tagTree);
+    return rows;
+  }, [collapsedTagIds, tagQuery, tagTree]);
+
+  const selectedTagHasSubtags = useMemo(
+    () => (selectedTagId ? collectTagDescendantIds(tags, selectedTagId).length > 0 : false),
+    [selectedTagId, tags],
+  );
+
+  const moveTargetsFor = useCallback(
+    (tag: Tag) =>
+      tags
+        .filter((t) => t.id !== tag.parentId && isValidTagParent(tags, tag.id, t.id))
+        .map((t) => ({ id: t.id, label: tagPathById.get(t.id) ?? t.name }))
+        .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" })),
+    [tagPathById, tags],
+  );
+
+  const tagOptions = useMemo(
+    () => tags.map((t) => ({ id: t.id, label: tagPathById.get(t.id) ?? t.name })),
+    [tagPathById, tags],
+  );
 
   const activeView = useMemo(() => {
     if (!database) return null;
@@ -445,54 +576,107 @@ export function TagsPage({
     return database.properties.filter((p) => !hiddenSet.has(p.id));
   }, [activeView, database]);
 
-  const selectProperties = useMemo(
-    () => (database?.properties ?? []).filter((p) => p.kind === "select"),
+  const groupableProperties = useMemo(
+    () => (database?.properties ?? []).filter((p) => isKanbanGroupKind(p.kind)),
     [database],
   );
 
   const kanbanGroupProperty = useMemo(() => {
     if (!database) return null;
     if (activeView?.groupByPropertyId) {
-      const found = selectProperties.find((p) => p.id === activeView.groupByPropertyId);
+      const found = groupableProperties.find((p) => p.id === activeView.groupByPropertyId);
       if (found) return found;
     }
-    return selectProperties[0] ?? null;
-  }, [activeView, database, selectProperties]);
+    return groupableProperties[0] ?? null;
+  }, [activeView, database, groupableProperties]);
 
   const effectiveFilter = useMemo<TagFilterGroup>(
     () => filterDraft ?? activeView?.filter ?? { conjunction: "and", rules: [] },
     [activeView?.filter, filterDraft],
   );
 
-  const displayedCards = useMemo(() => {
-    if (!database) return [];
-    const sorts = activeView?.sort ?? [];
-    const emptyMap = new Map<string, unknown>();
-    const filtered = database.cards.filter((card) =>
-      evaluateTagFilter(
-        card,
-        valuesByCardId.get(card.id) ?? emptyMap,
-        propertiesById,
-        effectiveFilter,
-        cardTitleById,
-      ),
+  // Rules still awaiting a value are not sent to the server (they would only produce 400s).
+  const serverQueryFilter = useMemo<TagFilterGroup | undefined>(() => {
+    const rules = effectiveFilter.rules.filter(
+      (r) => !operatorNeedsValue(r.operator) || (r.value ?? "").trim() !== "",
     );
-    const sorted = sortTagCards(filtered, valuesByCardId, propertiesById, sorts, cardTitleById);
-    const manualOrder = activeView ? cardOrderByView[activeView.id] : undefined;
-    if (!manualOrder || manualOrder.length === 0 || sorts.length > 0) {
-      return sorted;
-    }
-    const orderIdx = new Map(manualOrder.map((id, idx) => [id, idx]));
-    return [...sorted].sort((a, b) => {
-      const ia = orderIdx.get(a.id);
-      const ib = orderIdx.get(b.id);
-      if (ia !== undefined && ib !== undefined) return ia - ib;
-      if (ia !== undefined) return -1;
-      if (ib !== undefined) return 1;
-      return 0;
-    });
-  }, [activeView, cardOrderByView, cardTitleById, database, effectiveFilter, propertiesById, valuesByCardId]);
+    return rules.length > 0 ? { conjunction: effectiveFilter.conjunction, rules } : undefined;
+  }, [effectiveFilter]);
 
+  const dbTagId = database?.tag.id ?? null;
+  const activeViewKey = activeView?.id ?? null;
+  const activeViewSort = activeView?.sort;
+  const queryScope = dbTagId && activeViewKey ? `${dbTagId}:${activeViewKey}` : "";
+
+  // Debounce filter/sort edits; switching tag/view applies immediately.
+  useEffect(() => {
+    if (!queryScope) return undefined;
+    const next = { scope: queryScope, filter: serverQueryFilter, sort: activeViewSort ?? [] };
+    if (queryScopeRef.current !== queryScope) {
+      queryScopeRef.current = queryScope;
+      setDebouncedQuery(next);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(next), FILTER_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeViewSort, queryScope, serverQueryFilter]);
+
+  // Server-side filter/sort/descendants: refetch the first page when the effective query changes.
+  useEffect(() => {
+    if (!selectedTagId || dbTagId !== selectedTagId || loadedTagIdRef.current !== selectedTagId) return;
+    if (!queryScope || debouncedQuery.scope !== queryScope) return;
+    const next: TagDatabaseQuery = {
+      includeDescendants: includeSubtags,
+      filter: debouncedQuery.filter,
+      sort: debouncedQuery.sort,
+    };
+    if (queryKeyOf(next) === queryKeyOf(appliedQueryRef.current)) return;
+    appliedQueryRef.current = next;
+    void refreshDatabase(selectedTagId);
+  }, [dbTagId, debouncedQuery, includeSubtags, queryScope, refreshDatabase, selectedTagId]);
+
+  // The server already filtered and sorted the full set; the page renders it as-is.
+  const displayedCards = useMemo(() => database?.cards ?? [], [database]);
+
+  const hasActiveSort = (activeView?.sort?.length ?? 0) > 0;
+
+  const kanbanColumns = useMemo(
+    () => (kanbanGroupProperty ? kanbanColumnsForProperty(kanbanGroupProperty) : []),
+    [kanbanGroupProperty],
+  );
+
+  const kanbanColumnCards = useMemo(() => {
+    const result = new Map<string, NoteSummary[]>();
+    if (!kanbanGroupProperty) return result;
+    const grouped = groupCardsByKanbanColumn(
+      displayedCards,
+      kanbanGroupProperty,
+      valuesByCardId,
+      kanbanGroupProperty.id,
+    );
+    for (const [columnId, cards] of grouped) {
+      result.set(
+        columnId,
+        hasActiveSort
+          ? cards
+          : applyCardOrderToGroup(
+              cards,
+              activeView?.cardOrder?.[kanbanOrderGroupKey(kanbanGroupProperty.id, columnId)],
+            ),
+      );
+    }
+    return result;
+  }, [activeView?.cardOrder, displayedCards, hasActiveSort, kanbanGroupProperty, valuesByCardId]);
+
+  // Drop selections for cards that are no longer loaded (filter change, trash, untag).
+  useEffect(() => {
+    setSelectedNoteIds((prev) => {
+      if (prev.size === 0) return prev;
+      const loaded = new Set(displayedCards.map((c) => c.id));
+      const next = new Set([...prev].filter((id) => loaded.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [displayedCards]);
   const handleCreateTag = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newTagName.trim().replace(/^#/, "");
@@ -513,12 +697,66 @@ export function TagsPage({
     }
   };
 
-  const handleCommitRenameTag = async (tagId: string) => {
-    const trimmed = editingTagName.trim().replace(/^#/, "");
-    setEditingTagId(null);
-    if (!trimmed) return;
+  const handleCreateSubtag = async (parentId: string, name: string) => {
+    setCreatingTag(true);
     try {
-      const updated = await renameTag(tagId, trimmed);
+      const created = await createTag(name, parentId);
+      setCollapsedTagIds((prev) => {
+        const next = new Set(prev);
+        next.delete(parentId);
+        return next;
+      });
+      await refreshTags(created.id);
+      selectTag(created.id);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to create subtag",
+      });
+    } finally {
+      setCreatingTag(false);
+    }
+  };
+
+  const toggleTagCollapsed = (tagId: string) => {
+    setCollapsedTagIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(tagId)) next.delete(tagId);
+      else next.add(tagId);
+      return next;
+    });
+  };
+
+  const handleMoveTag = async (tag: Tag, parentId: string | null) => {
+    if ((tag.parentId ?? null) === parentId) return;
+    if (!isValidTagParent(tags, tag.id, parentId)) {
+      showToast({ kind: "error", message: "A tag cannot be moved under itself or its own subtags." });
+      return;
+    }
+    try {
+      const saved = await updateTag(tag.id, { parentId });
+      const updated: Tag = { ...saved, parentId: saved.parentId ?? null };
+      setTags((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setDatabase((prev) => (prev && prev.tag.id === updated.id ? { ...prev, tag: updated } : prev));
+      if (parentId) {
+        setCollapsedTagIds((prev) => {
+          const next = new Set(prev);
+          next.delete(parentId);
+          return next;
+        });
+      }
+      if (includeSubtags && selectedTagId) void refreshDatabase(selectedTagId);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to move tag",
+      });
+    }
+  };
+
+  const handleRenameTag = async (tagId: string, name: string) => {
+    try {
+      const updated = await renameTag(tagId, name);
       setTags((prev) => prev.map((t) => (t.id === tagId ? updated : t)));
       if (database && database.tag.id === tagId) {
         setDatabase({ ...database, tag: updated });
@@ -548,6 +786,8 @@ export function TagsPage({
         });
       }
       showToast({ kind: "success", message: `Deleted #${tag.name}` });
+      // Resync: the server decides how a deleted parent's subtags are re-parented.
+      void listTags().then(setTags).catch(() => undefined);
     } catch (err) {
       showToast({
         kind: "error",
@@ -566,6 +806,7 @@ export function TagsPage({
       filter: TagFilterGroup;
       sort: TagSortRule[];
       hiddenColumns: string[];
+      cardOrder: Record<string, string[]>;
       sortOrder: number;
     }>,
   ) => {
@@ -595,6 +836,7 @@ export function TagsPage({
       filter: TagFilterGroup;
       sort: TagSortRule[];
       hiddenColumns: string[];
+      cardOrder: Record<string, string[]>;
       sortOrder: number;
     }>,
   ) => {
@@ -626,7 +868,7 @@ export function TagsPage({
       const created = await createTagView(database.tag.id, {
         name,
         kind,
-        groupByPropertyId: kind === "kanban" ? selectProperties[0]?.id : undefined,
+        groupByPropertyId: kind === "kanban" ? groupableProperties[0]?.id : undefined,
       });
       setDatabase((prev) => (prev ? { ...prev, views: [...prev.views, created] } : prev));
       setActiveViewId(created.id);
@@ -860,47 +1102,91 @@ export function TagsPage({
       kanbanGroupProperty,
       kanbanGroupProperty.options.filter((opt) => opt.id !== target.id),
     );
-    if (database) {
-      const affected = database.cards.filter(
-        (c) => valuesByCardId.get(c.id)?.get(kanbanGroupProperty.id) === target.id,
+    if (!database) return;
+    for (const card of database.cards) {
+      const value = valuesByCardId.get(card.id)?.get(kanbanGroupProperty.id);
+      const holdsOption = Array.isArray(value) ? value.includes(target.id) : value === target.id;
+      if (!holdsOption) continue;
+      await handleChangePropertyValue(
+        card.id,
+        kanbanGroupProperty.id,
+        kanbanValueAfterMove(kanbanGroupProperty, value, target.id, KANBAN_NONE_COLUMN),
       );
-      for (const card of affected) {
-        await handleChangePropertyValue(card.id, kanbanGroupProperty.id, null);
-      }
     }
   };
 
   const handleMoveKanbanCard = async (
     cardId: string,
+    fromColId: string,
     targetColId: string,
     insertBeforeCardId?: string,
   ) => {
-    if (!kanbanGroupProperty || !activeView) return;
-    setCardOrderByView((prev) => {
-      const base = prev[activeView.id]?.length
-        ? [...prev[activeView.id]]
-        : displayedCards.map((c) => c.id);
-      const filtered = base.filter((id) => id !== cardId);
-      if (insertBeforeCardId && insertBeforeCardId !== cardId) {
-        const idx = filtered.indexOf(insertBeforeCardId);
-        if (idx >= 0) {
-          filtered.splice(idx, 0, cardId);
-        } else {
-          filtered.push(cardId);
-        }
-      } else {
-        filtered.push(cardId);
-      }
-      return { ...prev, [activeView.id]: filtered };
-    });
+    if (!database || !kanbanGroupProperty || !activeView) return;
+    const property = kanbanGroupProperty;
 
-    const currentVal = valuesByCardId.get(cardId)?.get(kanbanGroupProperty.id);
-    const knownIds = new Set(kanbanGroupProperty.options.map((o) => o.id));
-    const currentColId =
-      typeof currentVal === "string" && knownIds.has(currentVal) ? currentVal : "__none__";
-    if (currentColId !== targetColId) {
-      const nextVal = targetColId === "__none__" ? null : targetColId;
-      await handleChangePropertyValue(cardId, kanbanGroupProperty.id, nextVal);
+    // Active sort rules win over manual order, so nothing is persisted while sorting.
+    if (!hasActiveSort) {
+      const groupKey = kanbanOrderGroupKey(property.id, targetColId);
+      const visibleIds = (kanbanColumnCards.get(targetColId) ?? []).map((c) => c.id);
+      const loadedIds = new Set(displayedCards.map((c) => c.id));
+      // Keep the saved positions of cards that are not loaded yet (pagination).
+      const unloadedIds = (activeView.cardOrder?.[groupKey] ?? []).filter((id) => !loadedIds.has(id));
+      const cardOrder = computeUpdatedCardOrder(activeView.cardOrder, groupKey, [
+        ...moveCardInOrder(visibleIds, cardId, insertBeforeCardId),
+        ...unloadedIds,
+      ]);
+      setDatabase((prev) =>
+        prev
+          ? { ...prev, views: prev.views.map((v) => (v.id === activeView.id ? { ...v, cardOrder } : v)) }
+          : prev,
+      );
+      void patchActiveView({ cardOrder });
+    }
+
+    if (fromColId !== targetColId) {
+      const current = valuesByCardId.get(cardId)?.get(property.id);
+      await handleChangePropertyValue(
+        cardId,
+        property.id,
+        kanbanValueAfterMove(property, current, fromColId, targetColId),
+      );
+    }
+  };
+
+  const dropKanbanCard = (e: React.DragEvent, targetColId: string, insertBeforeCardId?: string) => {
+    e.preventDefault();
+    setDragOverColId(null);
+    const droppedId = draggingCardId || e.dataTransfer.getData("text/plain");
+    const fromColId = draggingFromColId;
+    setDraggingCardId(null);
+    setDraggingFromColId(null);
+    if (!droppedId || !fromColId) return;
+    void handleMoveKanbanCard(droppedId, fromColId, targetColId, insertBeforeCardId);
+  };
+
+  const toggleCardSelected = (noteId: string) => {
+    setSelectedNoteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  };
+
+  const selectAllLoaded = () => setSelectedNoteIds(new Set(displayedCards.map((c) => c.id)));
+
+  const runBulk = async (action: (noteIds: string[]) => Promise<void>, successMessage: string) => {
+    if (!database || bulkBusy || selectedNoteIds.size === 0) return;
+    const noteIds = [...selectedNoteIds];
+    setBulkBusy(true);
+    try {
+      await action(noteIds);
+      showToast({ kind: "success", message: successMessage });
+      await refreshDatabase(database.tag.id);
+    } catch (err) {
+      showToast({ kind: "error", message: err instanceof Error ? err.message : "Bulk action failed" });
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -1023,71 +1309,20 @@ export function TagsPage({
         <div className="flex-1 overflow-y-auto p-1.5 no-scrollbar">
           {loadingTags ? (
             <p className="px-2 py-3 text-xs text-muted">Loading tags...</p>
-          ) : filteredTags.length === 0 ? (
+          ) : visibleTagRows.length === 0 ? (
             <p className="px-2 py-3 text-xs text-muted">No tags found.</p>
           ) : (
-            <ul className="space-y-0.5">
-              {filteredTags.map((tag) => {
-                const isSelected = tag.id === selectedTagId;
-                const isEditing = editingTagId === tag.id;
-                return (
-                  <li key={tag.id} className="group flex items-center gap-1">
-                    {isEditing ? (
-                      <form
-                        className="flex flex-1 items-center gap-1 px-1 py-0.5"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleCommitRenameTag(tag.id);
-                        }}
-                      >
-                        <Input
-                          autoFocus
-                          value={editingTagName}
-                          onChange={(e) => setEditingTagName(e.target.value)}
-                          onBlur={() => void handleCommitRenameTag(tag.id)}
-                          className="h-7 text-xs"
-                        />
-                      </form>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => selectTag(tag.id)}
-                          className={cn(
-                            "flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                            isSelected
-                              ? "bg-tint font-medium text-accent"
-                              : "text-ink hover:bg-tint",
-                          )}
-                        >
-                          <Tags className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
-                          <span className="truncate">#{tag.name}</span>
-                        </button>
-                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
-                          <IconButton
-                            size="sm"
-                            aria-label={`Rename #${tag.name}`}
-                            onClick={() => {
-                              setEditingTagId(tag.id);
-                              setEditingTagName(tag.name);
-                            }}
-                          >
-                            <Pencil className="size-3" aria-hidden="true" />
-                          </IconButton>
-                          <IconButton
-                            size="sm"
-                            aria-label={`Delete #${tag.name}`}
-                            onClick={() => setDeletingTag(tag)}
-                          >
-                            <Trash2 className="size-3" aria-hidden="true" />
-                          </IconButton>
-                        </div>
-                      </>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            <TagTreeList
+              rows={visibleTagRows}
+              selectedTagId={selectedTagId}
+              moveTargetsFor={moveTargetsFor}
+              onSelect={selectTag}
+              onToggle={toggleTagCollapsed}
+              onRename={(tagId, name) => void handleRenameTag(tagId, name)}
+              onCreateSubtag={(parentId, name) => void handleCreateSubtag(parentId, name)}
+              onMove={(tag, parentId) => void handleMoveTag(tag, parentId)}
+              onDelete={setDeletingTag}
+            />
           )}
         </div>
       </aside>
@@ -1164,6 +1399,18 @@ export function TagsPage({
                     </div>
 
                     <div className="relative flex flex-wrap items-center gap-1.5">
+                      {selectedTagHasSubtags ? (
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted">
+                          <input
+                            type="checkbox"
+                            checked={includeSubtags}
+                            onChange={(e) => setIncludeSubtags(e.target.checked)}
+                            className="size-3.5 accent-accent"
+                          />
+                          <span>Include subtags</span>
+                        </label>
+                      ) : null}
+                      {refetching ? <span role="status" className="text-xs text-muted">Updating…</span> : null}
                       {/* Filter Button & Popover */}
                       <div className="relative" data-tag-popover-root="filter">
                         <Button
@@ -1512,7 +1759,7 @@ export function TagsPage({
                             </div>
                           ) : null}
                         </div>
-                      ) : selectProperties.length > 0 ? (
+                      ) : groupableProperties.length > 0 ? (
                         <label className="flex items-center gap-1.5 text-xs text-muted">
                           <span>Group by</span>
                           <select
@@ -1522,7 +1769,7 @@ export function TagsPage({
                             }
                             className="rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
                           >
-                            {selectProperties.map((p) => (
+                            {groupableProperties.map((p) => (
                               <option key={p.id} value={p.id}>
                                 {p.name}
                               </option>
@@ -1683,6 +1930,32 @@ export function TagsPage({
                   </div>
                 </header>
 
+                {selectedNoteIds.size > 0 ? (
+                  <TagBulkActionBar
+                    selectedCount={selectedNoteIds.size}
+                    loadedCount={displayedCards.length}
+                    tagOptions={tagOptions}
+                    properties={database.properties}
+                    cardTitles={cardTitleById}
+                    busy={bulkBusy}
+                    onSelectAll={selectAllLoaded}
+                    onClear={() => setSelectedNoteIds(new Set())}
+                    onChangeTags={(add, remove) =>
+                      void runBulk(
+                        (noteIds) => batchUpdateNoteTags(noteIds, add, remove),
+                        add.length > 0 ? "Tag added" : "Tag removed",
+                      )
+                    }
+                    onSetProperty={(propertyId, value) =>
+                      void runBulk(
+                        (noteIds) => batchUpdateTagPropertyValues(database.tag.id, { noteIds, propertyId, value }),
+                        "Property updated",
+                      )
+                    }
+                    onTrash={() => void runBulk(batchTrashNotes, "Moved to Trash")}
+                  />
+                ) : null}
+
                 {/* Active View Body */}
                 {activeView.kind === "table" ? (
                   <div className="min-h-0 flex-1 overflow-auto p-4">
@@ -1691,7 +1964,18 @@ export function TagsPage({
                         <thead>
                           <tr className="border-b border-line bg-canvas text-muted">
                             <th className="min-w-56 border-r border-line px-3 py-2 font-medium">
-                              Title
+                              <label className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  aria-label="Select all loaded cards"
+                                  checked={displayedCards.length > 0 && selectedNoteIds.size === displayedCards.length}
+                                  onChange={(e) =>
+                                    e.target.checked ? selectAllLoaded() : setSelectedNoteIds(new Set())
+                                  }
+                                  className="size-3.5 accent-accent"
+                                />
+                                <span>Title</span>
+                              </label>
                             </th>
                             {visibleProperties.map((prop) => (
                               <th
@@ -1801,12 +2085,19 @@ export function TagsPage({
                               className="border-b border-line transition-colors hover:bg-tint/40"
                             >
                               <td className="border-r border-line px-3 py-1.5">
-                                <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select ${card.label || "Untitled"}`}
+                                    checked={selectedNoteIds.has(card.id)}
+                                    onChange={() => toggleCardSelected(card.id)}
+                                    className="size-3.5 shrink-0 accent-accent"
+                                  />
                                   <button
                                     type="button"
                                     onClick={(e) => handleOpenCard(e, card)}
                                     title="Click to open, Alt+Click to open in Side Panel"
-                                    className="truncate text-left font-medium text-ink hover:text-accent"
+                                    className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:text-accent"
                                   >
                                     {card.label || "Untitled"}
                                   </button>
@@ -1902,8 +2193,8 @@ export function TagsPage({
                     {!kanbanGroupProperty ? (
                       <EmptyState
                         icon={<Kanban className="size-6" aria-hidden="true" />}
-                        title="No Select property to group by"
-                        message="Add a Select property in Table view to organize cards into Kanban columns."
+                        title="No property to group by"
+                        message="Add a Select, Multi-select or Checkbox property in Table view to organize cards into columns."
                         action={
                           <Button
                             size="sm"
@@ -1927,20 +2218,10 @@ export function TagsPage({
                     ) : (
                       <div className="flex min-h-0 flex-1 flex-col gap-3">
                         <div className="flex min-h-0 flex-1 items-start gap-3">
-                          {[
-                            { id: "__none__", label: `No ${kanbanGroupProperty.name}`, color: "neutral" },
-                            ...kanbanGroupProperty.options,
-                          ].map((col, colIndex) => {
-                            const knownIds = new Set(kanbanGroupProperty.options.map((o) => o.id));
-                            const colCards = displayedCards.filter((card) => {
-                              const val = valuesByCardId.get(card.id)?.get(kanbanGroupProperty.id);
-                              if (col.id === "__none__") {
-                                return val === null || val === undefined || val === "" || (typeof val === "string" && !knownIds.has(val));
-                              }
-                              return val === col.id;
-                            });
-                            const isRealOption = col.id !== "__none__";
-                            const optionIndex = colIndex - 1;
+                          {kanbanColumns.map((col) => {
+                            const colCards = kanbanColumnCards.get(col.id) ?? [];
+                            const isRealOption = col.isOption;
+                            const optionIndex = kanbanGroupProperty.options.findIndex((o) => o.id === col.id);
                             const isEditingOption = isRealOption && editingOptionId === col.id;
                             const isMenuOpen = isRealOption && openKanbanOptionId === col.id;
 
@@ -1957,14 +2238,7 @@ export function TagsPage({
                                     setDragOverColId((prev) => (prev === col.id ? null : prev));
                                   }
                                 }}
-                                onDrop={(e) => {
-                                  e.preventDefault();
-                                  setDragOverColId(null);
-                                  const droppedId = draggingCardId || e.dataTransfer.getData("text/plain");
-                                  if (!droppedId) return;
-                                  setDraggingCardId(null);
-                                  void handleMoveKanbanCard(droppedId, col.id);
-                                }}
+                                onDrop={(e) => dropKanbanCard(e, col.id)}
                                 className={cn(
                                   "flex max-h-full w-72 shrink-0 flex-col rounded-lg border bg-surface p-2.5 transition-colors",
                                   dragOverColId === col.id ? "border-accent bg-tint/30" : "border-line",
@@ -2104,22 +2378,19 @@ export function TagsPage({
                                         e.dataTransfer.effectAllowed = "move";
                                         e.dataTransfer.setData("text/plain", card.id);
                                         setDraggingCardId(card.id);
+                                        setDraggingFromColId(col.id);
                                       }}
                                       onDragOver={(e) => {
                                         e.preventDefault();
                                         e.stopPropagation();
                                       }}
                                       onDrop={(e) => {
-                                        e.preventDefault();
                                         e.stopPropagation();
-                                        setDragOverColId(null);
-                                        const droppedId = draggingCardId || e.dataTransfer.getData("text/plain");
-                                        if (!droppedId) return;
-                                        setDraggingCardId(null);
-                                        void handleMoveKanbanCard(droppedId, col.id, card.id);
+                                        dropKanbanCard(e, col.id, card.id);
                                       }}
                                       onDragEnd={() => {
                                         setDraggingCardId(null);
+                                        setDraggingFromColId(null);
                                         setDragOverColId(null);
                                       }}
                                       className={cn(
@@ -2127,11 +2398,18 @@ export function TagsPage({
                                         draggingCardId === card.id && "opacity-60",
                                       )}
                                     >
-                                      <div className="flex items-start justify-between gap-1.5">
+                                      <div className="flex items-start gap-1.5">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Select ${card.label || "Untitled"}`}
+                                          checked={selectedNoteIds.has(card.id)}
+                                          onChange={() => toggleCardSelected(card.id)}
+                                          className="mt-0.5 size-3.5 shrink-0 accent-accent"
+                                        />
                                         <button
                                           type="button"
                                           onClick={(e) => handleOpenCard(e, card)}
-                                          className="text-left text-xs font-medium text-ink hover:text-accent"
+                                          className="min-w-0 flex-1 text-left text-xs font-medium text-ink hover:text-accent"
                                         >
                                           {card.label || "Untitled"}
                                         </button>
@@ -2170,14 +2448,13 @@ export function TagsPage({
                                           value={col.id}
                                           onChange={(e) => {
                                             const targetId = e.target.value;
-                                            void handleMoveKanbanCard(card.id, targetId);
+                                            void handleMoveKanbanCard(card.id, col.id, targetId);
                                           }}
                                           className="h-5 max-w-full rounded border border-line bg-surface px-1 text-2xs text-muted focus:border-accent focus:text-ink focus:outline-none"
                                         >
-                                          <option value="__none__">No {kanbanGroupProperty.name}</option>
-                                          {kanbanGroupProperty.options.map((opt) => (
-                                            <option key={opt.id} value={opt.id}>
-                                              {opt.label}
+                                          {kanbanColumns.map((target) => (
+                                            <option key={target.id} value={target.id}>
+                                              {target.label}
                                             </option>
                                           ))}
                                         </select>
@@ -2194,7 +2471,7 @@ export function TagsPage({
                                     setKanbanDraftByCol((prev) => ({ ...prev, [col.id]: "" }));
                                     void handleCreateCardInTag(draft, {
                                       propertyId: kanbanGroupProperty.id,
-                                      value: col.id === "__none__" ? null : col.id,
+                                      value: kanbanValueAfterMove(kanbanGroupProperty, null, KANBAN_NONE_COLUMN, col.id),
                                     });
                                   }}
                                 >
@@ -2216,7 +2493,7 @@ export function TagsPage({
                           })}
 
                           {/* + Add option column */}
-                          <div className="w-60 shrink-0 rounded-lg border border-dashed border-line bg-surface/60 p-2.5">
+                          {kanbanGroupProperty.kind !== "checkbox" && <div className="w-60 shrink-0 rounded-lg border border-dashed border-line bg-surface/60 p-2.5">
                             {addingOption ? (
                               <form onSubmit={handleAddKanbanOption} className="space-y-2">
                                 <Input
@@ -2255,7 +2532,7 @@ export function TagsPage({
                                 <span>Add option</span>
                               </Button>
                             )}
-                          </div>
+                          </div>}
                         </div>
 
                         {database.hasMore && (

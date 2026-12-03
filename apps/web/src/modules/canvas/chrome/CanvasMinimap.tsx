@@ -3,6 +3,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { useCallback, useMemo, useRef, type PointerEvent } from "react";
 import { readCanvasNoteReference } from "../../../entities/note";
+import { computeNativeMindmapLayout, type NativeMindmap } from "../../mindmap";
 import { computeSceneBounds } from "./canvas-viewport-prefs";
 
 const MINIMAP_WIDTH = 180;
@@ -21,6 +22,7 @@ export function CanvasMinimap({
   open,
   api,
   elements,
+  mindmaps = [],
   viewport,
   surfaceSize,
   narrowCanvas = false,
@@ -28,6 +30,7 @@ export function CanvasMinimap({
   open: boolean;
   api: ExcalidrawImperativeAPI | null;
   elements: readonly OrderedExcalidrawElement[];
+  mindmaps?: readonly NativeMindmap[];
   viewport: { zoom: number; scrollX: number; scrollY: number };
   surfaceSize: { width: number; height: number };
   narrowCanvas?: boolean;
@@ -38,6 +41,21 @@ export function CanvasMinimap({
   const liveElements = useMemo(
     () => elements.filter((el) => !el.isDeleted),
     [elements],
+  );
+
+  const mindmapRects = useMemo(
+    () =>
+      mindmaps.map((mm) => {
+        const layout = computeNativeMindmapLayout(mm);
+        return {
+          id: mm.id,
+          x: layout.bounds.minX,
+          y: layout.bounds.minY,
+          width: Math.max(1, layout.bounds.width),
+          height: Math.max(1, layout.bounds.height),
+        };
+      }),
+    [mindmaps],
   );
 
   const viewRect = useMemo(() => {
@@ -53,7 +71,7 @@ export function CanvasMinimap({
   }, [surfaceSize.height, surfaceSize.width, viewport.scrollX, viewport.scrollY, viewport.zoom]);
 
   const world = useMemo<MinimapWorld>(() => {
-    const sceneBounds = computeSceneBounds(liveElements);
+    const sceneBounds = computeSceneBounds(liveElements, mindmapRects);
     const minX = sceneBounds ? Math.min(sceneBounds.minX, viewRect.x) : viewRect.x;
     const minY = sceneBounds ? Math.min(sceneBounds.minY, viewRect.y) : viewRect.y;
     const maxX = sceneBounds
@@ -72,7 +90,7 @@ export function CanvasMinimap({
     const offsetY = MINIMAP_PADDING + (innerHeight - worldHeight * scale) / 2;
 
     return { minX, minY, scale, offsetX, offsetY };
-  }, [liveElements, viewRect]);
+  }, [liveElements, mindmapRects, viewRect]);
 
   const panToClientPoint = useCallback(
     (clientX: number, clientY: number) => {
@@ -176,6 +194,24 @@ export function CanvasMinimap({
               rx={1.5}
               strokeWidth={isNote ? 0.75 : 0}
               className={className}
+            />
+          );
+        })}
+        {mindmapRects.map((mm) => {
+          const x = world.offsetX + (mm.x - world.minX) * world.scale;
+          const y = world.offsetY + (mm.y - world.minY) * world.scale;
+          const width = Math.max(4, mm.width * world.scale);
+          const height = Math.max(3, mm.height * world.scale);
+          return (
+            <rect
+              key={`mindmap:${mm.id}`}
+              x={x}
+              y={y}
+              width={width}
+              height={height}
+              rx={2}
+              strokeWidth={0.75}
+              className="fill-accent/20 stroke-accent/70"
             />
           );
         })}

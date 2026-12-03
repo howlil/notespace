@@ -116,8 +116,9 @@ export type NoteBacklinkInfo = {
   workspaceId: string;
   workspaceTitle: string;
   kind: NoteBacklinkKind;
-  sourceBlockId?: string;
-  targetBlockId?: string;
+  sourceBlockId?: string | null;
+  targetBlockId?: string | null;
+  occurrenceIndex?: number;
 };
 
 export type NoteOutgoingRefInfo = {
@@ -126,8 +127,9 @@ export type NoteOutgoingRefInfo = {
   excerpt?: string;
   kind: NoteBacklinkKind;
   unresolved?: boolean;
-  sourceBlockId?: string;
-  targetBlockId?: string;
+  sourceBlockId?: string | null;
+  targetBlockId?: string | null;
+  occurrenceIndex?: number;
 };
 
 export type NoteInfo = {
@@ -150,6 +152,7 @@ export type NoteRevision = {
 
 interface NoteHttpClient {
   createNote(document?: NoteDocument, options?: { kind?: NoteKind }): Promise<Note>;
+  duplicateNote(noteId: string): Promise<Note>;
   getNote(noteId: string): Promise<Note>;
   listNotes(params?: ListNotesParams): Promise<NoteSummary[]>;
   listNotesPage(params?: ListNotesParams): Promise<NoteListPage>;
@@ -161,6 +164,7 @@ interface NoteHttpClient {
   deleteNoteInstance(workspaceId: string, instanceId: string, canvas: Snapshot, expectedCanvasVersion: number): Promise<NoteCanvasState>;
   deleteNote(noteId: string): Promise<void>;
   trashNote(noteId: string): Promise<void>;
+  batchTrashNotes(noteIds: string[]): Promise<void>;
   listTrashedNotes(): Promise<TrashedNote[]>;
   restoreTrashedNote(noteId: string): Promise<void>;
   deleteTrashedNote(noteId: string): Promise<void>;
@@ -246,6 +250,15 @@ function createNoteHttpClient(transport: HttpTransport = fetchTransport): NoteHt
       notifyLibraryChanged();
       return created;
     },
+    duplicateNote: async (noteId) => {
+      const created = normalizeNote(await request<Note>(
+        `/api/notes/${encodeURIComponent(noteId)}/duplicate`,
+        { method: "POST" },
+        transport,
+      ));
+      notifyLibraryChanged();
+      return created;
+    },
     updateNote: async (noteId, document, expectedRevision) => {
       const updated = normalizeNote(await request<Note>(`/api/notes/${encodeURIComponent(noteId)}`, {
         method: "PUT",
@@ -280,6 +293,16 @@ function createNoteHttpClient(transport: HttpTransport = fetchTransport): NoteHt
     trashNote: async (noteId) => {
       await request<void>(`/api/notes/${encodeURIComponent(noteId)}/trash`, { method: "POST" }, transport);
       notifyEntityEvent({ kind: "card-deleted", noteId });
+      notifyLibraryChanged();
+    },
+    batchTrashNotes: async (noteIds) => {
+      await request<void>("/api/notes/batch-trash", {
+        method: "POST",
+        ...json({ noteIds }),
+      }, transport);
+      for (const noteId of noteIds) {
+        if (noteId) notifyEntityEvent({ kind: "card-deleted", noteId });
+      }
       notifyLibraryChanged();
     },
     listTrashedNotes: async () => {
@@ -327,11 +350,13 @@ export const getNoteInfo = defaultClient.getNoteInfo;
 export const listNoteRevisions = defaultClient.listNoteRevisions;
 export const restoreNoteRevision = defaultClient.restoreNoteRevision;
 export const createNote = defaultClient.createNote;
+export const duplicateNote = defaultClient.duplicateNote;
 export const updateNote = defaultClient.updateNote;
 export const createNoteInstance = defaultClient.createNoteInstance;
 export const deleteNoteInstance = defaultClient.deleteNoteInstance;
 export const deleteNote = defaultClient.deleteNote;
 export const trashNote = defaultClient.trashNote;
+export const batchTrashNotes = defaultClient.batchTrashNotes;
 export const listTrashedNotes = defaultClient.listTrashedNotes;
 export const restoreTrashedNote = defaultClient.restoreTrashedNote;
 export const deleteTrashedNote = defaultClient.deleteTrashedNote;

@@ -698,7 +698,7 @@ test("advanced block editor supports image paste, math validation recovery, tabl
     }, editor, tinyPng.toString("base64"));
     await waitFor(
       async () => findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "imageBlock")
-        .some((block) => /\/api\/workspaces\/[^/]+\/assets\/.+/.test(block.attrs?.src ?? "")),
+        .some((block) => (block.attrs?.src ?? "").match(/\/api\/workspaces\/[^/]+\/assets\/.+/)),
       "Pasted image is stored as an imageBlock in Canonical Doc JSON v2",
     );
     const pastedImageBlock = findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "imageBlock")[0];

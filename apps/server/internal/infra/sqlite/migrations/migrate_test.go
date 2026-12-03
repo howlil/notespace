@@ -204,3 +204,71 @@ func TestNoteRevisionsTableExistsAfterRun(t *testing.T) {
 		t.Fatalf("note_highlights table count = %d, want 1", highlightsCount)
 	}
 }
+
+func TestMigration0046TagHierarchyAndViewOrderFreshAndUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "upgrade-0046.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, checksum TEXT, applied_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+
+	names, err := fs.Glob(files, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.Compare(name, TagHierarchyAndViewOrderMigration) >= 0 {
+			break
+		}
+		contents, err := fs.ReadFile(files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, string(contents)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(name,checksum,applied_at) VALUES (?,?,?)`, name, checksum(contents), "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO tags(id,name,normalized_key,created_at,updated_at) VALUES ('t1','Root','root','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,sort_order,created_at,updated_at) VALUES ('v1','t1','Table','table','','{"conjunction":"and","rules":[]}','[]','[]',0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run(ctx, db); err != nil {
+		t.Fatalf("Run upgrade to 0046: %v", err)
+	}
+
+	var parentID sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT parent_id FROM tags WHERE id='t1'`).Scan(&parentID); err != nil {
+		t.Fatalf("select tags.parent_id: %v", err)
+	}
+	if parentID.Valid {
+		t.Fatalf("existing tag parent_id = %q, want NULL", parentID.String)
+	}
+
+	var cardOrder string
+	if err := db.QueryRowContext(ctx, `SELECT card_order_json FROM tag_views WHERE id='v1'`).Scan(&cardOrder); err != nil {
+		t.Fatalf("select tag_views.card_order_json: %v", err)
+	}
+	if cardOrder != "{}" {
+		t.Fatalf("existing tag_view card_order_json = %q, want {}", cardOrder)
+	}
+
+	var idxCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='idx_tags_parent_id'`).Scan(&idxCount); err != nil || idxCount != 1 {
+		t.Fatalf("idx_tags_parent_id count = %d, err = %v", idxCount, err)
+	}
+}

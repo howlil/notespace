@@ -88,6 +88,7 @@ export function CanvasOverlayLayers({
   getCardActions,
   onUpdateNote,
   onAutoResizeNote,
+  onMoveNote,
   onRemoveMissingNote,
   onSuccess,
   onError,
@@ -153,6 +154,7 @@ export function CanvasOverlayLayers({
   getCardActions?: (element: OrderedExcalidrawElement, reference: CanvasNoteReference) => CanvasNoteCardFloatingActions | undefined;
   onUpdateNote: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   onAutoResizeNote: (elementId: string, height: number) => void;
+  onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
   onRemoveMissingNote: (elementId: string) => void;
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
@@ -294,6 +296,7 @@ export function CanvasOverlayLayers({
         onRegisterDocuments={onRegisterNoteDocuments}
         onUpdateNote={onUpdateNote}
         onAutoResize={onAutoResizeNote}
+        onMoveNote={onMoveNote}
         onRemoveMissing={onRemoveMissingNote}
         onSuccess={onSuccess}
         onError={onError}

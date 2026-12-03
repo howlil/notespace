@@ -30,12 +30,15 @@ export type ActiveCanvasOutlineItem = {
   kind: "note" | "frame" | "shortcut" | "mindmap" | "object";
 };
 
+export type ActiveCanvasOutlineSection = {
+  elementId: string;
+  label: string;
+  children: ActiveCanvasOutlineItem[];
+  childrenSections?: ActiveCanvasOutlineSection[];
+};
+
 export type ActiveCanvasOutlineTree = {
-  sections: Array<{
-    elementId: string;
-    label: string;
-    children: ActiveCanvasOutlineItem[];
-  }>;
+  sections: ActiveCanvasOutlineSection[];
   ungrouped: ActiveCanvasOutlineItem[];
 };
 

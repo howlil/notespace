@@ -5,7 +5,12 @@ import type { Workspace } from "../../entities/workspace";
 import { subscribeEntityEvents } from "../../platform/api/library-invalidation";
 import type { Note } from "../../platform/api/note-api";
 import { useStore } from "../../shared/lib/use-store";
-import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
+import {
+  hasActiveOverlay,
+  isBlockEditorTarget,
+  isSafeGlobalShellShortcut,
+  isTextInputTarget,
+} from "../../shared/browser/keyboard-guards";
 import { BrowserTabsSection, LibrarySidebar, type BrowserNavDestination } from "../../modules/library";
 import {
   CanvasNoteStoreProvider,
@@ -21,11 +26,13 @@ import {
   browserNavStore,
   clearUnpinnedTabsInGroup,
   closeTab,
+  consumeExplicitHomeNavigation,
   createPinnedFolder,
   createTabGroup,
   deletePinnedFolder,
   deleteTabGroup,
   getOrderedGroupTabIds,
+  getRestorableActiveTarget,
   getTabCurrentDestination,
   goBack,
   goForward,
@@ -55,8 +62,10 @@ import {
   type TabTarget,
 } from "./browser-nav-store";
 import {
+  hydrateRightDockStoreFromStorage,
   openNoteInSideCards,
   pruneDeletedCard as pruneDeletedDockCard,
+  rightDockStore,
   selectDockNote,
 } from "./right-dock-store";
 
@@ -105,28 +114,30 @@ export function PersistentAppShell({ children }: Props) {
     return { ...routeWorkspace, version: Math.max(routeWorkspace.version, liveVersion) };
   }, [activeSession, routeWorkspace]);
 
-  const navigateToDestination = useCallback((dest: NavDestination | null) => {
+  const navigateToDestination = useCallback((dest: NavDestination | null, options?: { replace?: boolean }) => {
+    const replace = options?.replace ?? false;
     if (!dest) {
-      void navigate({ to: "/map", search: {} });
+      void navigate({ to: "/map", search: {}, replace });
     } else if (dest.kind === "home") {
-      void navigate({ to: "/", search: {} });
+      void navigate({ to: "/", search: {}, replace });
     } else if (dest.kind === "map") {
-      void navigate({ to: "/map", search: {} });
+      void navigate({ to: "/map", search: {}, replace });
     } else if (dest.kind === "cards") {
-      void navigate({ to: "/cards" });
+      void navigate({ to: "/cards", replace });
     } else if (dest.kind === "journal") {
-      void navigate({ to: "/journal" as "/" });
+      void navigate({ to: "/journal" as "/", replace });
     } else if (dest.kind === "highlights") {
-      void navigate({ to: "/highlights" as "/" });
+      void navigate({ to: "/highlights" as "/", replace });
     } else if (dest.kind === "tags") {
-      void navigate({ to: "/tags" as "/" });
+      void navigate({ to: "/tags" as "/", replace });
     } else if (dest.kind === "card") {
-      void navigate({ to: "/cards/$noteId", params: { noteId: dest.noteId } });
+      void navigate({ to: "/cards/$noteId", params: { noteId: dest.noteId }, replace });
     } else {
       void navigate({
         to: "/workspaces/$workspaceId",
         params: { workspaceId: dest.workspaceId },
         search: { noteId: undefined },
+        replace,
       });
     }
   }, [navigate]);
@@ -136,6 +147,8 @@ export function PersistentAppShell({ children }: Props) {
     ?? null;
   const activeWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
   const navigateToDestinationRef = useRef(navigateToDestination);
+  const hasHydratedRef = useRef(false);
+  const restoringTargetRef = useRef<TabTarget | null>(null);
 
   useEffect(() => {
     activeWorkspaceIdRef.current = activeWorkspaceId;
@@ -144,12 +157,6 @@ export function PersistentAppShell({ children }: Props) {
   useEffect(() => {
     navigateToDestinationRef.current = navigateToDestination;
   }, [navigateToDestination]);
-
-  useEffect(() => {
-    startTransition(() => {
-      hydrateBrowserNavStoreFromStorage();
-    });
-  }, []);
 
   useEffect(() => {
     const unsubscribe = subscribeEntityEvents((event) => {
@@ -177,6 +184,43 @@ export function PersistentAppShell({ children }: Props) {
   }, []);
 
   useEffect(() => {
+    const isHomeRoute =
+      !isCanvasRoute
+      && !isCardDetailRoute
+      && !isJournalRoute
+      && !isHighlightsRoute
+      && !isTagsRoute
+      && !isMapRoute
+      && !isCardsRoute;
+
+    if (!hasHydratedRef.current) {
+      hasHydratedRef.current = true;
+      hydrateBrowserNavStoreFromStorage();
+      hydrateRightDockStoreFromStorage();
+
+      const explicitHome = consumeExplicitHomeNavigation();
+      const hasLegacyCategoryRedirect = typeof window !== "undefined"
+        && new URLSearchParams(window.location.search).has("category");
+
+      if (isHomeRoute && !explicitHome && !hasLegacyCategoryRedirect) {
+        const restorable = getRestorableActiveTarget();
+        if (restorable) {
+          restoringTargetRef.current = restorable.target;
+          navigateToDestinationRef.current(restorable.target, { replace: true });
+          return;
+        }
+      }
+    }
+
+    if (!isHomeRoute) {
+      restoringTargetRef.current = null;
+    } else if (restoringTargetRef.current) {
+      if (!consumeExplicitHomeNavigation()) {
+        return;
+      }
+      restoringTargetRef.current = null;
+    }
+
     startTransition(() => {
       if (isCanvasRoute && activeWorkspace) {
         syncRouteToNavigation({ kind: "workspace", workspaceId: activeWorkspace.id }, activeWorkspace.title);
@@ -202,14 +246,21 @@ export function PersistentAppShell({ children }: Props) {
   }, [activeCard, activeWorkspace, isCanvasRoute, isCardDetailRoute, isCardsRoute, isHighlightsRoute, isJournalRoute, isMapRoute, isTagsRoute]);
 
   useEffect(() => {
-    if (isCardDetailRoute && activeCard?.id && !activeCard.deletedAt) {
-      selectDockNote(activeCard.id);
-    }
+    if (!isCardDetailRoute || !activeCard?.id || activeCard.deletedAt) return;
+    const cardId = activeCard.id;
+    selectDockNote(cardId);
+    return () => {
+      if (rightDockStore.getSnapshot().selectedNoteId === cardId) {
+        selectDockNote(null);
+      }
+    };
   }, [activeCard?.deletedAt, activeCard?.id, isCardDetailRoute]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || hasActiveOverlay() || isTextInputTarget(event.target)) return;
+      const blockedByInput = isTextInputTarget(event.target)
+        && !(isBlockEditorTarget(event.target) && isSafeGlobalShellShortcut(event));
+      if (event.defaultPrevented || event.isComposing || hasActiveOverlay() || blockedByInput) return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey) {
         const lower = event.key.toLowerCase();
         if (lower === "t" && event.shiftKey) {
@@ -246,9 +297,14 @@ export function PersistentAppShell({ children }: Props) {
           }
           return;
         }
-        if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
+        const digitNumber = !event.shiftKey
+          ? (/^[1-9]$/.test(event.key)
+              ? Number(event.key)
+              : (/^Digit([1-9])$/.test(event.code) ? Number(event.code.slice(5)) : null))
+          : null;
+        if (digitNumber !== null) {
           const orderedIds = getOrderedGroupTabIds(browserNav, browserNav.activeGroupId);
-          const targetId = orderedIds[Number(event.key) - 1];
+          const targetId = orderedIds[digitNumber - 1];
           if (targetId) {
             event.preventDefault();
             selectTab(targetId);
@@ -294,6 +350,13 @@ export function PersistentAppShell({ children }: Props) {
         highlightId: options?.highlightId,
         timestampSeconds: options?.timestampSeconds,
       });
+    },
+    onOpenNoteInBackgroundTab: (noteId) => {
+      const cachedEntry = getSharedNoteStore().getSnapshot().entries[noteId];
+      const cachedTitle = cachedEntry?.status === "ready"
+        ? (noteFirstLine(cachedEntry.note.document).trim() || "Untitled card")
+        : "Card";
+      openBackgroundTab({ kind: "card", noteId }, cachedTitle);
     },
     placeNoteOnCanvas: (noteId, options) => {
       requestPlaceNoteOnActiveCanvas(noteId, options);

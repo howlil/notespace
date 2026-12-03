@@ -568,3 +568,44 @@ func TestDeleteNoteHighlightClearsBacklinksOverHTTP(t *testing.T) {
 		t.Fatalf("search after highlight delete = %s, want []", searchRes.Body.String())
 	}
 }
+
+func TestDuplicateNoteAndBatchTrashHTTPAPI(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "dup-http.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	api := newAPI(st)
+
+	createRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Kind:     domain.NoteKindNote,
+		Document: mdDoc("# Roadmap Card\n\nBody details"),
+	})
+	expect(t, createRes, http.StatusCreated)
+	var orig domain.Note
+	if err := json.Unmarshal(createRes.Body.Bytes(), &orig); err != nil {
+		t.Fatal(err)
+	}
+
+	dupRes := call(t, api, http.MethodPost, "/api/notes/"+orig.ID+"/duplicate", nil)
+	expect(t, dupRes, http.StatusCreated)
+	var dup domain.Note
+	if err := json.Unmarshal(dupRes.Body.Bytes(), &dup); err != nil {
+		t.Fatal(err)
+	}
+	if dup.ID == "" || dup.ID == orig.ID || dup.Revision != 1 {
+		t.Fatalf("dup note = %+v", dup)
+	}
+	if domain.SummarizeDocument(dup.Document).Label != "Roadmap Card (Copy)" {
+		t.Fatalf("dup label = %q, want Roadmap Card (Copy)", domain.SummarizeDocument(dup.Document).Label)
+	}
+
+	// Batch trash both notes atomically.
+	expect(t, call(t, api, http.MethodPost, "/api/notes/batch-trash", domain.BatchTrashNotesRequest{
+		NoteIDs: []string{orig.ID, dup.ID},
+	}), http.StatusNoContent)
+
+	// Duplicating a trashed note must return 404.
+	expect(t, call(t, api, http.MethodPost, "/api/notes/"+orig.ID+"/duplicate", nil), http.StatusNotFound)
+}

@@ -39,6 +39,7 @@ var (
 	ErrTagInvalid  = apperr.Invalid("Invalid tag name or identifier")
 	ErrTagNotFound = apperr.NotFound("Tag not found")
 	ErrTagConflict = apperr.Conflict("tag_conflict", "Tag already exists or conflicts with another tag.")
+	ErrTagCycle    = apperr.Invalid("Cannot set a tag's parent to itself or one of its descendant tags.")
 
 	ErrAssetNotFound = apperr.NotFound("Image asset not found")
 	ErrAssetInvalid  = apperr.Invalid("Invalid image asset")

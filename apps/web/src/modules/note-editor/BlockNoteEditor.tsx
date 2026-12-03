@@ -130,7 +130,9 @@ import {
 } from "./NoteSlashPopover";
 import { NoteTableToolbar } from "./NoteTableToolbar";
 import { useNoteSurfaceActions } from "./note-surface-actions";
-import { getSharedNoteStore } from "./use-note-store";
+import { getSharedNoteStore, useSharedNoteStore } from "./use-note-store";
+
+let nextBlockEditorInstanceSeq = 0;
 
 export type NoteActivationPoint = { clientX: number; clientY: number };
 
@@ -147,7 +149,11 @@ export type BlockNoteEditorProps = {
   activationPoint?: NoteActivationPoint | null;
   bodyMaxHeight?: number;
   highlightBlockId?: string | null;
-  onDocumentChange: (document: NoteDocument) => void;
+  /** Optional explicit surface source identifier for loop-free store.onExternalUpdate filtering. */
+  sourceId?: string;
+  /** Optional projection applied to store.onExternalUpdate documents (e.g. body-only or PDF notes slice). */
+  transformExternalDocument?: (document: NoteDocument) => NoteDocument;
+  onDocumentChange: (document: NoteDocument, meta?: { sourceId?: string }) => void;
   readDocument: (noteId: string) => NoteDocument | undefined;
   onResize: (height: number) => void;
   onError: (message: string) => void;
@@ -660,6 +666,8 @@ export function BlockNoteEditor({
   activationPoint = null,
   bodyMaxHeight,
   highlightBlockId = null,
+  sourceId: explicitSourceId,
+  transformExternalDocument,
   onDocumentChange,
   readDocument,
   onResize,
@@ -670,7 +678,14 @@ export function BlockNoteEditor({
   onActiveHeadingChange,
 }: BlockNoteEditorProps) {
   const surfaceActions = useNoteSurfaceActions();
+  const noteStore = useSharedNoteStore();
   const initialDoc = useMemo(() => ensureNoteDocument(inputDocument), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const fallbackSourceIdRef = useRef<string | null>(null);
+  if (!fallbackSourceIdRef.current) {
+    nextBlockEditorInstanceSeq += 1;
+    fallbackSourceIdRef.current = `block-editor-${nextBlockEditorInstanceSeq}`;
+  }
+  const editorSourceId = explicitSourceId ?? fallbackSourceIdRef.current;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
@@ -693,6 +708,8 @@ export function BlockNoteEditor({
     noteId,
     workspaceId,
     readOnly,
+    editorSourceId,
+    transformExternalDocument,
     onDocumentChange,
     readDocument,
     onResize,
@@ -707,6 +724,8 @@ export function BlockNoteEditor({
     noteId,
     workspaceId,
     readOnly,
+    editorSourceId,
+    transformExternalDocument,
     onDocumentChange,
     readDocument,
     onResize,
@@ -886,6 +905,10 @@ export function BlockNoteEditor({
       }
 
       if (!target.targetId) return;
+      if ((modifiers.metaKey || modifiers.ctrlKey) && !modifiers.altKey && actions.onOpenNoteInBackgroundTab) {
+        actions.onOpenNoteInBackgroundTab(target.targetId);
+        return;
+      }
       const openInSidePanel = Boolean(modifiers.altKey);
 
       if (openInSidePanel && actions.openInSideCards) {
@@ -1131,7 +1154,9 @@ export function BlockNoteEditor({
       const nextDoc = serializeEditorDocument(ed);
       if (!areNoteDocumentsEqual(nextDoc, lastEmittedDocRef.current)) {
         lastEmittedDocRef.current = nextDoc;
-        latestPropsRef.current.onDocumentChange(nextDoc);
+        latestPropsRef.current.onDocumentChange(nextDoc, {
+          sourceId: latestPropsRef.current.editorSourceId,
+        });
       }
       syncUiFromEditor(ed);
       emitActiveHeading(ed);
@@ -1192,6 +1217,30 @@ export function BlockNoteEditor({
     }
     applyExternalDocument(editor, normalized);
   }, [applyExternalDocument, editor, inputDocument, noteId]);
+
+  // Subscribe cleanly to NoteStore external updates (cross-surface & cross-tab BroadcastChannel sync)
+  useEffect(() => {
+    if (!editor) return undefined;
+    return noteStore.onExternalUpdate((event) => {
+      if (editor.isDestroyed) return;
+      if (event.noteId !== latestPropsRef.current.noteId) return;
+      if (event.sourceId && event.sourceId === latestPropsRef.current.editorSourceId) return;
+      const project = latestPropsRef.current.transformExternalDocument;
+      const projected = project ? project(event.document) : event.document;
+      const normalized = ensureNoteDocument(projected);
+      if (areNoteDocumentsEqual(normalized, lastEmittedDocRef.current)) return;
+      const liveEditorDoc = serializeEditorDocument(editor);
+      if (areNoteDocumentsEqual(normalized, liveEditorDoc)) {
+        lastEmittedDocRef.current = normalized;
+        return;
+      }
+      if (editor.view.composing) {
+        pendingExternalDocRef.current = normalized;
+        return;
+      }
+      applyExternalDocument(editor, normalized);
+    });
+  }, [applyExternalDocument, editor, noteStore]);
 
   // Flush any deferred external sync or trigger detection once IME composition finishes (AC23)
   useEffect(() => {
@@ -2695,7 +2744,7 @@ export function BlockNoteEditor({
   return (
     <div
       ref={containerRef}
-      data-notespace-block-editor=""
+      data-notespace-block-editor="true"
       data-note-id={noteId}
       onPointerMove={handleContainerPointerMove}
       onPointerLeave={handleContainerPointerLeave}

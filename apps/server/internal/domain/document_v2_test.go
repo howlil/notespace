@@ -327,6 +327,59 @@ func TestJournalHelpersOnDocV2(t *testing.T) {
 	}
 }
 
+func TestCloneDocumentV2WithNewBlockIDs(t *testing.T) {
+	orig := json.RawMessage(`{
+		"type": "doc",
+		"version": 2,
+		"content": [
+			{"type":"heading","attrs":{"level":1,"blockId":"blk-h1"},"content":[{"type":"text","text":"Project Spec"}]},
+			{"type":"paragraph","attrs":{"blockId":"blk-p1"},"content":[{"type":"text","text":"Details"}]},
+			{"type":"bulletList","attrs":{"blockId":"blk-ul1"},"content":[
+				{"type":"listItem","attrs":{"blockId":"blk-li1"},"content":[
+					{"type":"paragraph","attrs":{"blockId":"blk-li-p1"},"content":[{"type":"text","text":"Item 1"}]}
+				]}
+			]}
+		]
+	}`)
+
+	clonedRaw, err := CloneDocumentV2WithNewBlockIDs(orig)
+	if err != nil {
+		t.Fatalf("CloneDocumentV2WithNewBlockIDs failed: %v", err)
+	}
+	parsed, err := ParseDocument(clonedRaw)
+	if err != nil {
+		t.Fatalf("cloned doc failed ParseDocument: %v", err)
+	}
+	if summary := parsed.Summary(); summary.Label != "Project Spec (Copy)" {
+		t.Fatalf("cloned label = %q, want %q", summary.Label, "Project Spec (Copy)")
+	}
+	oldIDs := map[string]bool{
+		"blk-h1": true, "blk-p1": true, "blk-ul1": true, "blk-li1": true, "blk-li-p1": true,
+	}
+	seenNew := map[string]bool{}
+	var walk func(nodes []DocNode)
+	walk = func(nodes []DocNode) {
+		for _, n := range nodes {
+			if n.Attrs != nil {
+				if id, ok := n.Attrs["blockId"].(string); ok && id != "" {
+					if oldIDs[id] {
+						t.Fatalf("cloned doc retained original blockId %q", id)
+					}
+					if seenNew[id] {
+						t.Fatalf("cloned doc produced duplicate blockId %q", id)
+					}
+					seenNew[id] = true
+				}
+			}
+			walk(n.Content)
+		}
+	}
+	walk(parsed.Doc().Content)
+	if len(seenNew) != len(oldIDs) {
+		t.Fatalf("regenerated blockId count = %d, want %d", len(seenNew), len(oldIDs))
+	}
+}
+
 func mustQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)

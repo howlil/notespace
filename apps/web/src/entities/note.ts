@@ -333,6 +333,7 @@ type CanvasNoteHeightMode = "auto" | "fixed";
 export type CanvasNoteReference = {
   noteId: string;
   instanceId: string;
+  workspaceId?: string;
   compact?: boolean;
   heightMode?: CanvasNoteHeightMode;
   expandedHeight?: number;
@@ -397,10 +398,11 @@ export function readCanvasNoteReference(element: { customData?: unknown; isDelet
   if (!customData || typeof customData !== "object") return null;
   const reference = (customData as Record<string, unknown>)[CANVAS_NOTE_DATA_KEY];
   if (!reference || typeof reference !== "object") return null;
-  const { noteId, instanceId, compact, heightMode, expandedHeight, color, shape } = reference as Record<string, unknown>;
+  const { noteId, instanceId, workspaceId, compact, heightMode, expandedHeight, color, shape } = reference as Record<string, unknown>;
   if (typeof noteId !== "string" || noteId.length === 0 || typeof instanceId !== "string" || instanceId.length === 0) {
     return null;
   }
+  const validWorkspaceId = typeof workspaceId === "string" && workspaceId.length > 0 ? workspaceId : undefined;
   const validExpandedHeight = typeof expandedHeight === "number"
     && Number.isFinite(expandedHeight)
     && expandedHeight >= MIN_EXPANDED_HEIGHT
@@ -410,6 +412,7 @@ export function readCanvasNoteReference(element: { customData?: unknown; isDelet
   return {
     noteId,
     instanceId,
+    ...(validWorkspaceId ? { workspaceId: validWorkspaceId } : {}),
     ...(typeof compact === "boolean" ? { compact } : {}),
     ...(heightMode === "auto" || heightMode === "fixed" ? { heightMode } : {}),
     ...(validExpandedHeight ? { expandedHeight } : {}),
@@ -972,4 +975,58 @@ export function duplicatedNoteInstanceIds(elements: ReadonlyArray<{ id: string; 
     else seen.add(reference.instanceId);
   }
   return copies;
+}
+
+export type PendingNoteCopy = {
+  elementId: string;
+  mode: "duplicate" | "link";
+};
+
+/** Collects all live Note `instanceId`s currently placed on a board. */
+export function collectKnownNoteInstanceIds(
+  elements: ReadonlyArray<{ isDeleted?: boolean; customData?: unknown }>,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const element of elements) {
+    const reference = readCanvasNoteReference(element);
+    if (reference) ids.add(reference.instanceId);
+  }
+  return ids;
+}
+
+/**
+ * Detects Note elements introduced by copy/paste or duplication that do not yet have a unique
+ * server-registered placement on `currentWorkspaceId`:
+ * - Foreign `instanceId` (not in `knownInstanceIds` OR tagged with a different `workspaceId`):
+ *   cross-whiteboard paste -> `"link"` (fresh `instanceId` pointing to the same `noteId`).
+ * - Second live occurrence of an already-seen local `instanceId`:
+ *   same-board duplicate -> `"duplicate"` (fresh `noteId` + `instanceId` deep clone).
+ */
+export function detectUnregisteredNoteCopies(
+  elements: ReadonlyArray<{ id: string; isDeleted?: boolean; customData?: unknown }>,
+  options: {
+    currentWorkspaceId: string;
+    knownInstanceIds: ReadonlySet<string>;
+  },
+): PendingNoteCopy[] {
+  const seen = new Set<string>();
+  const pending: PendingNoteCopy[] = [];
+  for (const element of elements) {
+    const reference = readCanvasNoteReference(element);
+    if (!reference) continue;
+    const isForeignWorkspace = Boolean(
+      reference.workspaceId && reference.workspaceId !== options.currentWorkspaceId,
+    );
+    const isUnknownInstance = !options.knownInstanceIds.has(reference.instanceId);
+    if (isForeignWorkspace || isUnknownInstance) {
+      pending.push({ elementId: element.id, mode: "link" });
+      continue;
+    }
+    if (seen.has(reference.instanceId)) {
+      pending.push({ elementId: element.id, mode: "duplicate" });
+    } else {
+      seen.add(reference.instanceId);
+    }
+  }
+  return pending;
 }

@@ -915,3 +915,85 @@ func TestStreamingBackupPreservesNoteRevisionsAndExternalizedMedia(t *testing.T)
 		t.Fatalf("restored externalized media mismatch: err=%v len=%d", err, len(gotAsset.Data))
 	}
 }
+
+func TestBackupRoundTripPreservesTagHierarchyAndViewCardOrder(t *testing.T) {
+	ctx := context.Background()
+	st1, err := Open(ctx, filepath.Join(t.TempDir(), "src-tags.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	parentTag, err := st1.CreateTag(ctx, "ZetaRoot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Alphabetically earlier than parent so topological restore ordering is exercised!
+	childTag, err := st1.CreateTag(ctx, "AlphaChild", &parentTag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note1, err := st1.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card 1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	note2, err := st1.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card 2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.AssignNoteTag(ctx, note1.ID, parentTag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.AssignNoteTag(ctx, note2.ID, childTag.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := st1.CreateTagView(ctx, parentTag.ID, domain.CreateTagViewRequest{
+		Name:      "Ordered Board",
+		Kind:      "kanban",
+		CardOrder: map[string][]string{"col-a": {note2.ID, note1.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zipBytes, err := st1.ExportBackupArchive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := Open(ctx, filepath.Join(t.TempDir(), "dst-tags.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if err := st2.RestoreBackupArchive(ctx, zipBytes); err != nil {
+		t.Fatalf("RestoreBackupArchive: %v", err)
+	}
+
+	tags, err := st2.ListTags(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagByID := map[string]domain.Tag{}
+	for _, tg := range tags {
+		tagByID[tg.ID] = tg
+	}
+	if tagByID[childTag.ID].ParentID == nil || *tagByID[childTag.ID].ParentID != parentTag.ID {
+		t.Fatalf("restored childTag parentId = %+v, want %q", tagByID[childTag.ID].ParentID, parentTag.ID)
+	}
+	db, err := st2.GetTagDatabase(ctx, parentTag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOrder := false
+	for _, vw := range db.Views {
+		if vw.ID == view.ID {
+			if reflect.DeepEqual(vw.CardOrder["col-a"], []string{note2.ID, note1.ID}) {
+				foundOrder = true
+			}
+		}
+	}
+	if !foundOrder {
+		t.Fatalf("restored views missing cardOrder: %+v", db.Views)
+	}
+}

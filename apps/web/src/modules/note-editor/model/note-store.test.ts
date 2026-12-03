@@ -3,11 +3,13 @@ import test from "node:test";
 import type { Note } from "../../../platform/api/note-api";
 import { isNoteDocumentV2, notePlainText, type NoteDocument } from "../../../entities/note.ts";
 import {
+  NOTE_SYNC_CHANNEL_NAME,
   aggregateSaveStatus,
   areNoteDocumentsEqual,
   createCanvasNoteStore,
   type CanvasNoteStoreDeps,
   type NoteExternalUpdateEvent,
+  type NoteSyncBroadcastMessage,
 } from "./note-store.ts";
 
 const doc = (text: string): NoteDocument => ({
@@ -61,6 +63,7 @@ function setup(overrides: Partial<CanvasNoteStoreDeps> = {}) {
     updateNote: async (id, document, expectedRevision) => note(id, expectedRevision + 1, document),
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
+    broadcastSync: false,
     ...overrides,
   });
   return { store, timers, errors };
@@ -584,4 +587,168 @@ test("multi-surface live sync emits onExternalUpdate with sourceId and suppresse
   assert.equal(events[2].reason, "replace");
   assert.equal(events[2].sourceId, undefined);
   assert.equal(source(events[2].document), "Restored revision");
+});
+
+function installMockBroadcastChannel() {
+  const original = globalThis.BroadcastChannel;
+  const channels = new Map<string, Set<MockBroadcastChannel>>();
+  const posted: Array<{ channel: string; data: unknown }> = [];
+
+  class MockBroadcastChannel {
+    readonly name: string;
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    closed = false;
+
+    constructor(name: string) {
+      this.name = name;
+      let peers = channels.get(name);
+      if (!peers) {
+        peers = new Set();
+        channels.set(name, peers);
+      }
+      peers.add(this);
+    }
+
+    postMessage(data: unknown) {
+      if (this.closed) throw new Error("Channel is closed");
+      posted.push({ channel: this.name, data });
+      const peers = channels.get(this.name);
+      if (!peers) return;
+      for (const peer of peers) {
+        if (peer === this || peer.closed) continue;
+        peer.onmessage?.({ data } as MessageEvent);
+      }
+    }
+
+    close() {
+      this.closed = true;
+      channels.get(this.name)?.delete(this);
+    }
+  }
+
+  (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel = MockBroadcastChannel;
+
+  return {
+    posted,
+    restore() {
+      (globalThis as unknown as { BroadcastChannel: unknown }).BroadcastChannel = original;
+    },
+  };
+}
+
+test("BroadcastChannel sync broadcasts saved revisions and updates clean peer tabs live", async () => {
+  const mock = installMockBroadcastChannel();
+  try {
+    const tabBEvents: NoteExternalUpdateEvent[] = [];
+    const tabA = setup({
+      broadcastSync: true,
+      tabId: "tab-A",
+      updateNote: async (id, document, expectedRevision) => ({
+        ...note(id, expectedRevision + 1, document),
+        updatedAt: "2026-12-03T12:00:00Z",
+      }),
+    });
+    const tabB = setup({
+      broadcastSync: true,
+      tabId: "tab-B",
+      onExternalUpdate: (event) => tabBEvents.push(event),
+    });
+
+    tabA.store.seed(note("shared-1", 1, doc("Initial")));
+    tabB.store.seed(note("shared-1", 1, doc("Initial")));
+    tabBEvents.length = 0;
+
+    // Tab A edits and saves -> revision advances to 2 -> broadcasts to Tab B
+    tabA.store.queue("shared-1", doc("Updated in Tab A"));
+    await tabA.store.flush("shared-1");
+
+    assert.equal(mock.posted.length, 1);
+    assert.equal(mock.posted[0].channel, NOTE_SYNC_CHANNEL_NAME);
+    const payload = mock.posted[0].data as NoteSyncBroadcastMessage;
+    assert.equal(payload.type, "note-updated");
+    assert.equal(payload.noteId, "shared-1");
+    assert.equal(payload.revision, 2);
+    assert.equal(payload.updatedAt, "2026-12-03T12:00:00Z");
+    assert.equal(payload.label, "Updated in Tab A");
+    assert.equal(payload.tabId, "tab-A");
+
+    // Tab B had no local dirty edits -> adopts new revision live and fires onExternalUpdate
+    const tabBEntry = tabB.store.getSnapshot().entries["shared-1"];
+    assert.equal(tabBEntry?.status, "ready");
+    assert.equal(tabBEntry?.status === "ready" && tabBEntry.note.revision, 2);
+    assert.equal(source(tabB.store.readDocument("shared-1")!), "Updated in Tab A");
+    assert.equal(tabBEvents.length, 1);
+    assert.equal(tabBEvents[0].reason, "replace");
+
+    // Disposed store stops receiving broadcasts until reconnectSync is called
+    tabB.store.dispose();
+    tabA.store.queue("shared-1", doc("While B disposed"));
+    await tabA.store.flush("shared-1");
+    assert.equal(source(tabB.store.readDocument("shared-1")!), "Updated in Tab A");
+
+    tabB.store.reconnectSync();
+    tabA.store.queue("shared-1", doc("After B reconnected"));
+    await tabA.store.flush("shared-1");
+    assert.equal(source(tabB.store.readDocument("shared-1")!), "After B reconnected");
+
+    tabA.store.dispose();
+    tabB.store.dispose();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("BroadcastChannel sync surfaces conflict instead of overwriting local unsaved edits in peer tab", async () => {
+  const mock = installMockBroadcastChannel();
+  try {
+    let serverNote = note("shared-2", 1, doc("Initial"));
+    const tabA = setup({
+      broadcastSync: true,
+      tabId: "tab-A",
+      getNote: async () => serverNote,
+      updateNote: async (id, document, expectedRevision) => {
+        serverNote = { ...note(id, expectedRevision + 1, document), updatedAt: "2026-12-03T12:05:00Z" };
+        return serverNote;
+      },
+    });
+    const tabB = setup({
+      broadcastSync: true,
+      tabId: "tab-B",
+      getNote: async () => serverNote,
+      updateNote: async (id, document, expectedRevision) => {
+        serverNote = { ...note(id, expectedRevision + 1, document), updatedAt: "2026-12-03T12:06:00Z" };
+        return serverNote;
+      },
+    });
+
+    tabA.store.seed(serverNote);
+    tabB.store.seed(serverNote);
+
+    // Tab B has unsaved local dirty edits waiting on debounce timer
+    tabB.store.queue("shared-2", doc("Tab B unsaved draft"));
+    assert.equal(tabB.timers.size, 1);
+    assert.equal(tabB.store.getSnapshot().saves["shared-2"], "pending");
+
+    // Tab A saves a newer revision
+    tabA.store.queue("shared-2", doc("Tab A saved edit"));
+    await tabA.store.flush("shared-2");
+
+    // Tab B MUST NOT overwrite its local draft; it cancels pending auto-save and surfaces conflict
+    assert.equal(tabB.timers.size, 0);
+    assert.equal(source(tabB.store.readDocument("shared-2")!), "Tab B unsaved draft");
+    assert.equal(tabB.store.getSnapshot().saves["shared-2"], "conflict");
+    assert.equal(source(tabB.store.getSnapshot().conflicts["shared-2"]!.document), "Tab A saved edit");
+    assert.equal(tabB.store.getSnapshot().conflicts["shared-2"]!.revision, 2);
+
+    // Explicit resolution: Reload server version adopts Tab A's newer revision cleanly
+    await tabB.store.resolveConflictKeepServer("shared-2");
+    assert.equal(tabB.store.getSnapshot().saves["shared-2"], undefined);
+    assert.equal(tabB.store.getSnapshot().conflicts["shared-2"], undefined);
+    assert.equal(source(tabB.store.readDocument("shared-2")!), "Tab A saved edit");
+
+    tabA.store.dispose();
+    tabB.store.dispose();
+  } finally {
+    mock.restore();
+  }
 });

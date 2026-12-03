@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, FileText, GripVertical, Info, MapPin, Maximize2, Pencil, Plus, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ChevronRight, CopyPlus, FileText, GripVertical, Info, MapPin, Maximize2, MoreHorizontal, Pencil, Plus, X } from "lucide-react";
 import {
   isEmptyNoteDocument,
   noteFirstLine,
@@ -8,12 +8,16 @@ import {
   type NoteHighlightTone,
   type NoteMediaBlockNode,
 } from "../../entities/note";
+import { duplicateNote } from "../../platform/api/note-api";
+import { useToast } from "../../shared/ui/feedback/toast-provider";
 import {
+  AnchoredPopover,
   AsyncStateView,
   Button,
   Collapsible,
   EmptyState,
   IconButton,
+  MenuItem,
   SaveStatusBadge,
   SegmentedControl,
   Skeleton,
@@ -24,6 +28,7 @@ import {
   subscribeHighlightSync,
 } from "./highlight-sync";
 import { BlockNoteEditor } from "./BlockNoteEditor";
+import { NoteConflictBanner } from "./NoteConflictBanner";
 import { NoteInfoContent } from "./NoteInfoContent";
 import { NoteReadView } from "./NoteReadView";
 import { NoteSourcePanel, type SourceHighlightsMindmapInput } from "./NoteSourcePanel";
@@ -163,6 +168,58 @@ const LAYOUT_OPTIONS = [
   { value: "tabs" as const, label: "Tabs" },
 ];
 
+function SideCardActionsMenu({
+  label,
+  onDuplicate,
+}: {
+  label: string;
+  onDuplicate: () => void | Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <>
+      <IconButton
+        ref={triggerRef}
+        type="button"
+        size="xs"
+        active={open}
+        aria-label={`More actions for ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="More actions"
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+      >
+        <MoreHorizontal size={12} aria-hidden="true" />
+      </IconButton>
+      <AnchoredPopover
+        open={open}
+        anchorRef={triggerRef}
+        onClose={() => setOpen(false)}
+        width={184}
+        height={64}
+        horizontalAlignment="end"
+        role="menu"
+        aria-label={`Actions for ${label}`}
+        className="p-1"
+      >
+        <MenuItem
+          icon={<CopyPlus size={13} aria-hidden="true" />}
+          label="Duplicate card"
+          onClick={() => {
+            setOpen(false);
+            void onDuplicate();
+          }}
+        />
+      </AnchoredPopover>
+    </>
+  );
+}
+
 export function DockedSideCardsView({
   sideCardIds,
   activeSideCardId,
@@ -182,6 +239,7 @@ export function DockedSideCardsView({
   onOpenNoteInSideCards,
   onFilterByTag,
 }: DockedSideCardsViewProps) {
+  const { showToast } = useToast();
   const store = useSharedNoteStore();
   const snapshot = useCanvasNoteSnapshot(store);
   const [foldedIds, setFoldedIds] = useState<Record<string, boolean>>({});
@@ -213,10 +271,32 @@ export function DockedSideCardsView({
     store.ensure(sideCardIds);
   }, [sideCardIds, store]);
 
-  const handleDocumentChange = useCallback((noteId: string, document: NoteDocument) => {
-    setSaveError(null);
-    store.queue(noteId, document);
-  }, [store]);
+  const handleDocumentChange = useCallback(
+    (noteId: string, document: NoteDocument, meta?: { sourceId?: string }) => {
+      setSaveError(null);
+      store.queue(noteId, document, meta?.sourceId ? { sourceId: meta.sourceId } : undefined);
+    },
+    [store],
+  );
+
+  const handleDuplicateCard = useCallback(async (noteId: string) => {
+    try {
+      await store.flush(noteId).catch(() => undefined);
+      const duplicated = await duplicateNote(noteId);
+      store.seed(duplicated);
+      if (onOpenNoteInSideCards) {
+        onOpenNoteInSideCards(duplicated.id);
+      } else {
+        onOpenCardPage?.(duplicated.id);
+      }
+      showToast({ kind: "success", message: "Card duplicated." });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not duplicate card.",
+      });
+    }
+  }, [onOpenCardPage, onOpenNoteInSideCards, showToast, store]);
 
   const finishEditing = useCallback((noteId: string) => {
     setEditingNoteId((curr) => (curr === noteId ? null : curr));
@@ -327,8 +407,25 @@ export function DockedSideCardsView({
       <SaveStatusBadge
         state={noteSaveState}
         hideWhenSaved
-        onRecover={snapshot.save.recover ? () => void snapshot.save.recover?.() : undefined}
+        onRecover={noteSaveState === "error" ? () => void store.flush(noteId).catch(() => undefined) : undefined}
         className="text-xs font-medium"
+      />
+    );
+  };
+
+  const renderCardConflictBanner = (noteId: string) => {
+    if (snapshot.saves[noteId] !== "conflict") return null;
+    return (
+      <NoteConflictBanner
+        variant="compact"
+        serverNote={snapshot.conflicts[noteId] ?? null}
+        onKeepServer={() => store.resolveConflictKeepServer(noteId)}
+        onKeepLocal={() => store.resolveConflictKeepLocal(noteId).catch((err) => {
+          showToast({
+            kind: "error",
+            message: err instanceof Error ? err.message : "Could not overwrite server version.",
+          });
+        })}
       />
     );
   };
@@ -357,6 +454,7 @@ export function DockedSideCardsView({
         errorMessage={errorMessage}
         onRetry={() => store.retry(noteId)}
       >
+        {renderCardConflictBanner(noteId)}
         {entry.status === "trashed" && (
           <div className="space-y-2.5">
             <div
@@ -399,12 +497,12 @@ export function DockedSideCardsView({
               ? sourceNotes.notesDoc
               : entry.note.document;
 
-            const applyPdfNotesUpdate = (nextNotesDoc: NoteDocument) => {
+            const applyPdfNotesUpdate = (nextNotesDoc: NoteDocument, meta?: { sourceId?: string }) => {
               if (stripMediaInEditor && sourceNotes) {
-                handleDocumentChange(noteId, sourceNotes.restore(nextNotesDoc));
+                handleDocumentChange(noteId, sourceNotes.restore(nextNotesDoc), meta);
                 return;
               }
-              handleDocumentChange(noteId, nextNotesDoc);
+              handleDocumentChange(noteId, nextNotesDoc, meta);
             };
 
             const handleInsertSideCardHighlights = (markdown: string) => {
@@ -437,6 +535,7 @@ export function DockedSideCardsView({
                   document={pdfEditorDoc}
                   highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
                   placeholder="Write notes about this PDF…"
+                  transformExternalDocument={stripMediaInEditor ? (doc) => splitSourceCardNotesDoc(doc).notesDoc : undefined}
                   readDocument={() => {
                     const current = store.readDocument(noteId);
                     if (!current) return undefined;
@@ -551,7 +650,7 @@ export function DockedSideCardsView({
                   document={entry.note.document}
                   highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
                   readDocument={() => store.readDocument(noteId)}
-                  onDocumentChange={(doc) => handleDocumentChange(noteId, doc)}
+                  onDocumentChange={(doc, meta) => handleDocumentChange(noteId, doc, meta)}
                   onResize={() => {}}
                   onError={(msg) => setSaveError(msg)}
                   onEscape={() => finishEditing(noteId)}
@@ -794,6 +893,12 @@ export function DockedSideCardsView({
                 <MapPin size={12} aria-hidden="true" />
               </IconButton>
             )}
+            {singlePdfEntry?.status === "ready" && (
+              <SideCardActionsMenu
+                label={singlePdfTitle}
+                onDuplicate={() => handleDuplicateCard(singlePdfId)}
+              />
+            )}
             <IconButton
               type="button"
               size="xs"
@@ -962,6 +1067,14 @@ export function DockedSideCardsView({
                   <span>Place</span>
                 </Button>
               )}
+              {snapshot.entries[currentActiveId]?.status === "ready" && (
+                <SideCardActionsMenu
+                  label={
+                    noteFirstLine(snapshot.entries[currentActiveId].note.document).trim() || "Untitled card"
+                  }
+                  onDuplicate={() => handleDuplicateCard(currentActiveId)}
+                />
+              )}
               </div>
             </div>
             {renderCardBody(currentActiveId)}
@@ -1083,6 +1196,12 @@ export function DockedSideCardsView({
                         >
                           <Plus size={12} aria-hidden="true" />
                         </IconButton>
+                      )}
+                      {isReady && (
+                        <SideCardActionsMenu
+                          label={label}
+                          onDuplicate={() => handleDuplicateCard(noteId)}
+                        />
                       )}
                       <IconButton
                         type="button"

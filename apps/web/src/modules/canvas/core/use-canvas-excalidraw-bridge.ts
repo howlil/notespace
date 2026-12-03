@@ -11,9 +11,13 @@ import type {
   ExcalidrawImperativeAPI,
 } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { useCallback, useEffect, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type MutableRefObject, type RefObject } from "react";
 import type { Snapshot } from "../../../entities/workspace";
-import { duplicatedNoteInstanceIds } from "../../../entities/note";
+import {
+  collectKnownNoteInstanceIds,
+  detectUnregisteredNoteCopies,
+  type PendingNoteCopy,
+} from "../../../entities/note";
 import {
   NATIVE_MINDMAP_STORAGE_KEY,
   migrateLegacyExcalidrawMindmaps,
@@ -90,19 +94,30 @@ function mergeNativeMindmaps(
 
 type CanvasInteractionState = AppState & {
   selectedElementsAreBeingDragged?: boolean;
+  draggingElement?: unknown;
+  newElement?: unknown;
   isResizing?: boolean;
   isRotating?: boolean;
   resizingElement?: unknown;
   selectedLinearElement?: { isEditing?: boolean } | null;
 };
 
-function isCanvasObjectManipulating(state: AppState) {
+function isCanvasDragOrResizeGesture(state: AppState) {
   const interaction = state as CanvasInteractionState;
   return Boolean(
     interaction.selectedElementsAreBeingDragged
+    || interaction.draggingElement
+    || interaction.newElement
     || interaction.isResizing
     || interaction.isRotating
-    || interaction.resizingElement
+    || interaction.resizingElement,
+  );
+}
+
+function isCanvasObjectManipulating(state: AppState) {
+  const interaction = state as CanvasInteractionState;
+  return Boolean(
+    isCanvasDragOrResizeGesture(state)
     || interaction.selectedLinearElement?.isEditing
     || state.editingTextElement,
   );
@@ -137,6 +152,7 @@ export function useCanvasExcalidrawBridge({
   lastContextPointRef,
   codeGeometryRef,
   expectedAutoFitHeightRef,
+  knownNoteInstanceIdsRef,
   lastRef,
   lastExternalSceneRef,
   diagramsRef,
@@ -152,6 +168,7 @@ export function useCanvasExcalidrawBridge({
   restoreLocalFiles,
   persistCanvasFiles,
   reportCanvasAssetError,
+  onCanvasHistoryCommit,
   onChange,
 }: {
   controller: CanvasController;
@@ -164,13 +181,14 @@ export function useCanvasExcalidrawBridge({
   lastContextPointRef: MutableRefObject<{ x: number; y: number } | null>;
   codeGeometryRef: MutableRefObject<ReturnType<typeof captureObjectGeometryMap>>;
   expectedAutoFitHeightRef: MutableRefObject<Map<string, number>>;
+  knownNoteInstanceIdsRef: MutableRefObject<Set<string>>;
   lastRef: MutableRefObject<string>;
   lastExternalSceneRef: MutableRefObject<string>;
   diagramsRef: MutableRefObject<StructuredDiagram[]>;
   diagramHistoryRef: MutableRefObject<StructuredDiagram[]>;
   mindmapsRef: MutableRefObject<NativeMindmap[]>;
   pendingInitialMigrationRef?: MutableRefObject<boolean>;
-  nativeNoteCopiesRef: MutableRefObject<((elements: readonly OrderedExcalidrawElement[], state: AppState, copyIds: string[]) => void) | null>;
+  nativeNoteCopiesRef: MutableRefObject<((elements: readonly OrderedExcalidrawElement[], state: AppState, pendingCopies: readonly PendingNoteCopy[]) => void) | null>;
   updateDiagramState: (next: StructuredDiagram[]) => void;
   updateDiagramSelection: (next: DiagramSelection) => void;
   updateMindmapState: (next: NativeMindmap[]) => void;
@@ -179,8 +197,17 @@ export function useCanvasExcalidrawBridge({
   restoreLocalFiles: (api: ExcalidrawImperativeAPI) => Promise<void>;
   persistCanvasFiles: (files: BinaryFiles, referencedFileIds: string[]) => void;
   reportCanvasAssetError: (message: string) => void;
+  onCanvasHistoryCommit?: () => void;
   onChange: (snapshot: Snapshot) => void;
 }) {
+  const wasManipulatingRef = useRef(false);
+  const pendingDirtyAfterManipulationRef = useRef(false);
+  const lastStableElementsRef = useRef<readonly OrderedExcalidrawElement[]>([]);
+  const preManipulationElementsRef = useRef<readonly OrderedExcalidrawElement[] | null>(null);
+  const cancelledManipulationSnapshotRef = useRef<readonly OrderedExcalidrawElement[] | null>(null);
+  const onCanvasHistoryCommitRef = useRef(onCanvasHistoryCommit);
+  onCanvasHistoryCommitRef.current = onCanvasHistoryCommit;
+
   useEffect(() => {
     if (!canvasApi) return;
     controller.setScene({
@@ -211,20 +238,62 @@ export function useCanvasExcalidrawBridge({
     const unsubscribeView = canvasApi.onStateChange("viewModeEnabled", (viewModeEnabled) => {
       controller.setScene({ viewModeEnabled });
     });
-    const closeNativeMenuOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !canvasApi.getAppState().contextMenu) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      canvasApi.updateScene({ appState: { contextMenu: null }, captureUpdate: CaptureUpdateAction.NEVER });
-      surfaceRef.current?.querySelector<HTMLElement>(".excalidraw")?.focus({ preventScroll: true });
+    const handleEscapeKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const appState = canvasApi.getAppState();
+      if (appState.contextMenu) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        canvasApi.updateScene({ appState: { contextMenu: null }, captureUpdate: CaptureUpdateAction.NEVER });
+        surfaceRef.current?.querySelector<HTMLElement>(".excalidraw")?.focus({ preventScroll: true });
+        return;
+      }
+      // Escape during an active drag/resize/draw gesture cancels it and restores pre-manipulation elements without a DB write.
+      if (
+        wasManipulatingRef.current
+        && preManipulationElementsRef.current
+        && isCanvasDragOrResizeGesture(appState)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const restored = preManipulationElementsRef.current;
+        cancelledManipulationSnapshotRef.current = restored;
+        pendingDirtyAfterManipulationRef.current = false;
+        wasManipulatingRef.current = false;
+        preManipulationElementsRef.current = null;
+        codeGeometryRef.current = captureObjectGeometryMap(restored, CANVAS_RESIZE_ADAPTERS);
+        canvasApi.updateScene({
+          elements: restored,
+          appState: {
+            draggingElement: null,
+            resizingElement: null,
+            newElement: null,
+            selectedElementsAreBeingDragged: false,
+          } as unknown as Parameters<ExcalidrawImperativeAPI["updateScene"]>[0]["appState"],
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        controller.setScene({
+          elements: restored,
+          overlayElements: codeOverlayElements(restored, CANVAS_RESIZE_ADAPTERS),
+          hasElements: restored.some((el) => !el.isDeleted) || mindmapsRef.current.length > 0,
+        });
+        controller.setSelection({ isManipulating: false });
+        // Release any active browser pointer capture on Excalidraw canvas so subsequent pointermoves don't re-drag.
+        window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
+      }
     };
-    window.addEventListener("keydown", closeNativeMenuOnEscape, true);
+    const clearCancelledSnapshot = () => {
+      cancelledManipulationSnapshotRef.current = null;
+    };
+    window.addEventListener("keydown", handleEscapeKey, true);
+    window.addEventListener("pointerdown", clearCancelledSnapshot, true);
     return () => {
       unsubscribeMenu();
       unsubscribeView();
-      window.removeEventListener("keydown", closeNativeMenuOnEscape, true);
+      window.removeEventListener("keydown", handleEscapeKey, true);
+      window.removeEventListener("pointerdown", clearCancelledSnapshot, true);
     };
-  }, [canvasApi, controller, lastContextPointRef, surfaceRef]);
+  }, [canvasApi, codeGeometryRef, controller, lastContextPointRef, mindmapsRef, surfaceRef]);
 
   const handlePeerSnapshot = useCallback((snapshot: Snapshot) => {
     const value = apiRef.current;
@@ -266,6 +335,10 @@ export function useCanvasExcalidrawBridge({
 
     lastRef.current = serialized;
     lastExternalSceneRef.current = serialized;
+    for (const id of collectKnownNoteInstanceIds(mergedElements)) {
+      knownNoteInstanceIdsRef.current.add(id);
+    }
+    lastStableElementsRef.current = mergedElements;
     updateDiagramState(nextDiagrams);
     mindmapsRef.current = nextMindmaps;
     updateMindmapState(nextMindmaps);
@@ -286,6 +359,7 @@ export function useCanvasExcalidrawBridge({
     diagramHistoryRef,
     diagramsRef,
     expectedAutoFitHeightRef,
+    knownNoteInstanceIdsRef,
     lastExternalSceneRef,
     lastRef,
     mindmapsRef,
@@ -345,6 +419,8 @@ export function useCanvasExcalidrawBridge({
     setLastDiagramId(nextDiagrams.at(-1)?.id ?? null);
     codeGeometryRef.current = captureObjectGeometryMap(elements, CANVAS_RESIZE_ADAPTERS);
     expectedAutoFitHeightRef.current.clear();
+    knownNoteInstanceIdsRef.current = collectKnownNoteInstanceIds(elements);
+    lastStableElementsRef.current = elements;
     controller.setScene({
       elements,
       overlayElements: codeOverlayElements(elements, CANVAS_RESIZE_ADAPTERS),
@@ -367,6 +443,7 @@ export function useCanvasExcalidrawBridge({
     emitSnapshot,
     expectedAutoFitHeightRef,
     initial,
+    knownNoteInstanceIdsRef,
     lastExternalSceneRef,
     mindmapsRef,
     reportCanvasAssetError,
@@ -393,6 +470,18 @@ export function useCanvasExcalidrawBridge({
     }
 
     const manipulating = isCanvasObjectManipulating(state);
+    // If Escape just cancelled a drag/resize, suppress any trailing Excalidraw pointerup mutation and restore cleanly.
+    if (cancelledManipulationSnapshotRef.current) {
+      const restored = cancelledManipulationSnapshotRef.current;
+      if (!manipulating) {
+        cancelledManipulationSnapshotRef.current = null;
+      }
+      if (!sameElementVersions(elements, restored)) {
+        apiRef.current?.updateScene({ elements: restored, captureUpdate: CaptureUpdateAction.NEVER });
+      }
+      return;
+    }
+
     const selectedIds = Object.entries(state.selectedElementIds).filter(([, value]) => value).map(([id]) => id);
     const selected = selectedIds[0] ?? null;
     const selectionStyleKey = elements.filter((element) => state.selectedElementIds[element.id]).map((element) => `${element.id}:${element.version}`).join("|") + JSON.stringify([
@@ -404,12 +493,12 @@ export function useCanvasExcalidrawBridge({
     ]);
 
     controller.setViewport({ zoom: state.zoom.value, scrollX: state.scrollX, scrollY: state.scrollY });
+    controller.setSelectionAnchor(selectionContextualAnchor(elements, state, selectedIds));
     controller.setSelection({
       selectedElementId: selected,
       selectedElementCount: selectedIds.length,
       selectionKey: [...selectedIds].sort().join(","),
       selectionStyleKey,
-      selectionAnchor: selectionContextualAnchor(elements, state, selectedIds),
       isManipulating: manipulating,
       isMarqueeSelecting: Boolean(state.selectionElement),
     });
@@ -432,8 +521,9 @@ export function useCanvasExcalidrawBridge({
     codeGeometryRef.current = codeGeometry;
 
     const currentScene = controller.scene.getSnapshot();
+    const elementsChanged = !sameElementVersions(currentScene.elements, authoredElements);
     controller.setScene({
-      elements: sameElementVersions(currentScene.elements, authoredElements) ? currentScene.elements : authoredElements,
+      elements: elementsChanged ? authoredElements : currentScene.elements,
       overlayElements: sameElementVersions(currentScene.overlayElements, nextCodeElements) ? currentScene.overlayElements : nextCodeElements,
       hasElements: hasLiveElements || mindmapsRef.current.length > 0,
       activeTool: state.activeTool.type,
@@ -463,9 +553,32 @@ export function useCanvasExcalidrawBridge({
       nextDiagramSelection.nodeIds.length === 1 ? nextDiagramSelection.nodeIds[0] : null,
     );
 
-    const copiedNoteElementIds = duplicatedNoteInstanceIds(authoredElements);
-    if (copiedNoteElementIds.length) {
-      nativeNoteCopiesRef.current?.(authoredElements, state, copiedNoteElementIds);
+    // Defer synchronous full-scene JSON.stringify, DB writes, and peer broadcasts during active manipulation.
+    if (manipulating) {
+      if (!wasManipulatingRef.current) {
+        wasManipulatingRef.current = true;
+        preManipulationElementsRef.current = lastStableElementsRef.current.length > 0
+          ? lastStableElementsRef.current
+          : authoredElements;
+      }
+      pendingDirtyAfterManipulationRef.current = true;
+      return;
+    }
+
+    const finishedManipulation = wasManipulatingRef.current;
+    wasManipulatingRef.current = false;
+    preManipulationElementsRef.current = null;
+    if (finishedManipulation) {
+      pendingDirtyAfterManipulationRef.current = false;
+    }
+    lastStableElementsRef.current = authoredElements;
+
+    const pendingNoteCopies = detectUnregisteredNoteCopies(authoredElements, {
+      currentWorkspaceId: workspaceId,
+      knownInstanceIds: knownNoteInstanceIdsRef.current,
+    });
+    if (pendingNoteCopies.length) {
+      nativeNoteCopiesRef.current?.(authoredElements, state, pendingNoteCopies);
       return;
     }
     const data = {
@@ -487,6 +600,9 @@ export function useCanvasExcalidrawBridge({
       const snapshot: Snapshot = { format: "excalidraw", version: 1, data };
       onChange(snapshot);
       publishPeerSnapshot(snapshot);
+      if (elementsChanged || finishedManipulation) {
+        onCanvasHistoryCommitRef.current?.();
+      }
     }
   }, [
     apiRef,
@@ -494,6 +610,7 @@ export function useCanvasExcalidrawBridge({
     controller,
     diagramHistoryRef,
     expectedAutoFitHeightRef,
+    knownNoteInstanceIdsRef,
     lastExternalSceneRef,
     lastRef,
     mindmapsRef,
@@ -504,6 +621,7 @@ export function useCanvasExcalidrawBridge({
     syncFlowchartSelection,
     updateDiagramSelection,
     updateDiagramState,
+    workspaceId,
   ]);
 
   const onInitialize = useCallback((value: ExcalidrawImperativeAPI) => {
@@ -526,6 +644,8 @@ export function useCanvasExcalidrawBridge({
       updateMindmapState(migration.mindmaps);
       value.updateScene({ elements: initializedElements, captureUpdate: CaptureUpdateAction.NEVER });
     }
+    knownNoteInstanceIdsRef.current = collectKnownNoteInstanceIds(initializedElements);
+    lastStableElementsRef.current = initializedElements;
     codeGeometryRef.current = captureObjectGeometryMap(initializedElements, CANVAS_RESIZE_ADAPTERS);
     controller.setScene({
       elements: initializedElements,
@@ -546,6 +666,7 @@ export function useCanvasExcalidrawBridge({
     controller,
     diagramsRef,
     emitSnapshot,
+    knownNoteInstanceIdsRef,
     mindmapsRef,
     pendingInitialMigrationRef,
     restoreLocalFiles,

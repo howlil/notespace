@@ -278,3 +278,133 @@ func TestDefaultTagViewCanBeUpdatedWithout404(t *testing.T) {
 		t.Fatalf("updated default view = %+v", updated)
 	}
 }
+
+func TestTagHierarchyFilterSortBeforePaginationValidationAndBatchValues(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "tag-hierarchy-db.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	root, err := s.CreateTag(ctx, "Engineering")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := s.CreateTag(ctx, "Backend", &root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grandchild, err := s.CreateTag(ctx, "Storage", &child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ParentID == nil || *child.ParentID != root.ID {
+		t.Fatalf("child parent = %v, want %s", child.ParentID, root.ID)
+	}
+
+	// Self-parenting and ancestor cycles must be rejected with ErrTagCycle.
+	if _, err := s.UpdateTag(ctx, root.ID, domain.UpdateTagRequest{
+		ParentID: domain.OptionalString{Set: true, Value: &root.ID},
+	}); !errors.Is(err, domain.ErrTagCycle) {
+		t.Fatalf("self-parent error = %v, want ErrTagCycle", err)
+	}
+	if _, err := s.UpdateTag(ctx, root.ID, domain.UpdateTagRequest{
+		ParentID: domain.OptionalString{Set: true, Value: &grandchild.ID},
+	}); !errors.Is(err, domain.ErrTagCycle) {
+		t.Fatalf("ancestor cycle error = %v, want ErrTagCycle", err)
+	}
+
+	n1, err := s.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card C")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := s.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card A")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n3, err := s.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card B")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AssignNoteTag(ctx, n1.ID, root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AssignNoteTag(ctx, n2.ID, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AssignNoteTag(ctx, n3.ID, grandchild.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without includeDescendants: only n1. With includeDescendants: all 3.
+	directDB, err := s.GetTagDatabaseWithQuery(ctx, root.ID, domain.TagDatabaseQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directDB.TotalCards != 1 || directDB.Cards[0].ID != n1.ID {
+		t.Fatalf("direct cards = %+v, want only n1", directDB.Cards)
+	}
+
+	scoreProp, err := s.CreateTagProperty(ctx, root.ID, domain.CreateTagPropertyRequest{
+		Name: "Score",
+		Kind: "number",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strict validation rejects string for number property.
+	if _, err := s.PutCardPropertyValue(ctx, n1.ID, scoreProp.ID, json.RawMessage(`"not-a-number"`)); err == nil {
+		t.Fatal("expected number property to reject string value")
+	}
+
+	// Batch set Score=10 on n1 and n3, and Score=5 on n2.
+	if err := s.BatchPutCardPropertyValues(ctx, root.ID, domain.BatchTagPropertyValuesRequest{
+		NoteIDs:    []string{n1.ID, n3.ID},
+		PropertyID: scoreProp.ID,
+		Value:      json.RawMessage(`10`),
+	}); err != nil {
+		t.Fatalf("BatchPutCardPropertyValues: %v", err)
+	}
+	if _, err := s.PutCardPropertyValue(ctx, n2.ID, scoreProp.ID, json.RawMessage(`5`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Filter Score > 4, sort by Score DESC then title ASC, paginate limit=2 offset=0.
+	// Full sorted order: [Card B (10), Card C (10), Card A (5)].
+	// Page 1 (limit=2, offset=0) -> [Card B, Card C], totalCards=3, hasMore=true.
+	filter, err := domain.ParseTagFilterGroup(`{"conjunction":"and","rules":[{"field":"` + scoreProp.ID + `","operator":"gt","value":"4"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sortRules, err := domain.ParseTagSortRules(`[{"field":"` + scoreProp.ID + `","direction":"desc"},{"field":"title","direction":"asc"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page1, err := s.GetTagDatabaseWithQuery(ctx, root.ID, domain.TagDatabaseQuery{
+		IncludeDescendants: true,
+		Filter:             filter,
+		Sort:               sortRules,
+		Offset:             0,
+		Limit:              2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page1.TotalCards != 3 || !page1.HasMore || len(page1.Cards) != 2 || page1.Cards[0].ID != n3.ID || page1.Cards[1].ID != n1.ID {
+		t.Fatalf("page1 = total=%d hasMore=%v cards=%+v; want [n3, n1]", page1.TotalCards, page1.HasMore, page1.Cards)
+	}
+	page2, err := s.GetTagDatabaseWithQuery(ctx, root.ID, domain.TagDatabaseQuery{
+		IncludeDescendants: true,
+		Filter:             filter,
+		Sort:               sortRules,
+		Offset:             2,
+		Limit:              2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page2.TotalCards != 3 || page2.HasMore || len(page2.Cards) != 1 || page2.Cards[0].ID != n2.ID {
+		t.Fatalf("page2 = total=%d hasMore=%v cards=%+v; want [n2]", page2.TotalCards, page2.HasMore, page2.Cards)
+	}
+}

@@ -26,6 +26,7 @@ export type SearchResult = {
   noteId?: string;
   instanceId?: string;
   elementId?: string;
+  placementCount?: number;
 };
 export type { TrashItem } from "../../entities/workspace";
 export type TrashWorkspace = TrashItem;

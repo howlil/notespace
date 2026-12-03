@@ -1,4 +1,5 @@
 import type {
+  Tag,
   TagFilterGroup,
   TagFilterRule,
   TagProperty,
@@ -247,4 +248,242 @@ export function serializeTagTableExcelXml(
     `</Worksheet>`,
     `</Workbook>`,
   ].join("");
+}
+
+
+// ---------------------------------------------------------------------------
+// Tag hierarchy
+// ---------------------------------------------------------------------------
+
+export type TagTreeNode = {
+  tag: Tag;
+  depth: number;
+  children: TagTreeNode[];
+};
+
+function compareTagsByName(a: Tag, b: Tag): number {
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function childrenIndex(tags: readonly Tag[]): Map<string, Tag[]> {
+  const ids = new Set(tags.map((t) => t.id));
+  const index = new Map<string, Tag[]>();
+  for (const tag of tags) {
+    const parentId = tag.parentId;
+    if (!parentId || parentId === tag.id || !ids.has(parentId)) continue;
+    const bucket = index.get(parentId);
+    if (bucket) bucket.push(tag);
+    else index.set(parentId, [tag]);
+  }
+  for (const bucket of index.values()) bucket.sort(compareTagsByName);
+  return index;
+}
+
+/**
+ * Builds a nested, name-sorted tag forest. Tags whose parent is missing (or that
+ * sit in a corrupt parent cycle) are surfaced as roots so nothing disappears.
+ */
+export function buildTagTree(tags: readonly Tag[]): TagTreeNode[] {
+  const index = childrenIndex(tags);
+  const ids = new Set(tags.map((t) => t.id));
+  const visited = new Set<string>();
+
+  const build = (tag: Tag, depth: number): TagTreeNode => {
+    visited.add(tag.id);
+    const children: TagTreeNode[] = [];
+    for (const child of index.get(tag.id) ?? []) {
+      if (!visited.has(child.id)) children.push(build(child, depth + 1));
+    }
+    return { tag, depth, children };
+  };
+
+  const roots = tags
+    .filter((t) => !t.parentId || t.parentId === t.id || !ids.has(t.parentId))
+    .sort(compareTagsByName);
+  const forest = roots.map((root) => build(root, 0));
+  // Anything unreachable from a root belongs to a parent cycle: break it at the first tag.
+  for (const tag of [...tags].sort(compareTagsByName)) {
+    if (!visited.has(tag.id)) forest.push(build(tag, 0));
+  }
+  return forest;
+}
+
+/** Returns every descendant id of `rootId` (excluding the root). Cycle-safe. */
+export function collectTagDescendantIds(tags: readonly Tag[], rootId: string): string[] {
+  const index = childrenIndex(tags);
+  const seen = new Set<string>([rootId]);
+  const out: string[] = [];
+  const queue = [rootId];
+  while (queue.length > 0) {
+    const current = queue.shift() as string;
+    for (const child of index.get(current) ?? []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      out.push(child.id);
+      queue.push(child.id);
+    }
+  }
+  return out;
+}
+
+/** True when `tagId` may be re-parented under `candidateParentId` (null = top level). */
+export function isValidTagParent(
+  tags: readonly Tag[],
+  tagId: string,
+  candidateParentId: string | null | undefined,
+): boolean {
+  if (!candidateParentId) return true;
+  if (candidateParentId === tagId) return false;
+  if (!tags.some((t) => t.id === candidateParentId)) return false;
+  return !collectTagDescendantIds(tags, tagId).includes(candidateParentId);
+}
+
+// ---------------------------------------------------------------------------
+// Kanban grouping
+// ---------------------------------------------------------------------------
+
+export const KANBAN_NONE_COLUMN = "__none__";
+export const KANBAN_CHECKED_COLUMN = "checked";
+export const KANBAN_UNCHECKED_COLUMN = "unchecked";
+
+export type KanbanGroupKind = "select" | "checkbox" | "multi_select";
+
+export type KanbanColumn = {
+  id: string;
+  label: string;
+  color: string;
+  /** True when the column maps to a stored option (renamable, deletable). */
+  isOption: boolean;
+};
+
+export function isKanbanGroupKind(kind: TagPropertyKind): kind is KanbanGroupKind {
+  return kind === "select" || kind === "checkbox" || kind === "multi_select";
+}
+
+export function kanbanColumnsForProperty(
+  prop: Pick<TagProperty, "kind" | "name" | "options">,
+): KanbanColumn[] {
+  if (prop.kind === "checkbox") {
+    return [
+      { id: KANBAN_UNCHECKED_COLUMN, label: "Unchecked", color: "neutral", isOption: false },
+      { id: KANBAN_CHECKED_COLUMN, label: "Checked", color: "green", isOption: false },
+    ];
+  }
+  return [
+    { id: KANBAN_NONE_COLUMN, label: `No ${prop.name}`, color: "neutral", isOption: false },
+    ...prop.options.map((o) => ({ id: o.id, label: o.label, color: o.color, isOption: true })),
+  ];
+}
+
+function knownOptionIds(prop: Pick<TagProperty, "options">): Set<string> {
+  return new Set(prop.options.map((o) => o.id));
+}
+
+function multiSelectIds(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** Columns a card appears in for a raw property value (multi-select: one per option). */
+export function kanbanColumnIdsForValue(
+  prop: Pick<TagProperty, "kind" | "options">,
+  value: unknown,
+): string[] {
+  if (prop.kind === "checkbox") {
+    return [value === true ? KANBAN_CHECKED_COLUMN : KANBAN_UNCHECKED_COLUMN];
+  }
+  const known = knownOptionIds(prop);
+  if (prop.kind === "multi_select") {
+    const ids = multiSelectIds(value).filter((id) => known.has(id));
+    return ids.length > 0 ? Array.from(new Set(ids)) : [KANBAN_NONE_COLUMN];
+  }
+  return typeof value === "string" && known.has(value) ? [value] : [KANBAN_NONE_COLUMN];
+}
+
+/** Buckets cards by Kanban column id, preserving incoming card order within each bucket. */
+export function groupCardsByKanbanColumn<T extends { id: string }>(
+  cards: readonly T[],
+  prop: Pick<TagProperty, "kind" | "name" | "options">,
+  valuesByCardId: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+  propertyId: string,
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const column of kanbanColumnsForProperty(prop)) groups.set(column.id, []);
+  for (const card of cards) {
+    const value = valuesByCardId.get(card.id)?.get(propertyId);
+    for (const columnId of kanbanColumnIdsForValue(prop, value)) {
+      groups.get(columnId)?.push(card);
+    }
+  }
+  return groups;
+}
+
+/**
+ * The value to persist after dragging a card from one column to another.
+ * `select`/`checkbox` replace the value; `multi_select` swaps the source option for the target.
+ */
+export function kanbanValueAfterMove(
+  prop: Pick<TagProperty, "kind" | "options">,
+  currentValue: unknown,
+  fromColumnId: string,
+  toColumnId: string,
+): unknown {
+  if (prop.kind === "checkbox") return toColumnId === KANBAN_CHECKED_COLUMN;
+  if (prop.kind === "multi_select") {
+    const known = knownOptionIds(prop);
+    const next = multiSelectIds(currentValue).filter((id) => id !== fromColumnId);
+    if (toColumnId !== KANBAN_NONE_COLUMN && known.has(toColumnId) && !next.includes(toColumnId)) {
+      next.push(toColumnId);
+    }
+    return next.length > 0 ? next : null;
+  }
+  return toColumnId === KANBAN_NONE_COLUMN ? null : toColumnId;
+}
+
+// ---------------------------------------------------------------------------
+// Manual card order (persisted per Kanban group key)
+// ---------------------------------------------------------------------------
+
+/** Storage key for one Kanban column's manual order within a view's `cardOrder`. */
+export function kanbanOrderGroupKey(propertyId: string, columnId: string): string {
+  return `${propertyId}:${columnId}`;
+}
+
+/** Orders `cards` by `orderedIds`; cards missing from the order keep relative order at the end. */
+export function applyCardOrderToGroup<T extends { id: string }>(
+  cards: readonly T[],
+  orderedIds: readonly string[] | null | undefined,
+): T[] {
+  if (!orderedIds || orderedIds.length === 0) return [...cards];
+  const position = new Map<string, number>();
+  orderedIds.forEach((id, idx) => {
+    if (!position.has(id)) position.set(id, idx);
+  });
+  const ordered = cards.filter((c) => position.has(c.id)).sort((a, b) => position.get(a.id)! - position.get(b.id)!);
+  const rest = cards.filter((c) => !position.has(c.id));
+  return [...ordered, ...rest];
+}
+
+/** Returns a new `cardOrder` record with `groupKey` replaced by `orderedIds` (deduped). */
+export function computeUpdatedCardOrder(
+  currentOrder: Readonly<Record<string, readonly string[]>> | null | undefined,
+  groupKey: string,
+  orderedIds: readonly string[],
+): Record<string, string[]> {
+  const next: Record<string, string[]> = {};
+  for (const [key, ids] of Object.entries(currentOrder ?? {})) next[key] = [...ids];
+  next[groupKey] = Array.from(new Set(orderedIds));
+  return next;
+}
+
+/** Places `cardId` before `beforeCardId` (or at the end) within `visibleIds`. */
+export function moveCardInOrder(
+  visibleIds: readonly string[],
+  cardId: string,
+  beforeCardId?: string | null,
+): string[] {
+  const without = visibleIds.filter((id) => id !== cardId);
+  const idx = beforeCardId && beforeCardId !== cardId ? without.indexOf(beforeCardId) : -1;
+  if (idx >= 0) without.splice(idx, 0, cardId);
+  else without.push(cardId);
+  return without;
 }

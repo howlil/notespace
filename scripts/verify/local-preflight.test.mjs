@@ -275,7 +275,7 @@ test("merge mode adds affected browser E2E, SQLite upgrade preservation notes, a
 });
 
 test("CLI --dry-run and --help exit cleanly without executing build commands; bad flags fail", () => {
-  const dryRun = spawnSync(process.execPath, [cli, "--mode", "push", "--dry-run"], {
+  const dryRun = spawnSync(process.execPath, [cli, "--mode", "push", "--base", "HEAD", "--dry-run"], {
     encoding: "utf8",
   });
   assert.equal(dryRun.status, 0, dryRun.stderr);

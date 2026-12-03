@@ -60,6 +60,7 @@ export function useCanvasNoteStore(deps: Omit<CanvasNoteStoreDeps, "getNote" | "
     updateNote: (noteId, document, expectedRevision) => latest.current.updateNote(noteId, document, expectedRevision),
   }));
   useEffect(() => {
+    store.reconnectSync();
     const unsubscribeLibrary = subscribeLibraryChanges(() => {
       for (const [noteId, entry] of Object.entries(store.getSnapshot().entries)) {
         if (entry.status === "trashed" || entry.status === "missing") {
@@ -82,6 +83,7 @@ export function useCanvasNoteStore(deps: Omit<CanvasNoteStoreDeps, "getNote" | "
     return () => {
       unsubscribeLibrary();
       unsubscribeEntity();
+      store.dispose();
     };
   }, [store]);
   return store;

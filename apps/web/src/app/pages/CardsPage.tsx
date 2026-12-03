@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowUpDown, LayoutGrid, List, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Copy, LayoutGrid, List, Plus, Tag as TagIcon, Trash2, Upload } from "lucide-react";
 import { emptyNoteDocument, noteFirstLine, type NoteDocument, type NoteKind } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import {
@@ -19,6 +19,7 @@ import {
   type Tag,
 } from "../../modules/note-editor";
 import {
+  AnchoredPopover,
   AsyncStateView,
   Button,
   CardEntityIcon,
@@ -30,6 +31,7 @@ import {
   EmptyState,
   IconButton,
   Input,
+  MenuItem,
   SearchInput,
   SegmentedControl,
   SelectMenu,
@@ -100,6 +102,9 @@ export function CardsPage({
   uploadMediaAsset,
   mediaAccept,
   resolveMediaTitle,
+  duplicateCard,
+  batchTrashCards,
+  batchUpdateCardTags,
 }: {
   loadWorkspaces: () => Promise<WorkspaceSummary[]>;
   loadTags: () => Promise<Tag[]>;
@@ -111,6 +116,9 @@ export function CardsPage({
   uploadMediaAsset: (noteId: string, file: File) => Promise<{ src: string; mimeType: string; assetId: string }>;
   mediaAccept: string;
   resolveMediaTitle?: (url: string) => Promise<string | undefined>;
+  duplicateCard?: (noteId: string) => Promise<Note>;
+  batchTrashCards?: (noteIds: string[]) => Promise<void>;
+  batchUpdateCardTags?: (noteIds: string[], addTagIds: string[], removeTagIds: string[]) => Promise<void>;
 }) {
   const navigate = useNavigate();
   const { showToast } = useToast();
@@ -138,6 +146,34 @@ export function CardsPage({
   const [cleaningEmpty, setCleaningEmpty] = useState(false);
   const [trashingNote, setTrashingNote] = useState<NoteSummary | null>(null);
   const [confirmDeleteEmptyOpen, setConfirmDeleteEmptyOpen] = useState(false);
+  const [reversed, setReversed] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const [confirmBulkTrashOpen, setConfirmBulkTrashOpen] = useState(false);
+  const tagMenuTriggerRef = useRef<HTMLButtonElement>(null);
+
+  // Server order is newest-first for dates and A→Z for titles; the toggle flips the loaded rows.
+  const naturalDescending = collection.sort !== "title";
+  const descending = naturalDescending !== reversed;
+  const displayNotes = useMemo(
+    () => (reversed ? [...collection.notes].reverse() : collection.notes),
+    [collection.notes, reversed],
+  );
+  const selectedNotes = useMemo(
+    () => collection.notes.filter((note) => selectedIds.has(note.id)),
+    [collection.notes, selectedIds],
+  );
+  const selectedCount = selectedNotes.length;
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(collection.notes.map((note) => note.id));
+      const next = new Set([...prev].filter((id) => visible.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [collection.notes]);
 
   useEffect(() => {
     let mounted = true;
@@ -263,8 +299,143 @@ export function CardsPage({
 
   const handleClearFilters = useCallback(() => {
     setSelectedWorkspaceId("");
+    setReversed(false);
     collection.resetFilters();
   }, [collection]);
+
+  const handleSortChange = useCallback((value: string) => {
+    setReversed(false);
+    collection.setSort(value as NoteSortMode);
+  }, [collection]);
+
+  const toggleSelected = useCallback((noteId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  }, []);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedIds(new Set(collection.notes.map((note) => note.id)));
+  }, [collection.notes]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setTagMenuOpen(false);
+  }, []);
+
+  const duplicateCards = useCallback(async (items: readonly NoteSummary[]) => {
+    if (!duplicateCard || bulkBusy || items.length === 0) return;
+    setBulkBusy(true);
+    const created: Note[] = [];
+    try {
+      for (const item of items) {
+        created.push(await duplicateCard(item.id));
+      }
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not duplicate card.",
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+    if (created.length === 0) return;
+    for (const note of created) noteStore.seed(note);
+    collection.refresh();
+    setSelectedIds(new Set());
+    const first = created[0]!;
+    const firstTitle = noteFirstLine(first.document).trim() || "Untitled card";
+    showToast({
+      kind: "success",
+      message: created.length === 1 ? `Duplicated as “${firstTitle}”.` : `Duplicated ${created.length} cards.`,
+      action: {
+        label: created.length === 1 ? "Open" : "Open first",
+        onClick: () => void navigate({ to: "/cards/$noteId", params: { noteId: first.id } }),
+      },
+    });
+  }, [bulkBusy, collection, duplicateCard, navigate, noteStore, showToast]);
+
+  const handleBulkTag = useCallback(async (tagId: string, mode: "add" | "remove") => {
+    if (!batchUpdateCardTags || bulkBusy || selectedNotes.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const ids = selectedNotes.map((note) => note.id);
+      await batchUpdateCardTags(ids, mode === "add" ? [tagId] : [], mode === "remove" ? [tagId] : []);
+      collection.refresh();
+      const tagName = availableTags.find((tag) => tag.id === tagId)?.name ?? "tag";
+      showToast({
+        kind: "success",
+        message: `${mode === "add" ? "Added" : "Removed"} #${tagName} ${mode === "add" ? "to" : "from"} ${ids.length} card${ids.length === 1 ? "" : "s"}.`,
+      });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not update tags.",
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [availableTags, batchUpdateCardTags, bulkBusy, collection, selectedNotes, showToast]);
+
+  const handleBulkTrash = useCallback(async () => {
+    if (bulkBusy || selectedNotes.length === 0) return;
+    setBulkBusy(true);
+    const ids = selectedNotes.map((note) => note.id);
+    try {
+      if (batchTrashCards) {
+        await batchTrashCards(ids);
+      } else {
+        for (const id of ids) await trashCard(id);
+      }
+      for (const id of ids) {
+        pruneDeletedCard(id);
+        pruneDeletedDockCard(id);
+      }
+      collection.refresh();
+      setSelectedIds(new Set());
+      showToast({ kind: "success", message: `Moved ${ids.length} card${ids.length === 1 ? "" : "s"} to Trash.` });
+    } catch (error) {
+      collection.refresh();
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not move cards to Trash.",
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [batchTrashCards, bulkBusy, collection, selectedNotes, showToast, trashCard]);
+
+  const renderCard = (note: NoteSummary, cardLayout: "grid" | "list") => {
+    const checked = selectedIds.has(note.id);
+    return (
+      <div key={note.id} className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          className="mt-3.5 size-3.5 shrink-0 cursor-pointer accent-accent"
+          checked={checked}
+          aria-label={`Select ${note.label.trim() || "Untitled card"}`}
+          onChange={() => toggleSelected(note.id)}
+        />
+        <div className="min-w-0 flex-1">
+          <NoteCardPreview
+            note={note}
+            layout={cardLayout}
+            selected={checked}
+            placeLabel="Place"
+            onSelect={(item) => void navigate({ to: "/cards/$noteId", params: { noteId: item.id } })}
+            onOpenNewTab={handleOpenNewTab}
+            onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
+            onDuplicate={duplicateCard ? (item) => void duplicateCards([item]) : undefined}
+            onPlace={(item) => setPlacingNote(item)}
+            onTrash={(item) => setTrashingNote(item)}
+          />
+        </div>
+      </div>
+    );
+  };
 
   const resetMediaDialog = useCallback(() => {
     setMediaDialogOpen(false);
@@ -546,6 +717,17 @@ export function CardsPage({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                {collection.notes.length > 0 && selectedCount === 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="shrink-0 text-muted hover:text-ink"
+                    onClick={handleSelectAll}
+                  >
+                    Select all
+                  </Button>
+                )}
                 <SelectMenu
                   aria-label="Sort cards"
                   title="Sort cards"
@@ -554,10 +736,22 @@ export function CardsPage({
                   triggerIcon={<ArrowUpDown size={13} aria-hidden="true" />}
                   horizontalAlignment="end"
                   value={collection.sort}
-                  onChange={(value) => collection.setSort(value as NoteSortMode)}
+                  onChange={handleSortChange}
                   options={CARD_SORT_OPTIONS}
                   className="border-transparent bg-transparent text-muted hover:border-transparent hover:bg-tint hover:text-ink"
                 />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="shrink-0 text-muted hover:text-ink"
+                  aria-label={descending ? "Sort descending" : "Sort ascending"}
+                  title={descending ? "Descending — click for ascending" : "Ascending — click for descending"}
+                  onClick={() => setReversed((prev) => !prev)}
+                >
+                  {descending ? <ArrowDown size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />}
+                  <span>{descending ? "Desc" : "Asc"}</span>
+                </Button>
                 <div className="flex items-center gap-0.5">
                   <IconButton
                     type="button"
@@ -587,6 +781,95 @@ export function CardsPage({
               </div>
             </div>
           </div>
+
+          {selectedCount > 0 && (
+            <div
+              className="sticky top-12 z-[var(--z-sticky)] flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5"
+              role="toolbar"
+              aria-label="Bulk card actions"
+            >
+              <span className="px-1 text-xs font-medium text-ink tabular-nums" aria-live="polite">
+                {selectedCount} selected
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={bulkBusy || selectedCount === collection.notes.length}
+                onClick={handleSelectAll}
+              >
+                Select all
+              </Button>
+              <Button type="button" size="xs" variant="ghost" disabled={bulkBusy} onClick={handleClearSelection}>
+                Clear
+              </Button>
+              <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+              {batchUpdateCardTags && (
+                <>
+                  <Button
+                    ref={tagMenuTriggerRef}
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    disabled={bulkBusy || availableTags.length === 0}
+                    aria-haspopup="menu"
+                    aria-expanded={tagMenuOpen}
+                    title={availableTags.length === 0 ? "No tags yet" : "Add or remove a tag"}
+                    onClick={() => setTagMenuOpen((prev) => !prev)}
+                  >
+                    <TagIcon size={13} aria-hidden="true" />
+                    <span>Tag</span>
+                  </Button>
+                  <AnchoredPopover
+                    open={tagMenuOpen}
+                    anchorRef={tagMenuTriggerRef}
+                    onClose={() => setTagMenuOpen(false)}
+                    width={224}
+                    height={Math.min(280, 16 + availableTags.length * 28)}
+                    preferredAxis="vertical"
+                    horizontalAlignment="start"
+                    role="menu"
+                    aria-label="Tag selected cards"
+                    className="w-56 overflow-y-auto p-1 no-scrollbar"
+                  >
+                    {availableTags.map((tag) => {
+                      const withTag = selectedNotes.filter((note) => note.tags?.some((t) => t.id === tag.id)).length;
+                      const all = withTag === selectedCount;
+                      return (
+                        <MenuItem
+                          key={tag.id}
+                          label={withTag > 0 && !all ? `#${tag.name} · ${withTag}/${selectedCount}` : `#${tag.name}`}
+                          checked={all}
+                          title={all ? "Remove from selected cards" : "Add to selected cards"}
+                          onClick={() => {
+                            setTagMenuOpen(false);
+                            void handleBulkTag(tag.id, all ? "remove" : "add");
+                          }}
+                        />
+                      );
+                    })}
+                  </AnchoredPopover>
+                </>
+              )}
+              {duplicateCard && (
+                <Button type="button" size="xs" variant="secondary" disabled={bulkBusy} onClick={() => void duplicateCards(selectedNotes)}>
+                  <Copy size={13} aria-hidden="true" />
+                  <span>Duplicate</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={bulkBusy}
+                className="text-danger hover:text-danger"
+                onClick={() => setConfirmBulkTrashOpen(true)}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Move to Trash</span>
+              </Button>
+            </div>
+          )}
 
           <AsyncStateView
             status={collection.status}
@@ -623,35 +906,11 @@ export function CardsPage({
                     role="group"
                     aria-label="Cards grid"
                   >
-                    {collection.notes.map((note) => (
-                      <NoteCardPreview
-                        key={note.id}
-                        note={note}
-                        layout="grid"
-                        placeLabel="Place"
-                        onSelect={(item) => void navigate({ to: "/cards/$noteId", params: { noteId: item.id } })}
-                        onOpenNewTab={handleOpenNewTab}
-                        onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
-                        onPlace={(item) => setPlacingNote(item)}
-                        onTrash={(item) => setTrashingNote(item)}
-                      />
-                    ))}
+                    {displayNotes.map((note) => renderCard(note, "grid"))}
                   </div>
                 ) : (
                   <div className="grid gap-1" role="group" aria-label="Cards list">
-                    {collection.notes.map((note) => (
-                      <NoteCardPreview
-                        key={note.id}
-                        note={note}
-                        layout="list"
-                        placeLabel="Place"
-                        onSelect={(item) => void navigate({ to: "/cards/$noteId", params: { noteId: item.id } })}
-                        onOpenNewTab={handleOpenNewTab}
-                        onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
-                        onPlace={(item) => setPlacingNote(item)}
-                        onTrash={(item) => setTrashingNote(item)}
-                      />
-                    ))}
+                    {displayNotes.map((note) => renderCard(note, "list"))}
                   </div>
                 )}
 
@@ -821,6 +1080,18 @@ export function CardsPage({
           const target = trashingNote;
           setTrashingNote(null);
           if (target) void handleTrash(target);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkTrashOpen}
+        title={`Move ${selectedCount} card${selectedCount === 1 ? "" : "s"} to Trash?`}
+        description="Selected cards will be moved to Trash. You can restore them later from Settings → Data & backup."
+        confirmLabel="Move to Trash"
+        onOpenChange={setConfirmBulkTrashOpen}
+        onConfirm={() => {
+          setConfirmBulkTrashOpen(false);
+          void handleBulkTrash();
         }}
       />
 

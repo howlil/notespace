@@ -273,3 +273,117 @@ func TestArchiveV6ImportNormalizesNoteKind(t *testing.T) {
 		t.Fatalf("decoded v6 mapCanvas = %+v, want nil", decoded.MapCanvas)
 	}
 }
+
+func TestArchiveV11RoundTripWithTagHierarchyAndViewCardOrder(t *testing.T) {
+	now := "2026-12-03T00:00:00Z"
+	parentTagID := "tag-parent"
+	b := sampleBackup()
+	b.Tags = []domain.Tag{
+		{
+			ID:            "tag-child",
+			ParentID:      &parentTagID,
+			Name:          "Backend",
+			NormalizedKey: "backend",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+		{
+			ID:            parentTagID,
+			ParentID:      nil,
+			Name:          "Engineering",
+			NormalizedKey: "engineering",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+	}
+	b.TagViews = []domain.TagView{{
+		ID:            "view-1",
+		TagID:         parentTagID,
+		Name:          "Kanban",
+		Kind:          "kanban",
+		Filter:        json.RawMessage(`{"conjunction":"and","rules":[]}`),
+		Sort:          json.RawMessage(`[]`),
+		HiddenColumns: []string{},
+		CardOrder:     map[string][]string{"opt-todo": {"note-a", "note-b"}},
+		SortOrder:     0,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}}
+
+	raw, err := Encode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Tags) != 2 || decoded.Tags[0].ParentID == nil || *decoded.Tags[0].ParentID != parentTagID {
+		t.Fatalf("decoded tags = %+v", decoded.Tags)
+	}
+	if len(decoded.TagViews) != 1 || len(decoded.TagViews[0].CardOrder["opt-todo"]) != 2 {
+		t.Fatalf("decoded tagViews = %+v", decoded.TagViews)
+	}
+
+	// Reject tag parent cycle in backup validation.
+	childID := "tag-child"
+	decoded.Tags[1].ParentID = &childID
+	if err := domain.ValidateLibraryBackup(decoded); !errors.Is(err, domain.ErrBackupInvalid) {
+		t.Fatalf("tag cycle validation err = %v, want ErrBackupInvalid", err)
+	}
+}
+
+func TestArchiveDecodesV10ManifestWithoutParentIDOrCardOrder(t *testing.T) {
+	now := "2026-12-01T00:00:00Z"
+	manifest := Manifest{
+		Format:        domain.LibraryBackupFormat,
+		Version:       10,
+		SchemaVersion: 22,
+		GeneratedAt:   now,
+		Tags: []domain.Tag{{
+			ID:            "tag-v10",
+			Name:          "LegacyTag",
+			NormalizedKey: "legacytag",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}},
+		TagViews: []domain.TagView{{
+			ID:            "view-v10",
+			TagID:         "tag-v10",
+			Name:          "Table",
+			Kind:          "table",
+			Filter:        json.RawMessage(`{"conjunction":"and","rules":[]}`),
+			Sort:          json.RawMessage(`[]`),
+			HiddenColumns: []string{},
+			SortOrder:     0,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}},
+		Workspaces: []WorkspaceEnvelope{{
+			Project: sampleBackup().Workspaces[0].Project,
+			Assets:  []Asset{},
+		}},
+		Trash: []TrashRecord{},
+		Blobs: []Blob{},
+	}
+	raw, err := writeArchive(manifest, map[string][]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode v10 failed: %v", err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatalf("Validate v10 failed: %v", err)
+	}
+	if decoded.Tags[0].ParentID != nil {
+		t.Fatalf("v10 tag parentId = %v, want nil", decoded.Tags[0].ParentID)
+	}
+	if decoded.TagViews[0].CardOrder == nil || len(decoded.TagViews[0].CardOrder) != 0 {
+		t.Fatalf("v10 view cardOrder = %+v, want empty non-nil map", decoded.TagViews[0].CardOrder)
+	}
+}

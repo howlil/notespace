@@ -83,6 +83,7 @@ export function saveCanvasDisplayPrefs(prefs: CanvasDisplayPrefs): void {
 
 export function computeSceneBounds(
   elements: readonly SceneElementLike[],
+  extraBounds?: readonly SceneElementLike[],
 ): SceneBounds | null {
   let minX = Infinity;
   let minY = Infinity;
@@ -90,26 +91,31 @@ export function computeSceneBounds(
   let maxY = -Infinity;
   let count = 0;
 
-  for (const el of elements) {
-    if (el.isDeleted) continue;
-    if (
-      !Number.isFinite(el.x)
-      || !Number.isFinite(el.y)
-      || !Number.isFinite(el.width)
-      || !Number.isFinite(el.height)
-    ) {
-      continue;
+  const visit = (list: readonly SceneElementLike[]) => {
+    for (const el of list) {
+      if (el.isDeleted) continue;
+      if (
+        !Number.isFinite(el.x)
+        || !Number.isFinite(el.y)
+        || !Number.isFinite(el.width)
+        || !Number.isFinite(el.height)
+      ) {
+        continue;
+      }
+      const left = Math.min(el.x, el.x + el.width);
+      const right = Math.max(el.x, el.x + el.width);
+      const top = Math.min(el.y, el.y + el.height);
+      const bottom = Math.max(el.y, el.y + el.height);
+      if (left < minX) minX = left;
+      if (top < minY) minY = top;
+      if (right > maxX) maxX = right;
+      if (bottom > maxY) maxY = bottom;
+      count += 1;
     }
-    const left = Math.min(el.x, el.x + el.width);
-    const right = Math.max(el.x, el.x + el.width);
-    const top = Math.min(el.y, el.y + el.height);
-    const bottom = Math.max(el.y, el.y + el.height);
-    if (left < minX) minX = left;
-    if (top < minY) minY = top;
-    if (right > maxX) maxX = right;
-    if (bottom > maxY) maxY = bottom;
-    count += 1;
-  }
+  };
+
+  visit(elements);
+  if (extraBounds && extraBounds.length > 0) visit(extraBounds);
 
   if (count === 0) return null;
   return {
@@ -128,6 +134,7 @@ export function isViewportEmptyOfElements(
   elements: readonly SceneElementLike[],
   viewport: { zoom: number; scrollX: number; scrollY: number },
   surfaceSize: { width: number; height: number },
+  extraBounds?: readonly SceneElementLike[],
 ): boolean {
   if (
     !Number.isFinite(viewport.zoom)
@@ -148,31 +155,37 @@ export function isViewportEmptyOfElements(
   const viewMaxY = surfaceSize.height / viewport.zoom - viewport.scrollY + VIEWPORT_SCENE_MARGIN;
 
   let hasLiveElement = false;
-  for (const el of elements) {
-    if (el.isDeleted) continue;
-    if (
-      !Number.isFinite(el.x)
-      || !Number.isFinite(el.y)
-      || !Number.isFinite(el.width)
-      || !Number.isFinite(el.height)
-    ) {
-      continue;
-    }
-    hasLiveElement = true;
-    const left = Math.min(el.x, el.x + el.width);
-    const right = Math.max(el.x, el.x + el.width);
-    const top = Math.min(el.y, el.y + el.height);
-    const bottom = Math.max(el.y, el.y + el.height);
+  const checkList = (list: readonly SceneElementLike[]): boolean => {
+    for (const el of list) {
+      if (el.isDeleted) continue;
+      if (
+        !Number.isFinite(el.x)
+        || !Number.isFinite(el.y)
+        || !Number.isFinite(el.width)
+        || !Number.isFinite(el.height)
+      ) {
+        continue;
+      }
+      hasLiveElement = true;
+      const left = Math.min(el.x, el.x + el.width);
+      const right = Math.max(el.x, el.x + el.width);
+      const top = Math.min(el.y, el.y + el.height);
+      const bottom = Math.max(el.y, el.y + el.height);
 
-    if (
-      right >= viewMinX
-      && left <= viewMaxX
-      && bottom >= viewMinY
-      && top <= viewMaxY
-    ) {
-      return false;
+      if (
+        right >= viewMinX
+        && left <= viewMaxX
+        && bottom >= viewMinY
+        && top <= viewMaxY
+      ) {
+        return true;
+      }
     }
-  }
+    return false;
+  };
+
+  if (checkList(elements)) return false;
+  if (extraBounds && extraBounds.length > 0 && checkList(extraBounds)) return false;
 
   return hasLiveElement;
 }

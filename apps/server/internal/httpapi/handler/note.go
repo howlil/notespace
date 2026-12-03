@@ -102,8 +102,29 @@ func (h *Handler) DeleteNoteInstance(w http.ResponseWriter, r *http.Request) {
 	transport.SendJSON(w, http.StatusOK, value)
 }
 
+func (h *Handler) DuplicateNote(w http.ResponseWriter, r *http.Request) {
+	value, err := h.deps.Library.DuplicateNote(r.Context(), r.PathValue("id"))
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusCreated, value)
+}
+
 func (h *Handler) TrashNote(w http.ResponseWriter, r *http.Request) {
 	if err := h.deps.Library.TrashNote(r.Context(), r.PathValue("id")); err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendNoContent(w)
+}
+
+func (h *Handler) BatchTrashNotes(w http.ResponseWriter, r *http.Request) {
+	var body domain.BatchTrashNotesRequest
+	if !transport.DecodeJSON(w, r, &body) {
+		return
+	}
+	if err := h.deps.Library.BatchTrashNotes(r.Context(), body.NoteIDs); err != nil {
 		transport.Fail(w, err)
 		return
 	}

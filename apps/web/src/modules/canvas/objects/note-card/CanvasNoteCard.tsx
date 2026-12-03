@@ -1,6 +1,6 @@
 import { ArrowUpRight, BookOpen, ChevronsDownUp, ChevronsUpDown, ExternalLink, MapPin, MoreHorizontal } from "lucide-react";
 import { IconButton } from "../../../../shared/ui";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { notifyEntityEvent } from "../../../../platform/api/library-invalidation";
 import { getNote, type Note } from "../../../../platform/api/note-api";
@@ -32,6 +32,7 @@ import {
   hydrateHighlightTones,
   markdownToNoteDocument,
   MarkdownNoteEditor,
+  NoteConflictBanner,
   noteDocumentToMarkdown,
   NoteReadView,
   parseSourceLocationFromHref,
@@ -198,6 +199,7 @@ export type CanvasNoteCardProps = {
   onRestore?: (noteId: string) => void;
   onRemoveMissing?: (elementId: string) => void;
   onAutoResize: (elementId: string, height: number) => void;
+  onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
   onNotifySuccess?: (message: string) => void;
   onError: (message: string) => void;
 };
@@ -787,9 +789,79 @@ export function CanvasNoteCard({
   onRestore,
   onRemoveMissing,
   onAutoResize,
+  onMoveNote,
   onNotifySuccess,
   onError,
 }: CanvasNoteCardProps) {
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
+
+  const handleDragHandlePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !onMoveNote) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragCleanupRef.current?.();
+
+    const startClientX = event.clientX;
+    const startClientY = event.clientY;
+    const originX = element.x;
+    const originY = element.y;
+    const zoom = viewport.zoom > 0 ? viewport.zoom : 1;
+    let lastX = originX;
+    let lastY = originY;
+    let moved = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = (moveEvent.clientX - startClientX) / zoom;
+      const dy = (moveEvent.clientY - startClientY) / zoom;
+      if (!moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      moved = true;
+      lastX = originX + dx;
+      lastY = originY + dy;
+      onMoveNote(element.id, lastX, lastY, false);
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      if (moved) {
+        onMoveNote(element.id, lastX, lastY, true);
+      }
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+      if (moved) {
+        onMoveNote(element.id, originX, originY, false);
+      }
+    };
+
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== "Escape") return;
+      keyEvent.preventDefault();
+      keyEvent.stopImmediatePropagation();
+      cleanup();
+      if (moved) {
+        onMoveNote(element.id, originX, originY, false);
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+  }, [element.id, element.x, element.y, onMoveNote, viewport.zoom]);
+
   const isHighlightCard = (entry.status === "ready" || entry.status === "trashed")
     && entry.note.kind === "highlight";
   const highlightNoteId = isHighlightCard ? entry.note.id : null;
@@ -857,8 +929,24 @@ export function CanvasNoteCard({
       onDragStart={editable ? (event) => event.stopPropagation() : undefined}
       onDragOver={editable ? (event) => event.stopPropagation() : undefined}
       onDrop={editable ? (event) => event.stopPropagation() : undefined}
+      onWheel={editable ? (event) => event.stopPropagation() : undefined}
       onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) onEditingChange(null); }}
     >
+      {editable && (
+        <div
+          data-note-drag-handle="true"
+          aria-label="Drag card"
+          title="Drag to move card"
+          className={
+            "flex h-4 w-full shrink-0 cursor-grab items-center justify-center border-b border-line/60 bg-tint/40 transition-colors hover:bg-tint active:cursor-grabbing "
+            + (reference.shape === "square" ? "rounded-none" : "rounded-t-lg")
+          }
+          onPointerDown={handleDragHandlePointerDown}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <span className="h-0.5 w-7 rounded-full bg-muted/40" aria-hidden="true" />
+        </div>
+      )}
       {highlightSwatch && (
         <span
           className="pointer-events-none absolute inset-y-2 left-0 z-10 w-[3px] rounded-r-full"
@@ -925,6 +1013,20 @@ export function CanvasNoteCard({
           </IconButton>
         </div>
       )}
+      {saveState === "conflict" && (
+        <div
+          className="pointer-events-auto px-2 pt-2"
+          onPointerDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <NoteConflictBanner
+            variant="compact"
+            serverNote={getSharedNoteStore().getSnapshot().conflicts[reference.noteId] ?? null}
+            onKeepServer={() => getSharedNoteStore().resolveConflictKeepServer(reference.noteId)}
+            onKeepLocal={() => getSharedNoteStore().resolveConflictKeepLocal(reference.noteId)}
+          />
+        </div>
+      )}
       <NoteCardBody
         elementId={element.id}
         entry={entry}
@@ -959,19 +1061,25 @@ export function CanvasNoteCard({
             );
           }
           return (
-            <MarkdownNoteEditor
-              noteId={note.id}
-              workspaceId={workspaceId}
-              document={note.document}
-              minHeight={NOTE_CARD_MIN_HEIGHT}
-              activationPoint={activationPoint}
-              bodyMaxHeight={bodyMaxHeight}
-              onDocumentChange={(document) => onDocumentChange(note.id, document)}
-              readDocument={readDocument}
-              onResize={(height) => onAutoResize(element.id, height)}
-              onError={onError}
-              onEscape={() => onEditingChange(null)}
-            />
+            <div
+              className="no-scrollbar overflow-y-auto overscroll-contain [&_[data-notespace-block-editor]]:overscroll-contain"
+              style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
+              onWheel={(event) => event.stopPropagation()}
+            >
+              <MarkdownNoteEditor
+                noteId={note.id}
+                workspaceId={workspaceId}
+                document={note.document}
+                minHeight={NOTE_CARD_MIN_HEIGHT}
+                activationPoint={activationPoint}
+                bodyMaxHeight={bodyMaxHeight}
+                onDocumentChange={(document) => onDocumentChange(note.id, document)}
+                readDocument={readDocument}
+                onResize={(height) => onAutoResize(element.id, height)}
+                onError={onError}
+                onEscape={() => onEditingChange(null)}
+              />
+            </div>
           );
         }}
       />

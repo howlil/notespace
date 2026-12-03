@@ -2,6 +2,7 @@ import { createStore } from "../../shared/lib/store.ts";
 
 export const BROWSER_NAV_STORAGE_KEY = "notespace-browser-nav-v1";
 export const MAX_NAV_HISTORY = 100;
+export const MAX_PERSISTED_NAV_HISTORY = 50;
 export const MAX_CLOSED_TABS = 30;
 
 export type TabTarget =
@@ -73,9 +74,55 @@ type PersistedBrowserNavPayloadV2 = {
   activeGroupId: string;
   activeTabId: string | null;
   pinnedFolders: PinnedFolder[];
+  history?: NavHistoryEntry[];
+  historyIndex?: number;
+  closedTabs?: ClosedTabRecord[];
+};
+
+export type RestorableActiveTarget = {
+  tabId: string;
+  target: TabTarget;
+  route: string;
 };
 
 const DEFAULT_GROUP_ID = "default";
+let explicitHomeNavigationRequested = false;
+
+export function markExplicitHomeNavigation(): void {
+  explicitHomeNavigationRequested = true;
+}
+
+export function consumeExplicitHomeNavigation(): boolean {
+  const requested = explicitHomeNavigationRequested;
+  explicitHomeNavigationRequested = false;
+  return requested;
+}
+
+export function resolveTabTargetRoute(target: TabTarget): string {
+  if (target.kind === "workspace") {
+    return `/workspaces/${encodeURIComponent(target.workspaceId)}`;
+  }
+  return `/cards/${encodeURIComponent(target.noteId)}`;
+}
+
+/**
+ * Resolves the active tab's entity target and canonical route (`/workspaces/$id` or `/cards/$id`)
+ * when a valid persisted activeTabId exists in the active group.
+ */
+export function getRestorableActiveTarget(
+  state: BrowserNavState = browserNavStore.getSnapshot(),
+): RestorableActiveTarget | null {
+  if (!state.activeTabId) return null;
+  const activeTab = state.tabs.find(
+    (tab) => tab.id === state.activeTabId && tab.groupId === state.activeGroupId,
+  );
+  if (!activeTab || !isValidTabTarget(activeTab.target)) return null;
+  return {
+    tabId: activeTab.id,
+    target: activeTab.target,
+    route: resolveTabTargetRoute(activeTab.target),
+  };
+}
 
 let idCounter = 0;
 function nextId(prefix: string): string {
@@ -245,6 +292,57 @@ function isValidPinnedFolderShape(value: unknown): value is Omit<PinnedFolder, "
   );
 }
 
+function isValidHistoryEntry(value: unknown): value is NavHistoryEntry {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    isValidDestination(candidate.destination) &&
+    typeof candidate.title === "string" &&
+    typeof candidate.groupId === "string" &&
+    typeof candidate.visitedAt === "number" &&
+    Number.isFinite(candidate.visitedAt)
+  );
+}
+
+function isValidClosedTabRecord(value: unknown): value is ClosedTabRecord {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    isValidTabV2(candidate.tab) &&
+    typeof candidate.closedAt === "number" &&
+    Number.isFinite(candidate.closedAt)
+  );
+}
+
+function sliceHistoryForPersistence(
+  history: readonly NavHistoryEntry[],
+  historyIndex: number,
+): { history: NavHistoryEntry[]; historyIndex: number } {
+  if (history.length === 0) {
+    return { history: [], historyIndex: -1 };
+  }
+  const safeIndex = Number.isInteger(historyIndex)
+    ? Math.max(0, Math.min(history.length - 1, historyIndex))
+    : history.length - 1;
+
+  if (history.length <= MAX_PERSISTED_NAV_HISTORY) {
+    return {
+      history: history.slice(),
+      historyIndex: safeIndex,
+    };
+  }
+
+  let start = history.length - MAX_PERSISTED_NAV_HISTORY;
+  if (safeIndex < start) {
+    start = safeIndex;
+  }
+  const sliced = history.slice(start, start + MAX_PERSISTED_NAV_HISTORY);
+  return {
+    history: sliced,
+    historyIndex: Math.max(0, Math.min(sliced.length - 1, safeIndex - start)),
+  };
+}
+
 function pickFirstPinnedTabInGroup(
   tabs: BrowserTab[],
   group: TabGroup,
@@ -290,6 +388,9 @@ function normalizeAndEnforceInvariants(
   rawFolders: Array<Omit<PinnedFolder, "groupId"> & { groupId?: string }>,
   rawActiveGroupId: unknown,
   rawActiveTabId: unknown,
+  rawHistory: unknown = undefined,
+  rawHistoryIndex: unknown = undefined,
+  rawClosedTabs: unknown = undefined,
 ): BrowserNavState | null {
   if (rawGroups.length === 0) return null;
 
@@ -414,15 +515,45 @@ function normalizeAndEnforceInvariants(
     ? rawActiveTabId
     : null;
 
+  const validHistoryRaw = Array.isArray(rawHistory)
+    ? rawHistory.filter(isValidHistoryEntry).map((entry) => ({
+        destination: entry.destination,
+        title: entry.title,
+        groupId: groupIdSet.has(entry.groupId) ? entry.groupId : fallbackGroupId,
+        visitedAt: entry.visitedAt,
+      }))
+    : [];
+  const requestedHistoryIndex = typeof rawHistoryIndex === "number" && Number.isInteger(rawHistoryIndex)
+    ? rawHistoryIndex
+    : validHistoryRaw.length - 1;
+  const normalizedHistory = sliceHistoryForPersistence(validHistoryRaw, requestedHistoryIndex);
+
+  const normalizedClosedTabs: ClosedTabRecord[] = Array.isArray(rawClosedTabs)
+    ? rawClosedTabs
+        .filter(isValidClosedTabRecord)
+        .slice(0, MAX_CLOSED_TABS)
+        .map((record) => ({
+          closedAt: record.closedAt,
+          tab: {
+            id: record.tab.id,
+            groupId: groupIdSet.has(record.tab.groupId) ? record.tab.groupId : fallbackGroupId,
+            target: record.tab.target,
+            pinned: false,
+            folderId: null,
+            title: record.tab.title || (record.tab.target.kind === "card" ? "Untitled card" : "Untitled workspace"),
+          },
+        }))
+    : [];
+
   return {
     tabs: normalizedTabs,
     groups,
     activeGroupId,
     activeTabId,
     pinnedFolders,
-    closedTabs: [],
-    history: [],
-    historyIndex: -1,
+    closedTabs: normalizedClosedTabs,
+    history: normalizedHistory.history,
+    historyIndex: normalizedHistory.historyIndex,
     storageWarning: null,
   };
 }
@@ -445,6 +576,9 @@ function sanitizeLoadedState(parsed: unknown): BrowserNavState | null {
       rawFolders,
       data.activeGroupId,
       data.activeTabId,
+      data.history,
+      data.historyIndex,
+      data.closedTabs,
     );
   }
 
@@ -501,6 +635,7 @@ function writePersistedState(state: BrowserNavState): string | null {
   const storage = getStorage();
   if (!storage) return null;
 
+  const persistedHistory = sliceHistoryForPersistence(state.history, state.historyIndex);
   const payload: PersistedBrowserNavPayloadV2 = {
     version: 2,
     tabs: state.tabs,
@@ -508,6 +643,9 @@ function writePersistedState(state: BrowserNavState): string | null {
     activeGroupId: state.activeGroupId,
     activeTabId: state.activeTabId,
     pinnedFolders: state.pinnedFolders,
+    history: persistedHistory.history,
+    historyIndex: persistedHistory.historyIndex,
+    closedTabs: state.closedTabs.slice(0, MAX_CLOSED_TABS),
   };
 
   try {
@@ -1725,6 +1863,7 @@ export function deactivateActiveTab(): void {
 }
 
 export function resetBrowserNavStore(): void {
+  explicitHomeNavigationRequested = false;
   const storage = getStorage();
   if (storage) {
     try {

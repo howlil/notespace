@@ -41,6 +41,7 @@ type CanvasNoteCardLayerProps = {
   onUpdateNote: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   onSaveState?: (status: NoteSaveStatus) => void;
   onAutoResize?: (elementId: string, height: number) => void;
+  onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
   onRemoveMissing?: (elementId: string) => void;
   onSuccess?: (message: string) => void;
   onError: (message: string) => void;
@@ -83,6 +84,7 @@ function CanvasNoteCardLayerInner({
   onRegisterDocuments,
   onSaveState,
   onAutoResize,
+  onMoveNote,
   onRemoveMissing,
   onSuccess,
   onError,
@@ -148,6 +150,7 @@ function CanvasNoteCardLayerInner({
             onRestore={restoreNote}
             onRemoveMissing={onRemoveMissing}
             onAutoResize={onAutoResize ?? ignoreAutoResize}
+            onMoveNote={onMoveNote}
             onNotifySuccess={onSuccess}
             onError={onError}
           />

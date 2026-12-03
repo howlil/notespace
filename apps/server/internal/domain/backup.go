@@ -8,7 +8,7 @@ import (
 
 const (
 	LibraryBackupFormat  = "notespace-backup"
-	LibraryBackupVersion = 10
+	LibraryBackupVersion = 11
 )
 
 type WorkspaceEnvelope struct {
@@ -107,12 +107,31 @@ func ValidateLibraryBackup(value LibraryBackup) error {
 	}
 	tagIDs := map[string]bool{}
 	tagKeys := map[string]bool{}
+	tagParentByID := map[string]*string{}
 	for _, tag := range value.Tags {
 		if tagIDs[tag.ID] || tagKeys[tag.NormalizedKey] || ValidateTag(tag) != nil {
 			return ErrBackupInvalid
 		}
 		tagIDs[tag.ID] = true
 		tagKeys[tag.NormalizedKey] = true
+		tagParentByID[tag.ID] = tag.ParentID
+	}
+	for id, parentID := range tagParentByID {
+		if parentID == nil {
+			continue
+		}
+		if !tagIDs[*parentID] {
+			return ErrBackupInvalid
+		}
+		seen := map[string]bool{id: true}
+		cur := parentID
+		for cur != nil {
+			if seen[*cur] {
+				return ErrBackupInvalid
+			}
+			seen[*cur] = true
+			cur = tagParentByID[*cur]
+		}
 	}
 	seenNoteTags := map[string]bool{}
 	for _, nt := range value.NoteTags {

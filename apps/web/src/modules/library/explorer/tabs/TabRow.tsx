@@ -112,11 +112,19 @@ export function TabRow({
           }}
           onDragLeave={() => onDragLeave(tab.id)}
           onDrop={(event) => onDrop(tab.id, event)}
+          onMouseDown={(event) => {
+            if (event.button === 1) {
+              event.preventDefault();
+            }
+          }}
           onAuxClick={(event) => {
-            if (event.button === 1 && !tab.pinned) {
+            if (event.button === 1) {
               event.preventDefault();
               event.stopPropagation();
-              onCloseTab(tab.id);
+              if (!tab.pinned) {
+                if (isMenuOpen) onCloseMenu();
+                onCloseTab(tab.id);
+              }
             }
           }}
           trailing={(

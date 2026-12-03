@@ -11,6 +11,7 @@ export function CanvasViewportBar({
   narrowCanvas = false,
   showBackToContent = false,
   onAction,
+  onZoomToFit,
   onToggleFullMode,
 }: {
   api: ExcalidrawImperativeAPI | null;
@@ -19,9 +20,14 @@ export function CanvasViewportBar({
   narrowCanvas?: boolean;
   showBackToContent?: boolean;
   onAction: (name: CanvasActionName) => void;
+  onZoomToFit?: () => void;
   onToggleFullMode?: () => void;
 }) {
   const handleZoomToFit = useCallback(() => {
+    if (onZoomToFit) {
+      onZoomToFit();
+      return;
+    }
     const scrollApi = api as (ExcalidrawImperativeAPI & {
       scrollToContent?: (target?: unknown, opts?: { fitToContent?: boolean; animate?: boolean }) => void;
     }) | null;
@@ -30,7 +36,7 @@ export function CanvasViewportBar({
       return;
     }
     onAction("zoomToFit");
-  }, [api, onAction]);
+  }, [api, onAction, onZoomToFit]);
 
   const zoomPercent = Math.round(viewport.zoom * 100);
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useBlocker, useRouter } from "@tanstack/react-router";
-import { BookOpen, Check, ChevronRight, Copy, Download, ExternalLink, History, MapPin, MoreHorizontal, MoveHorizontal, PanelRight, Plus, Trash2, Upload } from "lucide-react";
+import { BookOpen, Check, ChevronRight, Copy, CopyPlus, Download, ExternalLink, History, MapPin, MoreHorizontal, MoveHorizontal, PanelRight, Plus, Trash2, Upload } from "lucide-react";
 import {
   areNoteDocumentsEqual,
   ensureUniqueBlockIds,
@@ -15,6 +15,11 @@ import {
 import { registerDesktopFlush } from "../../platform/runtime/durability-barrier";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import {
+  subscribeEntityEvents,
+  subscribeLibraryChanges,
+} from "../../platform/api/library-invalidation";
+import {
+  duplicateNote,
   getNote,
   getNoteInfo,
   type Note,
@@ -44,6 +49,7 @@ import {
   subscribeHighlightSync,
 } from "./highlight-sync";
 import { BlockNoteEditor } from "./BlockNoteEditor";
+import { NoteConflictBanner } from "./NoteConflictBanner";
 import { NoteReadView } from "./NoteReadView";
 import { NoteSourcePanel } from "./NoteSourcePanel";
 import { NoteVersionHistoryDialog } from "./NoteVersionHistoryDialog";
@@ -80,7 +86,7 @@ export type CardDetailViewProps = {
   onOpenInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onTrashCard?: (noteId: string) => void | Promise<void>;
   onPlaceOnWorkspace: (note: Note) => void;
-  onOpenRelatedCard: (noteId: string) => void;
+  onOpenRelatedCard: (noteId: string, options?: { blockId?: string }) => void;
   onNavigateToWorkspace?: (workspaceId: string, noteId: string) => void;
 };
 
@@ -236,6 +242,28 @@ export function CardDetailView({
   }, [liveNote.id]);
 
   useEffect(() => {
+    let timer: number | null = null;
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        refreshNoteInfo();
+      }, 150);
+    };
+    const unsubLibrary = subscribeLibraryChanges(schedule);
+    const unsubEntity = subscribeEntityEvents(schedule);
+    const unsubExternal = store.onExternalUpdate((event) => {
+      if (event.reason !== "queue") schedule();
+    });
+    return () => {
+      unsubLibrary();
+      unsubEntity();
+      unsubExternal();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [refreshNoteInfo, store]);
+
+  useEffect(() => {
     if (liveNote.kind !== "highlight") {
       setHighlightTone(undefined);
       return undefined;
@@ -378,10 +406,10 @@ export function CardDetailView({
     void store.flush(noteIdRef.current).catch(() => undefined);
   }, [store]);
 
-  const scheduleDocumentSave = useCallback((doc: NoteDocument) => {
+  const scheduleDocumentSave = useCallback((doc: NoteDocument, meta?: { sourceId?: string }) => {
     latestDocRef.current = doc;
     setEditorError(null);
-    store.queue(noteIdRef.current, doc);
+    store.queue(noteIdRef.current, doc, meta?.sourceId ? { sourceId: meta.sourceId } : undefined);
   }, [store]);
 
   const handleHeadlineChange = useCallback((nextHeadline: string) => {
@@ -394,20 +422,20 @@ export function CardDetailView({
     scheduleDocumentSave(fullDoc);
   }, [scheduleDocumentSave]);
 
-  const handleBodyChange = useCallback((doc: NoteDocument) => {
+  const handleBodyChange = useCallback((doc: NoteDocument, meta?: { sourceId?: string }) => {
     bodyDocRef.current = doc;
     setBodyDoc(doc);
     const fullDoc = joinCardDocTitleAndBody(headlineRef.current, doc, {
       titleBlockId: titleBlockIdRef.current,
       titleKind: titleKindRef.current,
     });
-    scheduleDocumentSave(fullDoc);
+    scheduleDocumentSave(fullDoc, meta);
   }, [scheduleDocumentSave]);
 
-  const handlePdfNotesBodyChange = useCallback((doc: NoteDocument) => {
+  const handlePdfNotesBodyChange = useCallback((doc: NoteDocument, meta?: { sourceId?: string }) => {
     cleanBodyDocRef.current = doc;
     const mergedBody = restorePrimaryMediaInDoc(doc, primaryMediaRef.current);
-    handleBodyChange(mergedBody);
+    handleBodyChange(mergedBody, meta);
   }, [handleBodyChange]);
 
   const focusEditor = useCallback(() => {
@@ -581,10 +609,26 @@ export function CardDetailView({
         });
         return;
       }
-      onOpenRelatedCard(targetNoteId);
+      onOpenRelatedCard(targetNoteId, options?.blockId ? { blockId: options.blockId } : undefined);
     },
     [onOpenInSideCards, onOpenRelatedCard, router],
   );
+
+  const handleDuplicateCard = useCallback(async () => {
+    setMenuOpen(false);
+    try {
+      await store.flush(liveNote.id).catch(() => undefined);
+      const duplicated = await duplicateNote(liveNote.id);
+      store.seed(duplicated);
+      showToast({ kind: "success", message: "Card duplicated." });
+      onOpenRelatedCard(duplicated.id);
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not duplicate card.",
+      });
+    }
+  }, [liveNote.id, onOpenRelatedCard, showToast, store]);
 
   const handleEditorOpenWorkspace = useCallback(
     (targetWorkspaceId: string) => {
@@ -702,11 +746,16 @@ export function CardDetailView({
                   Backlinks ({backlinks.length})
                 </h2>
                 <div className="grid gap-2">
-                  {backlinks.map((backlink) => (
+                  {backlinks.map((backlink, index) => (
                     <button
-                      key={`${backlink.noteId}-${backlink.kind}`}
+                      key={`${backlink.noteId}:${backlink.kind}:${backlink.sourceBlockId ?? ""}:${backlink.targetBlockId ?? ""}:${index}`}
                       type="button"
-                      onClick={() => onOpenRelatedCard(backlink.noteId)}
+                      onClick={() =>
+                        handleEditorNavigateNote(
+                          backlink.noteId,
+                          backlink.sourceBlockId ? { blockId: backlink.sourceBlockId } : undefined,
+                        )
+                      }
                       className="flex flex-col gap-0.5 rounded-lg border border-line bg-canvas px-3 py-2 text-left transition-colors hover:border-accent hover:bg-tint"
                     >
                       <div className="flex items-center justify-between gap-2 text-nav font-medium text-ink">
@@ -733,12 +782,17 @@ export function CardDetailView({
                   Outgoing Links ({outgoing.length})
                 </h2>
                 <div className="grid gap-2">
-                  {outgoing.map((ref) => (
+                  {outgoing.map((ref, index) => (
                     <button
-                      key={`${ref.noteId}-${ref.kind}`}
+                      key={`${ref.noteId}:${ref.kind}:${ref.sourceBlockId ?? ""}:${ref.targetBlockId ?? ""}:${index}`}
                       type="button"
                       disabled={Boolean(ref.unresolved)}
-                      onClick={() => onOpenRelatedCard(ref.noteId)}
+                      onClick={() =>
+                        handleEditorNavigateNote(
+                          ref.noteId,
+                          ref.targetBlockId ? { blockId: ref.targetBlockId } : undefined,
+                        )
+                      }
                       className="flex flex-col gap-0.5 rounded-lg border border-line bg-canvas px-3 py-2 text-left transition-colors hover:border-accent hover:bg-tint disabled:cursor-default disabled:opacity-65 disabled:hover:border-line disabled:hover:bg-canvas"
                     >
                       <div className="flex items-center justify-between gap-2 text-nav font-medium text-ink">
@@ -813,7 +867,7 @@ export function CardDetailView({
       anchorRef={menuAnchorRef}
       onClose={() => setMenuOpen(false)}
       width={216}
-      height={isPdfSourceWorkspace ? 300 : 228}
+      height={isPdfSourceWorkspace ? 332 : 260}
       horizontalAlignment="end"
       role="menu"
       aria-label="Card actions"
@@ -853,6 +907,13 @@ export function CardDetailView({
               setMenuOpen(false);
               onOpenInSideCards(liveNote.id);
             }}
+          />
+        )}
+        {!isTrashed && (
+          <MenuItem
+            icon={<CopyPlus size={13} aria-hidden="true" />}
+            label="Duplicate card"
+            onClick={() => void handleDuplicateCard()}
           />
         )}
         <MenuItem
@@ -934,6 +995,7 @@ export function CardDetailView({
           autoFocus={false}
           highlightBlockId={highlightBlockId}
           placeholder="Write notes about this PDF, or type @ to link a card…"
+          transformExternalDocument={(doc) => stripPrimaryMediaFromDoc(splitCardDocTitleAndBody(doc).bodyDoc).notesDoc}
           onDocumentChange={handlePdfNotesBodyChange}
           readDocument={() => cleanBodyDocRef.current}
           onResize={() => undefined}
@@ -1007,7 +1069,7 @@ export function CardDetailView({
         state={effectiveSaveState}
         message={effectiveSaveState === "error" ? (editorError ?? snapshot.save.message ?? undefined) : undefined}
         hideWhenSaved
-        onRecover={snapshot.save.recover ? () => void snapshot.save.recover?.() : undefined}
+        onRecover={effectiveSaveState === "error" ? () => void store.flush(liveNote.id).catch(() => undefined) : undefined}
         className="px-1.5 font-medium"
       />
       <IconButton
@@ -1031,6 +1093,19 @@ export function CardDetailView({
   if (isPdfSourceWorkspace && sourceMedia) {
     return (
       <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-surface">
+        {saveState === "conflict" && (
+          <NoteConflictBanner
+            variant="full"
+            serverNote={conflictServerNote}
+            onKeepServer={() => store.resolveConflictKeepServer(liveNote.id)}
+            onKeepLocal={() => store.resolveConflictKeepLocal(liveNote.id).catch((err) => {
+              showToast({
+                kind: "error",
+                message: err instanceof Error ? err.message : "Could not overwrite server version.",
+              });
+            })}
+          />
+        )}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <NoteSourcePanel
             layout="split"
@@ -1113,7 +1188,7 @@ export function CardDetailView({
             state={effectiveSaveState}
             message={effectiveSaveState === "error" ? (editorError ?? snapshot.save.message ?? undefined) : undefined}
             hideWhenSaved
-            onRecover={snapshot.save.recover ? () => void snapshot.save.recover?.() : undefined}
+            onRecover={effectiveSaveState === "error" ? () => void store.flush(liveNote.id).catch(() => undefined) : undefined}
             className="px-2 font-medium"
           />
           <IconButton
@@ -1147,43 +1222,17 @@ export function CardDetailView({
       </header>
 
       {saveState === "conflict" && (
-        <div
-          role="alert"
-          className="border-b border-danger/35 bg-danger/5 px-4 py-2.5 text-xs text-ink"
-        >
-          <div className="mx-auto flex max-w-[740px] flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="font-semibold text-danger">
-                This card changed in another tab or surface (save conflict).
-              </div>
-              {conflictServerNote && (
-                <div className="truncate text-muted">
-                  Server version (rev {conflictServerNote.revision}): {noteFirstLine(conflictServerNote.document) || "(empty)"}
-                </div>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                variant="secondary"
-                onClick={() => void store.resolveConflictKeepServer(liveNote.id)}
-              >
-                Reload server version
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="primary"
-                onClick={() => void store.resolveConflictKeepLocal(liveNote.id).catch((err) => {
-                  showToast({ kind: "error", message: err instanceof Error ? err.message : "Could not overwrite server version." });
-                })}
-              >
-                Keep my edits
-              </Button>
-            </div>
-          </div>
-        </div>
+        <NoteConflictBanner
+          variant="full"
+          serverNote={conflictServerNote}
+          onKeepServer={() => store.resolveConflictKeepServer(liveNote.id)}
+          onKeepLocal={() => store.resolveConflictKeepLocal(liveNote.id).catch((err) => {
+            showToast({
+              kind: "error",
+              message: err instanceof Error ? err.message : "Could not overwrite server version.",
+            });
+          })}
+        />
       )}
 
       <div className="flex min-h-0 flex-1">
@@ -1369,6 +1418,7 @@ export function CardDetailView({
                     autoFocus={false}
                     highlightBlockId={highlightBlockId}
                     placeholder="Start writing, or type / for commands…"
+                    transformExternalDocument={(doc) => splitCardDocTitleAndBody(doc).bodyDoc}
                     onDocumentChange={handleBodyChange}
                     readDocument={() => bodyDocRef.current}
                     onResize={() => undefined}

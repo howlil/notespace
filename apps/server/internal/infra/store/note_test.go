@@ -265,13 +265,20 @@ func TestListNotesAndGetNoteInfoSQLite(t *testing.T) {
 	if info.NoteID != "note-target" || len(info.Placements) != 3 {
 		t.Fatalf("info placements = %+v", info)
 	}
-	// Backlinks: 3 deduplicated kinds from note-ref (in wsB) + 1 link from note-unplaced-after-trash (unplaced -> "").
-	if len(info.Backlinks) != 4 {
-		t.Fatalf("backlinks len = %d, want 4: %+v", len(info.Backlinks), info.Backlinks)
+	// Backlinks: 4 occurrences from note-ref (1 link + 1 embed + 2 distinct-block blockRefs) + 1 link from note-unplaced-after-trash.
+	if len(info.Backlinks) != 5 {
+		t.Fatalf("backlinks len = %d, want 5: %+v", len(info.Backlinks), info.Backlinks)
 	}
 	seenBacklinks := map[string]domain.NoteBacklinkInfo{}
+	blockRefSourceBlocks := map[string]bool{}
 	for _, bl := range info.Backlinks {
 		seenBacklinks[bl.NoteID+":"+bl.Kind] = bl
+		if bl.NoteID == "note-ref" && bl.Kind == domain.BacklinkKindBlockRef {
+			blockRefSourceBlocks[bl.SourceBlockID] = true
+		}
+	}
+	if len(blockRefSourceBlocks) != 2 {
+		t.Fatalf("expected 2 distinct source blocks for note-ref blockRef backlinks, got %+v", info.Backlinks)
 	}
 	for _, kind := range []string{domain.BacklinkKindLink, domain.BacklinkKindEmbed, domain.BacklinkKindBlockRef} {
 		bl, ok := seenBacklinks["note-ref:"+kind]
@@ -1396,5 +1403,322 @@ func TestTrashNoteClearsReferencesAndExcludesRelatedIntermediaries(t *testing.T)
 	}
 	if hits, err := st.Search(ctx, "soliloquy"); err != nil || len(hits) != 1 || hits[0].NoteID != intermediary.Note.ID {
 		t.Fatalf("post-restore search = %+v, err=%v; want intermediary hit", hits, err)
+	}
+}
+
+func TestCrossWhiteboardPasteCreatesDistinctNoteInstances(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "cross-wb-paste.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	wsA, err := st.CreateWorkspace(ctx, "Workspace A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsB, err := st.CreateWorkspace(ctx, "Workspace B")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sceneA := json.RawMessage(`{"elements":[{"id":"el-a","type":"rectangle","x":10,"y":20,"width":320,"height":180,"isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-shared","instanceId":"inst-shared","compact":false}}}],"appState":{},"files":{}}`)
+	created, err := st.CreateNoteInstance(ctx, wsA.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-a",
+		ClientNoteID:          "note-shared",
+		ClientInstanceID:      "inst-shared",
+		ElementID:             "el-a",
+		ExpectedCanvasVersion: wsA.CanvasVersion,
+		Document:              mdDoc("# Shared Card\n\nBody"),
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: sceneA},
+		X:                     10, Y: 20, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate pasting Workspace A's card into Workspace B retaining Workspace A's instanceId.
+	sceneB := json.RawMessage(`{"elements":[{"id":"el-b","type":"rectangle","x":100,"y":120,"width":340,"height":200,"isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-shared","instanceId":"inst-shared","compact":false}}}],"appState":{},"files":{}}`)
+	stateB1, err := st.UpdateCanvas(ctx, wsB.ID, domain.CanvasUpdate{
+		Canvas:  domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: sceneB},
+		Version: wsB.CanvasVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := st.GetNoteInfo(ctx, created.Note.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Placements) != 2 {
+		t.Fatalf("placements len = %d (%+v), want 2", len(info.Placements), info.Placements)
+	}
+	byWS := map[string]domain.NotePlacementInfo{}
+	for _, p := range info.Placements {
+		byWS[p.WorkspaceID] = p
+	}
+	pA, okA := byWS[wsA.ID]
+	pB, okB := byWS[wsB.ID]
+	if !okA || !okB {
+		t.Fatalf("expected placements in both workspaces, got %+v", info.Placements)
+	}
+	if pA.InstanceID != "inst-shared" {
+		t.Fatalf("Workspace A instanceId changed to %q, want inst-shared", pA.InstanceID)
+	}
+	if pB.InstanceID == "" || pB.InstanceID == pA.InstanceID || pB.ElementID != "el-b" {
+		t.Fatalf("Workspace B placement = %+v, want distinct instanceId and elementId=el-b", pB)
+	}
+
+	// Subsequent save on Workspace B (still carrying copied instanceId in JSON) must keep the same row stable.
+	sceneB2 := json.RawMessage(`{"elements":[{"id":"el-b","type":"rectangle","x":220,"y":240,"width":360,"height":210,"isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-shared","instanceId":"inst-shared","compact":true}}}],"appState":{},"files":{}}`)
+	if _, err := st.UpdateCanvas(ctx, wsB.ID, domain.CanvasUpdate{
+		Canvas:  domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: sceneB2},
+		Version: stateB1.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	info2, err := st.GetNoteInfo(ctx, created.Note.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info2.Placements) != 2 {
+		t.Fatalf("placements after 2nd save = %+v, want 2", info2.Placements)
+	}
+	for _, p := range info2.Placements {
+		if p.WorkspaceID == wsB.ID {
+			if p.InstanceID != pB.InstanceID || !p.Compact {
+				t.Fatalf("Workspace B placement churned or lost compact on 2nd save: got %+v, want instanceId=%q compact=true", p, pB.InstanceID)
+			}
+		}
+	}
+}
+
+func TestMultiOccurrenceBlockReferencesPreservedInBacklinksAndOutgoing(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "multi-occ-refs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	noteB, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: json.RawMessage(`{
+			"type":"doc","version":2,"content":[
+				{"type":"heading","attrs":{"level":1,"blockId":"b-h1"},"content":[{"type":"text","text":"Target Note B"}]},
+				{"type":"paragraph","attrs":{"blockId":"b-p1"},"content":[{"type":"text","text":"First target block"}]},
+				{"type":"paragraph","attrs":{"blockId":"b-p2"},"content":[{"type":"text","text":"Second target block"}]}
+			]
+		}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	noteA, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: json.RawMessage(`{
+			"type":"doc","version":2,"content":[
+				{"type":"paragraph","attrs":{"blockId":"a-p1"},"content":[
+					{"type":"text","text":"First ref: "},
+					{"type":"noteReference","attrs":{"targetType":"block","targetId":"` + noteB.ID + `","targetBlockId":"b-p1","label":"First"}}
+				]},
+				{"type":"paragraph","attrs":{"blockId":"a-p2"},"content":[
+					{"type":"text","text":"Second ref: "},
+					{"type":"noteReference","attrs":{"targetType":"block","targetId":"` + noteB.ID + `","targetBlockId":"b-p2","label":"Second"}}
+				]}
+			]
+		}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	infoB, err := st.GetNoteInfo(ctx, noteB.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infoB.Backlinks) != 2 {
+		t.Fatalf("noteB backlinks = %+v, want 2", infoB.Backlinks)
+	}
+	if infoB.Backlinks[0].SourceBlockID != "a-p1" || infoB.Backlinks[0].TargetBlockID != "b-p1" ||
+		infoB.Backlinks[1].SourceBlockID != "a-p2" || infoB.Backlinks[1].TargetBlockID != "b-p2" {
+		t.Fatalf("unexpected noteB backlink coordinates: %+v", infoB.Backlinks)
+	}
+
+	infoA, err := st.GetNoteInfo(ctx, noteA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infoA.Outgoing) != 2 {
+		t.Fatalf("noteA outgoing = %+v, want 2", infoA.Outgoing)
+	}
+	if infoA.Outgoing[0].SourceBlockID != "a-p1" || infoA.Outgoing[0].TargetBlockID != "b-p1" ||
+		infoA.Outgoing[1].SourceBlockID != "a-p2" || infoA.Outgoing[1].TargetBlockID != "b-p2" {
+		t.Fatalf("unexpected noteA outgoing coordinates: %+v", infoA.Outgoing)
+	}
+}
+
+func TestDuplicateNoteAndBatchTrashNotes(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "dup-batch-trash.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	target, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: mdDoc("# Referenced Target"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origDoc := json.RawMessage(`{
+		"type":"doc","version":2,"content":[
+			{"type":"heading","attrs":{"level":1,"blockId":"orig-h1"},"content":[{"type":"text","text":"Design Doc"}]},
+			{"type":"paragraph","attrs":{"blockId":"orig-p1"},"content":[
+				{"type":"noteReference","attrs":{"targetType":"note","targetId":"` + target.ID + `","label":"Target"}}
+			]}
+		]
+	}`)
+	orig, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindNote,
+		Document: origDoc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := st.CreateTag(ctx, "Architecture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AssignNoteTag(ctx, orig.ID, tag.ID); err != nil {
+		t.Fatal(err)
+	}
+	prop, err := st.CreateTagProperty(ctx, tag.ID, domain.CreateTagPropertyRequest{
+		Name: "Priority",
+		Kind: "number",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCardPropertyValue(ctx, orig.ID, prop.ID, json.RawMessage(`9`)); err != nil {
+		t.Fatal(err)
+	}
+
+	dup, err := st.DuplicateNote(ctx, orig.ID)
+	if err != nil {
+		t.Fatalf("DuplicateNote: %v", err)
+	}
+	if dup.ID == orig.ID || dup.Revision != 1 {
+		t.Fatalf("dup = %+v, want fresh ID and rev 1", dup)
+	}
+	if domain.SummarizeDocument(dup.Document).Label != "Design Doc (Copy)" {
+		t.Fatalf("dup label = %q, want Design Doc (Copy)", domain.SummarizeDocument(dup.Document).Label)
+	}
+	if strings.Contains(string(dup.Document), "orig-h1") || strings.Contains(string(dup.Document), "orig-p1") {
+		t.Fatalf("dup retained original blockIds: %s", dup.Document)
+	}
+
+	dupInfo, err := st.GetNoteInfo(ctx, dup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dupInfo.Tags) != 1 || dupInfo.Tags[0].ID != tag.ID {
+		t.Fatalf("dup tags = %+v, want Architecture", dupInfo.Tags)
+	}
+	if len(dupInfo.Outgoing) != 1 || dupInfo.Outgoing[0].NoteID != target.ID {
+		t.Fatalf("dup outgoing = %+v, want target", dupInfo.Outgoing)
+	}
+	dupProps, err := st.GetNoteProperties(ctx, dup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dupProps.Values) != 1 || string(dupProps.Values[0].Value) != "9" {
+		t.Fatalf("dup property values = %+v, want 9", dupProps.Values)
+	}
+
+	// Duplicate must be immediately searchable via FTS.
+	hits, err := st.Search(ctx, "Copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDup := false
+	for _, h := range hits {
+		if h.Type == "note" && h.NoteID == dup.ID {
+			foundDup = true
+			break
+		}
+	}
+	if !foundDup {
+		t.Fatalf("duplicated note not found in search: %+v", hits)
+	}
+
+	// Atomic BatchTrashNotes fails completely if one note ID does not exist.
+	if err := st.BatchTrashNotes(ctx, []string{orig.ID, "missing-note-id"}); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("BatchTrashNotes with missing ID = %v, want ErrNoteNotFound", err)
+	}
+	if stillActive, err := st.GetNote(ctx, orig.ID); err != nil || stillActive.DeletedAt != "" {
+		t.Fatalf("orig was mutated despite rollback: %+v, err=%v", stillActive, err)
+	}
+
+	// Valid BatchTrashNotes soft-deletes both orig and dup atomically.
+	if err := st.BatchTrashNotes(ctx, []string{orig.ID, dup.ID}); err != nil {
+		t.Fatalf("BatchTrashNotes: %v", err)
+	}
+	if _, err := st.DuplicateNote(ctx, orig.ID); !errors.Is(err, domain.ErrNoteNotFound) {
+		t.Fatalf("DuplicateNote on trashed note = %v, want ErrNoteNotFound", err)
+	}
+}
+
+func TestListNotesQueryUsesFTSForTagsTranscriptsAndPropertiesWithShortFallback(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "list-notes-fts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	note, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Quantum Notes\n\nBody text"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := st.CreateTag(ctx, "HypergraphTheory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AssignNoteTag(ctx, note.ID, tag.ID); err != nil {
+		t.Fatal(err)
+	}
+	prop, err := st.CreateTagProperty(ctx, tag.ID, domain.CreateTagPropertyRequest{
+		Name: "Reviewer",
+		Kind: "text",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCardPropertyValue(ctx, note.ID, prop.ID, json.RawMessage(`"NoetherEmmy"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNoteTranscript(ctx, note.ID, domain.NoteTranscript{
+		Status:   domain.TranscriptStatusReady,
+		Source:   domain.TranscriptSourceManual,
+		Language: "en",
+		Segments: []domain.TranscriptSegment{{StartSeconds: 0, EndSeconds: 5, Text: "Symplectic manifolds and gauge fields"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range []string{"HypergraphTheory", "NoetherEmmy", "Symplectic", "Q"} {
+		res, err := st.ListNotes(ctx, domain.NoteListQuery{Query: q})
+		if err != nil {
+			t.Fatalf("ListNotes(q=%q): %v", q, err)
+		}
+		if res.Total != 1 || res.Notes[0].ID != note.ID {
+			t.Fatalf("ListNotes(q=%q) = %+v, want note %s", q, res, note.ID)
+		}
 	}
 }

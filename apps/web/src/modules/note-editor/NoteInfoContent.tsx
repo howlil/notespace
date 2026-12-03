@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { ArrowUpRight, ChevronRight, Link2, MapPin, Plus, Tag as TagIcon } from "lucide-react";
+import {
+  subscribeEntityEvents,
+  subscribeLibraryChanges,
+} from "../../platform/api/library-invalidation";
 import {
   getNoteInfo,
   type NoteBacklinkInfo,
@@ -27,6 +31,7 @@ import {
 import { useNoteSurfaceActions, type SideCardOpenOptions } from "./note-surface-actions";
 import { TagPickerChips } from "./TagPickerChips";
 import { CardTagPropertiesSection } from "./TagPropertyEditors";
+import { useSharedNoteStore } from "./use-note-store";
 
 export type NoteInfoContentProps = {
   noteId: string | null;
@@ -48,8 +53,7 @@ type InfoLoadState =
 type BacklinkSortMode = "recent" | "title" | "kind";
 
 type ExtendedBacklink = NoteBacklinkInfo & {
-  sourceBlockId?: string;
-  blockId?: string;
+  blockId?: string | null;
   updatedAt?: string;
 };
 
@@ -86,6 +90,13 @@ function readBacklinkSourceBlockId(backlink: ExtendedBacklink): string | undefin
   return undefined;
 }
 
+function readOutgoingTargetBlockId(ref: NoteOutgoingRefInfo): string | undefined {
+  if (typeof ref.targetBlockId === "string" && ref.targetBlockId.trim()) {
+    return ref.targetBlockId.trim();
+  }
+  return undefined;
+}
+
 export function NoteInfoContent({
   noteId,
   active = true,
@@ -99,11 +110,13 @@ export function NoteInfoContent({
 }: NoteInfoContentProps) {
   const router = useRouter({ warn: false });
   const surfaceActions = useNoteSurfaceActions();
+  const noteStore = useSharedNoteStore();
   const [state, setState] = useState<InfoLoadState>({ status: "loading" });
   const [retryCount, setRetryCount] = useState(0);
   const [backlinkQuery, setBacklinkQuery] = useState("");
   const [backlinkSort, setBacklinkSort] = useState<BacklinkSortMode>("recent");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const silentRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setBacklinkQuery("");
@@ -125,10 +138,40 @@ export function NoteInfoContent({
           message: error instanceof Error ? error.message : "Could not load Note details.",
         });
       });
+
+    const scheduleSilentRefresh = () => {
+      if (silentRefreshTimerRef.current !== null) {
+        window.clearTimeout(silentRefreshTimerRef.current);
+      }
+      silentRefreshTimerRef.current = window.setTimeout(() => {
+        silentRefreshTimerRef.current = null;
+        void getNoteInfo(noteId)
+          .then((info) => {
+            if (mounted) setState({ status: "ready", info });
+          })
+          .catch(() => undefined);
+      }, 150);
+    };
+
+    const unsubscribeLibrary = subscribeLibraryChanges(scheduleSilentRefresh);
+    const unsubscribeEntity = subscribeEntityEvents(scheduleSilentRefresh);
+    const unsubscribeExternal = noteStore.onExternalUpdate((event) => {
+      if (event.reason !== "queue") {
+        scheduleSilentRefresh();
+      }
+    });
+
     return () => {
       mounted = false;
+      unsubscribeLibrary();
+      unsubscribeEntity();
+      unsubscribeExternal();
+      if (silentRefreshTimerRef.current !== null) {
+        window.clearTimeout(silentRefreshTimerRef.current);
+        silentRefreshTimerRef.current = null;
+      }
     };
-  }, [active, noteId, retryCount]);
+  }, [active, noteId, noteStore, retryCount]);
 
   const rawBacklinks = useMemo<ExtendedBacklink[]>(
     () => (state.status === "ready" ? (state.info.backlinks as ExtendedBacklink[]) : []),
@@ -268,23 +311,27 @@ export function NoteInfoContent({
 
   const handleOutgoingClick = (ref: NoteOutgoingRefInfo) => {
     if (ref.unresolved) return;
+    const targetBlockId = readOutgoingTargetBlockId(ref);
+    const blockOptions = targetBlockId ? { blockId: targetBlockId } : undefined;
     if (onNavigateNote) {
       onAfterNavigate?.();
-      onNavigateNote(ref.noteId);
+      onNavigateNote(ref.noteId, blockOptions);
       return;
     }
     if (onOpenNoteInSideCards) {
-      onOpenNoteInSideCards(ref.noteId);
+      onOpenNoteInSideCards(ref.noteId, blockOptions);
       return;
     }
     if (surfaceActions.openInSideCards) {
-      surfaceActions.openInSideCards(ref.noteId);
+      surfaceActions.openInSideCards(ref.noteId, blockOptions);
       return;
     }
-    if (currentWorkspaceId && onFocusNote) {
+    if (!targetBlockId && currentWorkspaceId && onFocusNote) {
       onAfterNavigate?.();
       onFocusNote(ref.noteId);
+      return;
     }
+    navigateToNote("", ref.noteId, targetBlockId);
   };
 
   const handleAssignTag = async (tag: Tag) => {
@@ -543,7 +590,7 @@ export function NoteInfoContent({
                                   || (backlink.workspaceId ? "Workspace reference" : "Referenced in note");
                                 return (
                                   <button
-                                    key={`${backlink.noteId}-${backlink.kind}-${sourceBlockId ?? idx}`}
+                                    key={`${backlink.noteId}:${backlink.kind}:${sourceBlockId ?? ""}:${backlink.targetBlockId ?? ""}:${idx}`}
                                     type="button"
                                     disabled={!canOpen}
                                     data-backlink-source-block={sourceBlockId}
@@ -597,19 +644,27 @@ export function NoteInfoContent({
               <EmptyState compact message="No outgoing links yet" />
             ) : (
               <div className="grid gap-1">
-                {(state.info.outgoing ?? []).map((ref) => {
+                {(state.info.outgoing ?? []).map((ref, idx) => {
+                  const targetBlockId = readOutgoingTargetBlockId(ref);
                   const canOpen = !ref.unresolved && Boolean(
-                    onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || (currentWorkspaceId && onFocusNote),
+                    onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || (currentWorkspaceId && onFocusNote) || router,
                   );
                   return (
                     <div
-                      key={`${ref.noteId}-${ref.kind}`}
+                      key={`${ref.noteId}:${ref.kind}:${ref.sourceBlockId ?? ""}:${targetBlockId ?? ""}:${idx}`}
                       className="flex items-center gap-1 rounded-md border border-transparent px-1 py-0.5 transition-colors hover:bg-tint"
                     >
                       <button
                         type="button"
                         disabled={!canOpen}
-                        title={ref.unresolved ? "Target Note no longer exists" : undefined}
+                        data-outgoing-target-block={targetBlockId}
+                        title={
+                          ref.unresolved
+                            ? "Target Note no longer exists"
+                            : targetBlockId
+                              ? "Jump to referenced block"
+                              : undefined
+                        }
                         className={cn(
                           "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                           canOpen ? "text-ink" : "cursor-not-allowed text-muted opacity-60",

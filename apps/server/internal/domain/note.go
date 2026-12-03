@@ -101,6 +101,10 @@ type DeleteNoteInstanceRequest struct {
 	Canvas                CanvasSnapshot `json:"canvas"`
 }
 
+type BatchTrashNotesRequest struct {
+	NoteIDs []string `json:"noteIds"`
+}
+
 type NoteListQuery struct {
 	Query          string
 	Kind           string

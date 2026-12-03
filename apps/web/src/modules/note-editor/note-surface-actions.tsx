@@ -9,6 +9,7 @@ export type SideCardOpenOptions = {
 
 export type NoteSurfaceActions = {
   openInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
+  onOpenNoteInBackgroundTab?: (noteId: string) => void;
   placeNoteOnCanvas?: (
     noteId: string,
     options?: { clientPoint?: { x: number; y: number }; allowDuplicate?: boolean },

@@ -10,11 +10,17 @@ import (
 const MaxTagNameRunes = 64
 
 type Tag struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	NormalizedKey string `json:"normalizedKey"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
+	ID            string  `json:"id"`
+	ParentID      *string `json:"parentId"`
+	Name          string  `json:"name"`
+	NormalizedKey string  `json:"normalizedKey"`
+	CreatedAt     string  `json:"createdAt"`
+	UpdatedAt     string  `json:"updatedAt"`
+}
+
+type UpdateTagRequest struct {
+	Name     *string        `json:"name,omitempty"`
+	ParentID OptionalString `json:"parentId"`
 }
 
 type NoteTag struct {
@@ -27,6 +33,12 @@ type BatchNoteTagsRequest struct {
 	NoteIDs      []string `json:"noteIds"`
 	AddTagIDs    []string `json:"addTagIds,omitempty"`
 	RemoveTagIDs []string `json:"removeTagIds,omitempty"`
+}
+
+type BatchTagPropertyValuesRequest struct {
+	NoteIDs    []string        `json:"noteIds"`
+	PropertyID string          `json:"propertyId"`
+	Value      json.RawMessage `json:"value"`
 }
 
 // NormalizeTagKey returns the canonical case-folded lookup key for a tag name.
@@ -53,6 +65,12 @@ func ValidateTagName(name string) (string, string, error) {
 func ValidateTag(tag Tag) error {
 	if !ValidID(tag.ID, MaxIDLength) || tag.CreatedAt == "" || tag.UpdatedAt == "" {
 		return ErrTagInvalid
+	}
+	if tag.ParentID != nil {
+		parent := strings.TrimSpace(*tag.ParentID)
+		if !ValidID(parent, MaxIDLength) || parent == tag.ID {
+			return ErrTagInvalid
+		}
 	}
 	trimmed, key, err := ValidateTagName(tag.Name)
 	if err != nil || tag.Name != trimmed || tag.NormalizedKey != key {
@@ -86,17 +104,44 @@ type CardPropertyValue struct {
 }
 
 type TagView struct {
-	ID                string          `json:"id"`
-	TagID             string          `json:"tagId"`
-	Name              string          `json:"name"`
-	Kind              string          `json:"kind"`
-	GroupByPropertyID string          `json:"groupByPropertyId"`
-	Filter            json.RawMessage `json:"filter"`
-	Sort              json.RawMessage `json:"sort"`
-	HiddenColumns     []string        `json:"hiddenColumns"`
-	SortOrder         int             `json:"sortOrder"`
-	CreatedAt         string          `json:"createdAt"`
-	UpdatedAt         string          `json:"updatedAt"`
+	ID                string              `json:"id"`
+	TagID             string              `json:"tagId"`
+	Name              string              `json:"name"`
+	Kind              string              `json:"kind"`
+	GroupByPropertyID string              `json:"groupByPropertyId"`
+	Filter            json.RawMessage     `json:"filter"`
+	Sort              json.RawMessage     `json:"sort"`
+	HiddenColumns     []string            `json:"hiddenColumns"`
+	CardOrder         map[string][]string `json:"cardOrder"`
+	SortOrder         int                 `json:"sortOrder"`
+	CreatedAt         string              `json:"createdAt"`
+	UpdatedAt         string              `json:"updatedAt"`
+}
+
+type TagFilterRule struct {
+	ID       string `json:"id,omitempty"`
+	Field    string `json:"field"`
+	Operator string `json:"operator"`
+	Value    string `json:"value,omitempty"`
+}
+
+type TagFilterGroup struct {
+	Conjunction string          `json:"conjunction"`
+	Rules       []TagFilterRule `json:"rules"`
+}
+
+type TagSortRule struct {
+	ID        string `json:"id,omitempty"`
+	Field     string `json:"field"`
+	Direction string `json:"direction"`
+}
+
+type TagDatabaseQuery struct {
+	Offset             int
+	Limit              int
+	IncludeDescendants bool
+	Filter             *TagFilterGroup
+	Sort               []TagSortRule
 }
 
 type TagDatabase struct {
@@ -137,19 +182,21 @@ type UpdateTagPropertyRequest struct {
 }
 
 type CreateTagViewRequest struct {
-	Name              string `json:"name"`
-	Kind              string `json:"kind"`
-	GroupByPropertyID string `json:"groupByPropertyId,omitempty"`
+	Name              string              `json:"name"`
+	Kind              string              `json:"kind"`
+	GroupByPropertyID string              `json:"groupByPropertyId,omitempty"`
+	CardOrder         map[string][]string `json:"cardOrder,omitempty"`
 }
 
 type UpdateTagViewRequest struct {
-	Name              *string          `json:"name,omitempty"`
-	Kind              *string          `json:"kind,omitempty"`
-	GroupByPropertyID *string          `json:"groupByPropertyId,omitempty"`
-	Filter            *json.RawMessage `json:"filter,omitempty"`
-	Sort              *json.RawMessage `json:"sort,omitempty"`
-	HiddenColumns     *[]string        `json:"hiddenColumns,omitempty"`
-	SortOrder         *int             `json:"sortOrder,omitempty"`
+	Name              *string              `json:"name,omitempty"`
+	Kind              *string              `json:"kind,omitempty"`
+	GroupByPropertyID *string              `json:"groupByPropertyId,omitempty"`
+	Filter            *json.RawMessage     `json:"filter,omitempty"`
+	Sort              *json.RawMessage     `json:"sort,omitempty"`
+	HiddenColumns     *[]string            `json:"hiddenColumns,omitempty"`
+	CardOrder         *map[string][]string `json:"cardOrder,omitempty"`
+	SortOrder         *int                 `json:"sortOrder,omitempty"`
 }
 
 func ValidTagPropertyKind(kind string) bool {

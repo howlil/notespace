@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject, type R
 import { getNote, type CreateNoteInstanceRequest, type CreateNoteInstanceResult } from "../../../../platform/api/note-api";
 import { DIAGRAM_DATA_KEY, type StructuredDiagram } from "../diagram/model/diagram";
 import {
+  collectKnownNoteInstanceIds,
   emptyNoteDocument,
   notePlacement,
   readCanvasNoteReference,
@@ -15,13 +16,24 @@ import {
   type NoteCardColor,
   type NoteCardShape,
   type NoteDocument,
+  type PendingNoteCopy,
 } from "../../../../entities/note";
 import type { Snapshot } from "../../../../entities/workspace";
+import { isFocusedInCanvasSurface } from "../../../../shared/browser/keyboard-guards";
 import type { ToastInput } from "../../../../shared/ui/feedback/toast-provider";
 import { codeOverlayElements, persistedAppState, sceneSignature } from "../../core/canvas-scene-state";
+import { isFrameElement } from "../frame/canvas-frame-style";
+import { computeAutoGrownSectionUpdates, findDeepestContainingFrame } from "../frame/section-model";
 import type { NoteActivationPoint } from "./CanvasNoteCardLayer";
 import { clampNoteAutoHeight, NOTE_CARD_FOLDED_HEIGHT, NOTE_CARD_MIN_HEIGHT, noteHeightChanged } from "./model/note-card-layout";
-import { pruneBoundElements, releaseArrowBindings } from "./model/note-connectors";
+import { collectBoundArrowsToRemove, pruneBoundElements, releaseArrowBindings } from "./model/note-connectors";
+
+export type RemovedNoteBundle = {
+  notes: ReadonlyArray<{ element: OrderedExcalidrawElement; reference: CanvasNoteReference }>;
+  arrows: readonly OrderedExcalidrawElement[];
+  boundTexts: readonly OrderedExcalidrawElement[];
+  restoredElementIds?: string[];
+};
 
 type UseCanvasNotesParams = {
   apiRef: RefObject<ExcalidrawImperativeAPI | null>;
@@ -34,6 +46,7 @@ type UseCanvasNotesParams = {
   onPublishPeerSnapshot?: (snapshot: Snapshot) => void;
   diagramsRef: MutableRefObject<readonly StructuredDiagram[]>;
   expectedAutoFitHeightRef: MutableRefObject<Map<string, number>>;
+  knownNoteInstanceIdsRef: MutableRefObject<Set<string>>;
   lastRef: MutableRefObject<string>;
   lastExternalSceneRef: MutableRefObject<string>;
   sceneElements: readonly OrderedExcalidrawElement[];
@@ -50,6 +63,9 @@ type UseCanvasNotesParams = {
     expectedCanvasVersion: number,
   ) => Promise<{ canvas: Snapshot; version: number; updatedAt: string }>;
   onFocusNote?: (noteId: string) => void;
+  onNoteRemoved?: (bundle: RemovedNoteBundle, entryId: string) => void;
+  onNoteRestoredFromToast?: (entryId: string) => void;
+  onNoteMoved?: (elementId: string) => void;
   setSceneElements: (elements: readonly OrderedExcalidrawElement[]) => void;
   setOverlayElements: (elements: readonly OrderedExcalidrawElement[]) => void;
   setHasElements: (has: boolean) => void;
@@ -100,22 +116,39 @@ function isMissingNoteInstanceError(error: unknown): boolean {
 function applyElementRemovals(
   elements: readonly OrderedExcalidrawElement[],
   idsToRemove: ReadonlySet<string>,
-): OrderedExcalidrawElement[] {
+): {
+  elements: OrderedExcalidrawElement[];
+  removedArrows: OrderedExcalidrawElement[];
+  removedBoundTexts: OrderedExcalidrawElement[];
+} {
+  const { arrowIds, boundTextIds, arrows } = collectBoundArrowsToRemove(elements, idsToRemove);
+  const allRemovedIds = new Set<string>(idsToRemove);
+  for (const id of arrowIds) allRemovedIds.add(id);
+  for (const id of boundTextIds) allRemovedIds.add(id);
+
+  const removedBoundTexts = elements.filter((element) => boundTextIds.has(element.id) && !element.isDeleted);
+
   let next = elements.map((element) => (
-    idsToRemove.has(element.id) ? newElementWith(element, { isDeleted: true, boundElements: null }) : element
+    allRemovedIds.has(element.id) ? newElementWith(element, { isDeleted: true, boundElements: null }) : element
   )) as OrderedExcalidrawElement[];
-  for (const removedId of idsToRemove) {
+  for (const removedId of allRemovedIds) {
     next = releaseArrowBindings(
       next,
       removedId,
       (element, patch) => ("startBinding" in element ? newElementWith(element, patch) : element),
     ) as OrderedExcalidrawElement[];
   }
-  return pruneBoundElements(
+  const pruned = pruneBoundElements(
     next,
-    idsToRemove,
+    allRemovedIds,
     (element, patch) => newElementWith(element, patch),
   ) as OrderedExcalidrawElement[];
+
+  return {
+    elements: pruned,
+    removedArrows: arrows,
+    removedBoundTexts,
+  };
 }
 
 export function useCanvasNotes({
@@ -129,6 +162,7 @@ export function useCanvasNotes({
   onPublishPeerSnapshot,
   diagramsRef,
   expectedAutoFitHeightRef,
+  knownNoteInstanceIdsRef,
   lastRef,
   lastExternalSceneRef,
   sceneElements,
@@ -140,6 +174,9 @@ export function useCanvasNotes({
   onCreateNote,
   onDeleteNoteInstance,
   onFocusNote,
+  onNoteRemoved,
+  onNoteRestoredFromToast,
+  onNoteMoved,
   setSceneElements,
   setOverlayElements,
   setHasElements,
@@ -233,6 +270,9 @@ export function useCanvasNotes({
     if (!value) return;
     const data = canvas.data as { elements?: OrderedExcalidrawElement[] };
     const elements = Array.isArray(data.elements) ? data.elements : fallbackElements;
+    for (const id of collectKnownNoteInstanceIds(elements)) {
+      knownNoteInstanceIdsRef.current.add(id);
+    }
     lastExternalSceneRef.current = sceneSignature(canvas.data);
     value.updateScene({
       elements,
@@ -264,15 +304,18 @@ export function useCanvasNotes({
         data: syncedData,
       });
     }
-  }, [apiRef, diagramsRef, lastExternalSceneRef, lastRef, setHasElements, setOverlayElements, setSceneElements, setSelectedElementCount, setSelectedElementId]);
+  }, [apiRef, diagramsRef, knownNoteInstanceIdsRef, lastExternalSceneRef, lastRef, setHasElements, setOverlayElements, setSceneElements, setSelectedElementCount, setSelectedElementId]);
 
-  const restoreRemovedNotes = useCallback(async (removed: ReadonlyArray<{ element: OrderedExcalidrawElement; reference: CanvasNoteReference }>) => {
+  const restoreRemovedNotes = useCallback(async (bundle: RemovedNoteBundle) => {
     const value = apiRef.current;
     const createNote = onCreateNoteRef.current;
+    const removed = bundle.notes;
     if (!value || !createNote || removed.length === 0) return;
     let base: readonly OrderedExcalidrawElement[] = value.getSceneElementsIncludingDeleted();
     let latestCanvas: Snapshot | null = null;
     let lastRestoredId: string | null = null;
+    const restoredIdMap = new Map<string, string>();
+    const restoredElementIds: string[] = [];
     try {
       if (onFlushCanvasRef.current) {
         const flushed = await onFlushCanvasRef.current();
@@ -300,9 +343,18 @@ export function useCanvasNotes({
           opacity: removedElement.opacity,
         } as ExcalidrawElementSkeleton])[0] as OrderedExcalidrawElement | undefined;
         if (!provisional) continue;
+        const liveFrameExists = removedElement.frameId
+          ? base.some((el) => el.id === removedElement.frameId && !el.isDeleted && isFrameElement(el))
+          : false;
         const restoredElement = newElementWith(provisional, {
-          customData: withCanvasNoteReference(provisional.customData, { ...reference, instanceId }),
+          ...(liveFrameExists ? { frameId: removedElement.frameId } : {}),
+          customData: withCanvasNoteReference(provisional.customData, {
+            ...reference,
+            instanceId,
+            workspaceId,
+          }),
         });
+        knownNoteInstanceIdsRef.current.add(instanceId);
         const elements = [...base, restoredElement] as OrderedExcalidrawElement[];
         const state = value.getAppState();
         const data = { elements, appState: persistedAppState(state), files: {}, [DIAGRAM_DATA_KEY]: diagramsRef.current };
@@ -325,28 +377,109 @@ export function useCanvasNotes({
         latestCanvas = created.canvas.canvas;
         const saved = (created.canvas.canvas.data as { elements?: OrderedExcalidrawElement[] }).elements;
         base = Array.isArray(saved) ? saved : elements;
+        restoredIdMap.set(removedElement.id, restoredElement.id);
+        restoredElementIds.push(restoredElement.id);
         lastRestoredId = restoredElement.id;
       }
+      bundle.restoredElementIds = restoredElementIds;
+
+      // Restore connected arrows & bound labels that were removed atomically with these notes.
+      if (bundle.arrows.length > 0 && restoredIdMap.size > 0) {
+        const liveIds = new Set(base.filter((el) => !el.isDeleted).map((el) => el.id));
+        const restoredArrows: OrderedExcalidrawElement[] = [];
+        const restoredBoundTexts: OrderedExcalidrawElement[] = [];
+        const endpointAdditions = new Map<string, Array<{ id: string; type: "arrow" }>>();
+        const boundTextsByArrow = new Map<string, OrderedExcalidrawElement[]>();
+        for (const textEl of bundle.boundTexts) {
+          if ("containerId" in textEl && typeof textEl.containerId === "string") {
+            const list = boundTextsByArrow.get(textEl.containerId);
+            if (list) list.push(textEl);
+            else boundTextsByArrow.set(textEl.containerId, [textEl]);
+          }
+        }
+
+        for (const arrow of bundle.arrows) {
+          const rawStart = "startBinding" in arrow ? arrow.startBinding : null;
+          const rawEnd = "endBinding" in arrow ? arrow.endBinding : null;
+          const nextStartId = rawStart?.elementId ? (restoredIdMap.get(rawStart.elementId) ?? rawStart.elementId) : null;
+          const nextEndId = rawEnd?.elementId ? (restoredIdMap.get(rawEnd.elementId) ?? rawEnd.elementId) : null;
+          if (nextStartId && !liveIds.has(nextStartId)) continue;
+          if (nextEndId && !liveIds.has(nextEndId)) continue;
+
+          const nextArrowId = crypto.randomUUID();
+          const childTexts = boundTextsByArrow.get(arrow.id) ?? [];
+          const nextChildTextRefs: Array<{ id: string; type: "text" }> = [];
+          for (const textEl of childTexts) {
+            const nextTextId = crypto.randomUUID();
+            nextChildTextRefs.push({ id: nextTextId, type: "text" });
+            restoredBoundTexts.push(newElementWith(textEl, {
+              id: nextTextId,
+              isDeleted: false,
+              containerId: nextArrowId,
+            } as Partial<OrderedExcalidrawElement>));
+          }
+          const restoredArrow = newElementWith(arrow, {
+            id: nextArrowId,
+            isDeleted: false,
+            startBinding: rawStart && nextStartId ? { ...rawStart, elementId: nextStartId } : null,
+            endBinding: rawEnd && nextEndId ? { ...rawEnd, elementId: nextEndId } : null,
+            boundElements: nextChildTextRefs.length > 0 ? nextChildTextRefs : null,
+          } as Partial<OrderedExcalidrawElement>);
+          restoredArrows.push(restoredArrow);
+
+          if (nextStartId) {
+            const list = endpointAdditions.get(nextStartId) ?? [];
+            list.push({ id: nextArrowId, type: "arrow" });
+            endpointAdditions.set(nextStartId, list);
+          }
+          if (nextEndId && nextEndId !== nextStartId) {
+            const list = endpointAdditions.get(nextEndId) ?? [];
+            list.push({ id: nextArrowId, type: "arrow" });
+            endpointAdditions.set(nextEndId, list);
+          }
+        }
+
+        if (restoredArrows.length > 0) {
+          const withBindings = base.map((el) => {
+            const additions = endpointAdditions.get(el.id);
+            if (!additions || el.isDeleted) return el;
+            const existing = el.boundElements ?? [];
+            return newElementWith(el, { boundElements: [...existing, ...additions] });
+          }) as OrderedExcalidrawElement[];
+          const finalElements = [...withBindings, ...restoredArrows, ...restoredBoundTexts] as OrderedExcalidrawElement[];
+          const state = value.getAppState();
+          syncNoteCanvas(
+            {
+              format: "excalidraw",
+              version: 1,
+              data: { elements: finalElements, appState: persistedAppState(state), files: {}, [DIAGRAM_DATA_KEY]: diagramsRef.current },
+            },
+            finalElements,
+            lastRestoredId,
+          );
+          emitSnapshot(finalElements, state, diagramsRef.current);
+          return;
+        }
+      }
+
       if (latestCanvas) syncNoteCanvas(latestCanvas, base, lastRestoredId);
     } catch (error) {
       if (latestCanvas) syncNoteCanvas(latestCanvas, base, lastRestoredId);
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not restore this Note." });
     }
-  }, [apiRef, diagramsRef, readFreshCanvasVersion, showToast, syncNoteCanvas]);
+  }, [apiRef, diagramsRef, emitSnapshot, knownNoteInstanceIdsRef, readFreshCanvasVersion, showToast, syncNoteCanvas, workspaceId]);
 
-  const deleteSelectedNote = useCallback(() => {
+  const removeNotesByElementIds = useCallback((
+    targetIds: readonly string[],
+    options?: { pushHistory?: boolean; showUndoToast?: boolean },
+  ): boolean => {
     const value = apiRef.current;
     const deleteInstance = onDeleteNoteInstanceRef.current;
-    if (!value || !deleteInstance || pendingNoteDelete.current) return false;
-    const state = value.getAppState();
-    const rawSelectedIds = Object.entries(state.selectedElementIds).filter(([, selected]) => selected).map(([id]) => id);
-    const selectedIds = rawSelectedIds.length > 0
-      ? rawSelectedIds
-      : (selectedElementCount === 1 && selectedElementId ? [selectedElementId] : []);
-    if (selectedIds.length === 0) return false;
-    const selectedIdSet = new Set(selectedIds);
+    if (!value || !deleteInstance || pendingNoteDelete.current || targetIds.length === 0) return false;
+
+    const targetIdSet = new Set(targetIds);
     const liveElements = value.getSceneElementsIncludingDeleted();
-    const selectedElements = liveElements.filter((element) => selectedIdSet.has(element.id) && !element.isDeleted);
+    const selectedElements = liveElements.filter((element) => targetIdSet.has(element.id) && !element.isDeleted);
     const selectedNotes = selectedElements.flatMap((element) => {
       const reference = readCanvasNoteReference(element);
       return reference ? [{ element, reference }] : [];
@@ -359,11 +492,22 @@ export function useCanvasNotes({
         .map((element) => element.id),
     );
 
+    const allTargetIds = new Set<string>([
+      ...selectedNotes.map((item) => item.element.id),
+      ...nonNoteIds,
+    ]);
+    const previewRemoval = applyElementRemovals(liveElements, allTargetIds);
+
     pendingNoteDelete.current = true;
-    const removedPairs = selectedNotes.map(({ element, reference }) => ({
-      element: newElementWith(element, { isDeleted: true, boundElements: null }),
-      reference,
-    }));
+    const removedBundle: RemovedNoteBundle = {
+      notes: selectedNotes.map(({ element, reference }) => ({
+        element: newElementWith(element, { isDeleted: true, boundElements: null }),
+        reference,
+      })),
+      arrows: previewRemoval.removedArrows,
+      boundTexts: previewRemoval.removedBoundTexts,
+    };
+
     void (async () => {
       let currentElements = liveElements;
       let latestCanvas: Snapshot | null = null;
@@ -384,7 +528,7 @@ export function useCanvasNotes({
           if (index === selectedNotes.length - 1) {
             for (const otherId of nonNoteIds) batchIds.add(otherId);
           }
-          const nextElements = applyElementRemovals(currentElements, batchIds);
+          const { elements: nextElements } = applyElementRemovals(currentElements, batchIds);
           const data = { elements: nextElements, appState: persistedAppState(currentState), files: {}, [DIAGRAM_DATA_KEY]: diagramsRef.current };
           const result = await deleteInstance(
             workspaceId,
@@ -392,6 +536,7 @@ export function useCanvasNotes({
             { format: "excalidraw", version: 1, data },
             version,
           );
+          knownNoteInstanceIdsRef.current.delete(item.reference.instanceId);
           version = Math.max(version, result.version, getCanvasVersionRef.current?.() ?? 0);
           canvasVersionRef.current = version;
           latestCanvas = result.canvas;
@@ -401,18 +546,25 @@ export function useCanvasNotes({
         if (latestCanvas) {
           syncNoteCanvas(latestCanvas, currentElements, null);
           finishNoteEditing(null);
-          showToast({
-            kind: "info",
-            message: selectedNotes.length === 1
-              ? "Note removed from Canvas. The Note itself remains."
-              : `${selectedNotes.length} Notes removed from Canvas. The Notes themselves remain.`,
-            action: {
-              label: "Undo",
-              onClick: () => {
-                void restoreRemovedNotes(removedPairs);
+          const entryId = crypto.randomUUID();
+          if (options?.pushHistory !== false) {
+            onNoteRemoved?.(removedBundle, entryId);
+          }
+          if (options?.showUndoToast !== false) {
+            showToast({
+              kind: "info",
+              message: selectedNotes.length === 1
+                ? "Note removed from Canvas. The Note itself remains."
+                : `${selectedNotes.length} Notes removed from Canvas. The Notes themselves remain.`,
+              action: {
+                label: "Undo",
+                onClick: () => {
+                  onNoteRestoredFromToast?.(entryId);
+                  void restoreRemovedNotes(removedBundle);
+                },
               },
-            },
-          });
+            });
+          }
         }
       } catch (error) {
         if (latestCanvas) syncNoteCanvas(latestCanvas, currentElements, null);
@@ -422,13 +574,36 @@ export function useCanvasNotes({
       }
     })();
     return true;
-  }, [apiRef, diagramsRef, finishNoteEditing, readFreshCanvasVersion, restoreRemovedNotes, selectedElementCount, selectedElementId, showToast, syncNoteCanvas, workspaceId]);
+  }, [
+    apiRef,
+    diagramsRef,
+    finishNoteEditing,
+    knownNoteInstanceIdsRef,
+    onNoteRemoved,
+    onNoteRestoredFromToast,
+    readFreshCanvasVersion,
+    restoreRemovedNotes,
+    showToast,
+    syncNoteCanvas,
+    workspaceId,
+  ]);
+
+  const deleteSelectedNote = useCallback(() => {
+    const value = apiRef.current;
+    if (!value) return false;
+    const state = value.getAppState();
+    const rawSelectedIds = Object.entries(state.selectedElementIds).filter(([, selected]) => selected).map(([id]) => id);
+    const selectedIds = rawSelectedIds.length > 0
+      ? rawSelectedIds
+      : (selectedElementCount === 1 && selectedElementId ? [selectedElementId] : []);
+    return removeNotesByElementIds(selectedIds, { pushHistory: true, showUndoToast: true });
+  }, [apiRef, removeNotesByElementIds, selectedElementCount, selectedElementId]);
 
   const removeMissingNote = useCallback((elementId: string) => {
     const value = apiRef.current;
     if (!value) return;
     const removeLocally = (elementsSource: readonly OrderedExcalidrawElement[]) => {
-      const elements = applyElementRemovals(elementsSource, new Set([elementId]));
+      const { elements } = applyElementRemovals(elementsSource, new Set([elementId]));
       value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
       setSceneElements(elements);
       setOverlayElements(codeOverlayElements(elements));
@@ -457,7 +632,7 @@ export function useCanvasNotes({
           }
         }
         const currentElements = value.getSceneElementsIncludingDeleted();
-        const nextElements = applyElementRemovals(currentElements, new Set([elementId]));
+        const { elements: nextElements } = applyElementRemovals(currentElements, new Set([elementId]));
         const data = {
           elements: nextElements,
           appState: persistedAppState(value.getAppState()),
@@ -471,6 +646,7 @@ export function useCanvasNotes({
           { format: "excalidraw", version: 1, data },
           version,
         );
+        knownNoteInstanceIdsRef.current.delete(reference.instanceId);
         canvasVersionRef.current = Math.max(version, result.version, getCanvasVersionRef.current?.() ?? 0);
         syncNoteCanvas(result.canvas, nextElements, null);
         finishNoteEditing(null);
@@ -484,7 +660,7 @@ export function useCanvasNotes({
         pendingNoteDelete.current = false;
       }
     })();
-  }, [apiRef, diagramsRef, emitSnapshot, finishNoteEditing, readFreshCanvasVersion, setHasElements, setOverlayElements, setSceneElements, showToast, syncNoteCanvas, workspaceId]);
+  }, [apiRef, diagramsRef, emitSnapshot, finishNoteEditing, knownNoteInstanceIdsRef, readFreshCanvasVersion, setHasElements, setOverlayElements, setSceneElements, showToast, syncNoteCanvas, workspaceId]);
 
   const duplicateSelectedNote = useCallback(() => {
     const value = apiRef.current;
@@ -516,6 +692,7 @@ export function useCanvasNotes({
       customData: withCanvasNoteReference(duplicate.customData, {
         noteId: newNoteId,
         instanceId,
+        workspaceId,
         ...(reference.heightMode ? { heightMode: reference.heightMode } : {}),
         ...(reference.compact ? { compact: true } : {}),
         ...(reference.expandedHeight ? { expandedHeight: reference.expandedHeight } : {}),
@@ -530,6 +707,7 @@ export function useCanvasNotes({
       }
       const createNote = onCreateNoteRef.current;
       if (!createNote) throw new Error("Could not duplicate this Note.");
+      knownNoteInstanceIdsRef.current.add(instanceId);
       const nextElements = [...value.getSceneElementsIncludingDeleted(), duplicateWithReference] as OrderedExcalidrawElement[];
       const nextData = {
         elements: nextElements,
@@ -555,7 +733,7 @@ export function useCanvasNotes({
       syncNoteCanvas(result.canvas.canvas, nextElements, duplicateWithReference.id);
     })().catch((error: unknown) => showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not duplicate this Note." }));
     return true;
-  }, [apiRef, diagramsRef, onCreateNote, readFreshCanvasVersion, selectedElementCount, selectedElementId, showToast, syncNoteCanvas]);
+  }, [apiRef, diagramsRef, knownNoteInstanceIdsRef, onCreateNote, readFreshCanvasVersion, selectedElementCount, selectedElementId, showToast, syncNoteCanvas, workspaceId]);
 
   const spawnConnectedNote = useCallback(async (source: OrderedExcalidrawElement, target: OrderedExcalidrawElement) => {
     const value = apiRef.current;
@@ -572,8 +750,9 @@ export function useCanvasNotes({
       roughness: 0,
       roundness: source.roundness,
       opacity: source.opacity,
-      customData: withCanvasNoteReference(withoutCanvasNoteReference(target.customData), { noteId, instanceId }),
+      customData: withCanvasNoteReference(withoutCanvasNoteReference(target.customData), { noteId, instanceId, workspaceId }),
     });
+    knownNoteInstanceIdsRef.current.add(instanceId);
     const elements = value.getSceneElementsIncludingDeleted()
       .map((element) => (element.id === target.id ? noteElement : element)) as OrderedExcalidrawElement[];
     const data = { elements, appState: persistedAppState(value.getAppState()), files: {}, [DIAGRAM_DATA_KEY]: diagramsRef.current };
@@ -595,6 +774,7 @@ export function useCanvasNotes({
       syncNoteCanvas(created.canvas.canvas, elements, noteElement.id);
       startNoteEditing(noteElement.id, null);
     } catch (error) {
+      knownNoteInstanceIdsRef.current.delete(instanceId);
       // Failed create+place leaves neither an orphan Note nor a dangling shape or connector (X3).
       const removedIds = new Set<string>();
       const markedDeleted = value.getSceneElementsIncludingDeleted().map((element) => {
@@ -613,7 +793,7 @@ export function useCanvasNotes({
       syncNoteCanvas({ format: "excalidraw", version: 1, data: { elements: cleaned } }, cleaned, source.id, { broadcast: false });
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not create the connected Note." });
     }
-  }, [apiRef, diagramsRef, readFreshCanvasVersion, showToast, startNoteEditing, syncNoteCanvas]);
+  }, [apiRef, diagramsRef, knownNoteInstanceIdsRef, readFreshCanvasVersion, showToast, startNoteEditing, syncNoteCanvas, workspaceId]);
 
   const insertNote = useCallback(async (
     linkedNoteId?: string,
@@ -632,6 +812,7 @@ export function useCanvasNotes({
     const bounds = surfaceRef.current?.getBoundingClientRect();
     const width = 320;
     const height = NOTE_CARD_MIN_HEIGHT;
+    const existingElements = value.getSceneElementsIncludingDeleted();
     const placement = options?.position
       ? { x: options.position.x - width / 2, y: options.position.y - 36 }
       : notePlacement({
@@ -642,7 +823,7 @@ export function useCanvasNotes({
         scrollY: state.scrollY,
         width,
         height,
-        occupied: value.getSceneElementsIncludingDeleted(),
+        occupied: existingElements,
       });
     const noteId = linkedNoteId ?? crypto.randomUUID();
     const instanceId = crypto.randomUUID();
@@ -663,10 +844,23 @@ export function useCanvasNotes({
     const converted = convertToExcalidrawElements([skeleton]) as OrderedExcalidrawElement[];
     const provisional = converted[0];
     if (!provisional) return;
+    const liveFrames = existingElements.filter((el) => !el.isDeleted && isFrameElement(el));
+    const containingFrame = options?.position ? findDeepestContainingFrame(provisional, liveFrames) : null;
     const noteElement = newElementWith(provisional, {
-      customData: withCanvasNoteReference(provisional.customData, { noteId, instanceId }),
+      ...(containingFrame ? { frameId: containingFrame.id } : {}),
+      customData: withCanvasNoteReference(provisional.customData, { noteId, instanceId, workspaceId }),
     });
-    const elements = [...value.getSceneElementsIncludingDeleted(), noteElement] as OrderedExcalidrawElement[];
+    knownNoteInstanceIdsRef.current.add(instanceId);
+    let elements = [...existingElements, noteElement] as OrderedExcalidrawElement[];
+    if (containingFrame) {
+      const growthUpdates = computeAutoGrownSectionUpdates(elements, [noteElement.id], 28);
+      if (growthUpdates.size > 0) {
+        elements = elements.map((el) => {
+          const nextBounds = growthUpdates.get(el.id);
+          return nextBounds ? newElementWith(el, nextBounds) : el;
+        }) as OrderedExcalidrawElement[];
+      }
+    }
     const data = {
       elements,
       appState: persistedAppState(state),
@@ -694,9 +888,10 @@ export function useCanvasNotes({
       const shouldEdit = options?.autoEdit ?? !linkedNoteId;
       if (shouldEdit) startNoteEditing(noteElement.id, null);
     } catch (error) {
+      knownNoteInstanceIdsRef.current.delete(instanceId);
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not create this Note." });
     }
-  }, [apiRef, dark, diagramsRef, onCreateNote, readFreshCanvasVersion, showToast, startNoteEditing, surfaceRef, syncNoteCanvas]);
+  }, [apiRef, dark, diagramsRef, knownNoteInstanceIdsRef, onCreateNote, readFreshCanvasVersion, showToast, startNoteEditing, surfaceRef, syncNoteCanvas, workspaceId]);
 
   const insertNoteAt = useCallback(async (sceneX: number, sceneY: number) => {
     await insertNote(undefined, { position: { x: sceneX, y: sceneY } });
@@ -739,7 +934,7 @@ export function useCanvasNotes({
       : reference;
     if (!noteHeightChanged(current.height, nextHeight) && nextReference === reference) return;
     expectedAutoFitHeightRef.current.set(elementId, nextHeight);
-    const elements = value.getSceneElementsIncludingDeleted().map((element) => (
+    let elements = value.getSceneElementsIncludingDeleted().map((element) => (
       element.id === elementId
         ? newElementWith(element, {
           height: nextHeight,
@@ -747,13 +942,39 @@ export function useCanvasNotes({
         })
         : element
     )) as OrderedExcalidrawElement[];
-    // Automatic height fitting never adds an Undo step (B9b).
+    const growthUpdates = computeAutoGrownSectionUpdates(elements, [elementId], 28);
+    if (growthUpdates.size > 0) {
+      elements = elements.map((element) => {
+        const nextBounds = growthUpdates.get(element.id);
+        return nextBounds ? newElementWith(element, nextBounds) : element;
+      }) as OrderedExcalidrawElement[];
+    }
+    // Automatic height fitting (and section auto-grow) never adds an Undo step (B9b).
     value.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
     setSceneElements(elements);
     if (forceAuto) {
       emitSnapshot(elements, value.getAppState(), diagramsRef.current);
     }
   }, [apiRef, diagramsRef, emitSnapshot, expectedAutoFitHeightRef, setSceneElements]);
+
+  const moveNote = useCallback((elementId: string, x: number, y: number, commit: boolean) => {
+    const value = apiRef.current;
+    if (!value || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const elements = value.getSceneElementsIncludingDeleted().map((element) => (
+      element.id === elementId && !element.isDeleted
+        ? newElementWith(element, { x, y })
+        : element
+    )) as OrderedExcalidrawElement[];
+    value.updateScene({
+      elements,
+      captureUpdate: commit ? CaptureUpdateAction.IMMEDIATELY : CaptureUpdateAction.NEVER,
+    });
+    setSceneElements(elements);
+    if (commit) {
+      emitSnapshot(elements, value.getAppState(), diagramsRef.current);
+      onNoteMoved?.(elementId);
+    }
+  }, [apiRef, diagramsRef, emitSnapshot, onNoteMoved, setSceneElements]);
 
   const resizeNote = useCallback((elementId: string, height: number) => {
     applyNoteHeight(elementId, height, false);
@@ -900,12 +1121,25 @@ export function useCanvasNotes({
     setSceneElements(elements);
   }, [apiRef, setSceneElements]);
 
-  const resolveNativeNoteCopies = useCallback((elements: readonly OrderedExcalidrawElement[], state: AppState, copyIds: string[]) => {
+  const resolveNativeNoteCopies = useCallback((
+    elements: readonly OrderedExcalidrawElement[],
+    state: AppState,
+    pendingCopies: readonly PendingNoteCopy[],
+  ) => {
     const value = apiRef.current;
     if (!value || !onCreateNote || pendingNoteCopies.current) return;
-    const plans = copyIds.flatMap((elementId) => {
+    const plans = pendingCopies.flatMap(({ elementId, mode }) => {
       const reference = readCanvasNoteReference(elements.find((element) => element.id === elementId));
-      return reference ? [{ elementId, sourceNoteId: reference.noteId, reference, noteId: crypto.randomUUID(), instanceId: crypto.randomUUID() }] : [];
+      if (!reference) return [];
+      const noteId = mode === "link" ? reference.noteId : crypto.randomUUID();
+      return [{
+        elementId,
+        mode,
+        sourceNoteId: reference.noteId,
+        reference,
+        noteId,
+        instanceId: crypto.randomUUID(),
+      }];
     });
     if (!plans.length) return;
     pendingNoteCopies.current = true;
@@ -917,29 +1151,33 @@ export function useCanvasNotes({
         await noteFlushRef.current();
         if (onFlushCanvasRef.current) {
           const flushed = await onFlushCanvasRef.current();
-          if (!flushed) throw new Error("Could not save pending Canvas changes before duplicating this Note.");
+          if (!flushed) throw new Error("Could not save pending Canvas changes before pasting this Note.");
         }
         let version = readFreshCanvasVersion();
         for (const plan of plans) {
-          const source = await getNote(plan.sourceNoteId);
+          const sourceDocument = plan.mode === "duplicate" ? (await getNote(plan.sourceNoteId)).document : undefined;
           const rewritten = base.map((element) => element.id === plan.elementId
             ? newElementWith(element, {
               customData: withCanvasNoteReference(element.customData, {
                 ...plan.reference,
                 noteId: plan.noteId,
                 instanceId: plan.instanceId,
+                workspaceId,
               }),
             })
             : element) as OrderedExcalidrawElement[];
           const copy = rewritten.find((element) => element.id === plan.elementId);
-          if (!copy) throw new Error("Could not duplicate this Note.");
+          if (!copy) throw new Error("Could not place this pasted Note.");
+          knownNoteInstanceIdsRef.current.add(plan.instanceId);
           const created = await onCreateNote({
             clientRequestId: crypto.randomUUID(),
             clientNoteId: plan.noteId,
             clientInstanceId: plan.instanceId,
             elementId: copy.id,
             expectedCanvasVersion: version,
-            document: source.document,
+            ...(plan.mode === "link"
+              ? { existingNoteId: plan.sourceNoteId }
+              : { document: sourceDocument ?? emptyNoteDocument() }),
             canvas: { format: "excalidraw", version: 1, data: { elements: rewritten, appState: persistedAppState(state), files: {}, [DIAGRAM_DATA_KEY]: diagramsRef.current } },
             x: copy.x,
             y: copy.y,
@@ -957,14 +1195,17 @@ export function useCanvasNotes({
         if (latest) syncNoteCanvas(latest, base);
       } catch (error) {
         const failed = new Set(remaining.map((plan) => plan.elementId));
+        for (const plan of remaining) {
+          knownNoteInstanceIdsRef.current.delete(plan.instanceId);
+        }
         const cleaned = base.map((element) => failed.has(element.id) ? newElementWith(element, { isDeleted: true }) : element) as OrderedExcalidrawElement[];
         syncNoteCanvas({ format: "excalidraw", version: 1, data: { elements: cleaned } }, cleaned, undefined, { broadcast: false });
-        showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not duplicate this Note." });
+        showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not paste this Note." });
       } finally {
         pendingNoteCopies.current = false;
       }
     })();
-  }, [apiRef, diagramsRef, onCreateNote, readFreshCanvasVersion, showToast, syncNoteCanvas]);
+  }, [apiRef, diagramsRef, knownNoteInstanceIdsRef, onCreateNote, readFreshCanvasVersion, showToast, syncNoteCanvas, workspaceId]);
 
   const registerNoteFlush = useCallback((flush: () => Promise<void>) => {
     noteFlushRef.current = flush;
@@ -1003,6 +1244,7 @@ export function useCanvasNotes({
           scroller.scrollTop += event.deltaY;
           event.preventDefault();
           event.stopPropagation();
+          event.stopImmediatePropagation();
         }
         break;
       }
@@ -1014,17 +1256,17 @@ export function useCanvasNotes({
   useEffect(() => {
     const onNoteShortcut = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing) return;
+      if (!isFocusedInCanvasSurface(event.target)) return;
       const target = event.target;
-      if (!(target instanceof Element) || !target.closest(".notespace-canvas-surface")) return;
       if (
-        target.closest("input, textarea, select, button, a, [contenteditable=\"true\"], [role=\"dialog\"], [role=\"toolbar\"], [role=\"menu\"], [role=\"listbox\"]")
+        (target instanceof Element && target.closest("input, textarea, select, button, a, [contenteditable=\"true\"], [role=\"dialog\"], [role=\"toolbar\"], [role=\"menu\"], [role=\"listbox\"]"))
         || canvasOverlayInteractionActive
         || viewModeEnabled
       ) return;
       const state = apiRef.current?.getAppState() as (AppState & { editingLinearElement?: unknown }) | undefined;
       if (state?.editingTextElement || state?.editingLinearElement || state?.openDialog) return;
 
-      // Ctrl/Cmd + Alt + Enter: fold/unfold selected Note card(s)
+      // Ctrl/Cmd + Alt + Enter: fold/unfold selected Note card(s) (canonical listener)
       if ((event.ctrlKey || event.metaKey) && event.altKey && !event.shiftKey && event.key === "Enter") {
         if (toggleFoldSelectedNotes()) {
           event.preventDefault();
@@ -1086,6 +1328,8 @@ export function useCanvasNotes({
     spawnConnectedNote,
     placeLinkedNote,
     deleteSelectedNote,
+    removeNotesByElementIds,
+    restoreRemovedNotes,
     removeMissingNote,
     duplicateSelectedNote,
     toggleFoldNote,
@@ -1096,6 +1340,7 @@ export function useCanvasNotes({
     setNoteShape,
     fitNoteContent,
     resizeNote,
+    moveNote,
     resolveNativeNoteCopies,
     registerNoteFlush,
     flushNotes,

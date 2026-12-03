@@ -32,6 +32,11 @@ export {
 } from "./BlockNoteEditor";
 export { MarkdownNoteEditor, type MarkdownNoteEditorProps } from "./MarkdownNoteEditor";
 export { NoteLinkPopover, type NoteLinkPopoverProps } from "./NoteLinkPopover";
+export { NoteConflictBanner, type NoteConflictBannerProps } from "./NoteConflictBanner";
+export {
+  UnresolvedReferencePopover,
+  type UnresolvedReferencePopoverProps,
+} from "./UnresolvedReferencePopover";
 export { NoteTableToolbar, type NoteTableToolbarProps } from "./NoteTableToolbar";
 export { NoteVersionHistoryDialog, type NoteVersionHistoryDialogProps } from "./NoteVersionHistoryDialog";
 export { NoteInfoContent, type NoteInfoContentProps } from "./NoteInfoContent";
@@ -84,7 +89,24 @@ export {
   serializeTagTableExcelXml,
   serializeTagTableTsv,
   sortTagCards,
+  KANBAN_CHECKED_COLUMN,
+  KANBAN_NONE_COLUMN,
+  KANBAN_UNCHECKED_COLUMN,
+  applyCardOrderToGroup,
+  buildTagTree,
+  collectTagDescendantIds,
+  computeUpdatedCardOrder,
+  groupCardsByKanbanColumn,
+  isKanbanGroupKind,
+  isValidTagParent,
+  kanbanColumnIdsForValue,
+  kanbanColumnsForProperty,
+  kanbanOrderGroupKey,
+  kanbanValueAfterMove,
+  moveCardInOrder,
+  type KanbanColumn,
   type TagCardRecord,
+  type TagTreeNode,
 } from "./model/tag-database";
 export { DockedCardLibraryView } from "./DockedCardLibraryView";
 export { DockedSideCardsView, type SideCardsLayout } from "./DockedSideCardsView";

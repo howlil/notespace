@@ -1,9 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { TagsPage } from "../app/pages/TagsPage";
 import { emptyNoteDocument, generateBlockId, type NoteDocument } from "../entities/note";
-import { createNote } from "../platform/api/note-api";
+import { batchTrashNotes, createNote } from "../platform/api/note-api";
 import {
   assignNoteTag,
+  batchUpdateNoteTags,
+  batchUpdateTagPropertyValues,
   createTag,
   createTagProperty,
   createTagView,
@@ -14,6 +16,7 @@ import {
   listTags,
   putCardPropertyValue,
   renameTag,
+  updateTag,
   updateTagProperty,
   updateTagView,
 } from "../platform/api/tag-api";
@@ -35,6 +38,10 @@ function TagsRoute() {
       listTags={listTags}
       createTag={createTag}
       renameTag={renameTag}
+      updateTag={updateTag}
+      batchUpdateNoteTags={batchUpdateNoteTags}
+      batchUpdateTagPropertyValues={batchUpdateTagPropertyValues}
+      batchTrashNotes={batchTrashNotes}
       deleteTag={deleteTag}
       getTagDatabase={getTagDatabase}
       createTagProperty={createTagProperty}

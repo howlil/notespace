@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { IconButton, MenuItem, cn } from "../../../shared/ui";
-import { hasActiveOverlay, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
+import { hasActiveOverlay, isFocusedInCanvasSurface, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import { useAnchoredPanelDismiss } from "../../../shared/ui/overlays/anchored-panel";
 import { primaryToolGroups, supportedTools, ToolGlyph, controlGlyphClass, type ToolDefinition, type ToolGroupDefinition, type ToolbarTool } from "./canvas-tool-catalog";
 import { motionTransition } from "./CanvasChromeMenu";
@@ -256,7 +256,7 @@ export function CanvasToolRail(props: {
     const openDiagramFromSlash = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || hasActiveOverlay()) return;
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTextInputTarget(event.target)) return;
+      if (!isFocusedInCanvasSurface(event.target) || isTextInputTarget(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       if (!diagramOpen) {
@@ -326,7 +326,7 @@ export function CanvasToolRail(props: {
           <ToolButton toolType="mindmap" icon={<GitBranch className={controlGlyphClass} strokeWidth={1.5} />} label="Mindmap" shortcut="M" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertMindmap(); }} />
         )}
         {onSearchWhiteboard && (
-          <ToolButton toolType="search" icon={<Search className={controlGlyphClass} strokeWidth={1.5} />} label="Search this whiteboard" shortcut="⌘P" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onSearchWhiteboard(); }} />
+          <ToolButton toolType="search" icon={<Search className={controlGlyphClass} strokeWidth={1.5} />} label="Search this whiteboard" shortcut="⌘F" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onSearchWhiteboard(); }} />
         )}
         {onUploadMedia && (
           <ToolButton icon={<Upload className={controlGlyphClass} strokeWidth={1.5} />} label="Upload files (⌘U)" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onUploadMedia(); }} />

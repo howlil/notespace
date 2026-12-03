@@ -2377,23 +2377,27 @@ export function PdfInteractiveReader({
   useEffect(() => {
     if (!pendingHighlight && !activeHighlightId && !areaCropMode && !brushMode) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (pendingHighlight) {
         event.preventDefault();
+        event.stopPropagation();
         dismissPending();
       } else if (activeHighlightId) {
         event.preventDefault();
+        event.stopPropagation();
         dismissActiveHighlight();
       } else if (areaCropMode) {
         event.preventDefault();
+        event.stopPropagation();
         setAreaCropMode(false);
       } else if (brushMode) {
         event.preventDefault();
+        event.stopPropagation();
         setBrushMode(false);
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => document.removeEventListener("keydown", handleKeyDown, true);
   }, [
     activeHighlightId,
     areaCropMode,

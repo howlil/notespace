@@ -4,11 +4,18 @@ import { withCanvasNoteReference } from "../../../../entities/note.ts";
 import { withCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut.ts";
 import {
   buildWorkspaceOutlineTree,
+  collectDescendantFrameIds,
+  collectNestedSectionCascadeIds,
+  computeAutoGrownSectionUpdates,
   computeFitSectionBounds,
+  computeNestedSectionCascadeDeltas,
   computeSectionBoundsAroundElements,
   computeTidySectionLayout,
   findDeepestContainingFrame,
   isElementContainedInFrame,
+  readSectionParentFrameId,
+  withSectionParentFrameId,
+  wouldCreateSectionCycle,
 } from "./section-model.ts";
 
 test("computeSectionBoundsAroundElements computes padded bounding box and ignores deleted elements", () => {
@@ -206,4 +213,125 @@ test("buildWorkspaceOutlineTree includes native mindmaps in ungrouped with mindm
     { elementId: "mindmap:mm-2", label: "Mindmap", kind: "mindmap" },
     { elementId: "mindmap:mm-3", noteId: "note-src", label: "Research Paper", kind: "mindmap" },
   ]);
+});
+
+test("nested sections enforce strictly larger parent, prevent cycles, cascade movement, and render nested outline tree", () => {
+  const outer = { id: "f-outer", type: "frame", name: "Outer", x: 0, y: 0, width: 600, height: 600 };
+  const inner = {
+    id: "f-inner",
+    type: "frame",
+    name: "Inner",
+    x: 40,
+    y: 40,
+    width: 260,
+    height: 240,
+    customData: withSectionParentFrameId(undefined, "f-outer"),
+  };
+  const sameSize = { id: "f-same", type: "frame", name: "Same", x: 40, y: 40, width: 260, height: 240 };
+  const deep = {
+    id: "f-deep",
+    type: "frame",
+    name: "Deep",
+    x: 60,
+    y: 60,
+    width: 120,
+    height: 120,
+    customData: withSectionParentFrameId(undefined, "f-inner"),
+  };
+  const card = {
+    id: "card-1",
+    type: "rectangle",
+    frameId: "f-deep",
+    x: 70,
+    y: 70,
+    width: 80,
+    height: 60,
+    customData: withCanvasNoteReference(undefined, { noteId: "note-1", instanceId: "inst-1" }),
+  };
+
+  assert.equal(readSectionParentFrameId(inner), "f-outer");
+  assert.equal(withSectionParentFrameId(inner.customData, null), undefined);
+
+  // Strictly larger parent selection and cycle guard
+  assert.equal(findDeepestContainingFrame(deep, [outer, inner, sameSize, deep])?.id, "f-inner");
+  assert.equal(findDeepestContainingFrame(inner, [sameSize, inner]), null);
+  assert.equal(wouldCreateSectionCycle("f-outer", "f-deep", [outer, inner, deep]), true);
+  assert.equal(wouldCreateSectionCycle("f-deep", "f-outer", [outer, inner, deep]), false);
+  assert.equal(findDeepestContainingFrame(outer, [outer, inner, deep]), null);
+
+  // Recursive descendant + member cascade
+  assert.deepEqual(
+    Array.from(collectDescendantFrameIds(new Set(["f-outer"]), [outer, inner, deep, card])).sort(),
+    ["f-deep", "f-inner"],
+  );
+  assert.deepEqual(
+    Array.from(collectNestedSectionCascadeIds(new Set(["f-outer"]), [outer, inner, deep, card])).sort(),
+    ["card-1", "f-deep", "f-inner"],
+  );
+
+  // Moving outer translates nested child sections and their members by (dx, dy) without double-moving
+  const preDrag = new Map([
+    ["f-outer", { x: 0, y: 0 }],
+    ["f-inner", { x: 40, y: 40 }],
+    ["f-deep", { x: 60, y: 60 }],
+    ["card-1", { x: 70, y: 70 }],
+  ]);
+  const movedOuter = { ...outer, x: 200, y: 150 };
+  const deltas = computeNestedSectionCascadeDeltas([movedOuter, inner, deep, card], preDrag);
+  assert.deepEqual(deltas.get("f-inner"), { dx: 200, dy: 150 });
+  assert.deepEqual(deltas.get("f-deep"), { dx: 200, dy: 150 });
+  assert.deepEqual(deltas.get("card-1"), { dx: 200, dy: 150 });
+
+  // Outline tree nests childrenSections recursively
+  const tree = buildWorkspaceOutlineTree(
+    [outer, inner, deep, card],
+    (id) => (id === "note-1" ? "Deep Card" : undefined),
+    () => undefined,
+  );
+  assert.equal(tree.sections.length, 1);
+  assert.equal(tree.sections[0]?.elementId, "f-outer");
+  assert.equal(tree.sections[0]?.childrenSections?.[0]?.elementId, "f-inner");
+  assert.equal(tree.sections[0]?.childrenSections?.[0]?.childrenSections?.[0]?.elementId, "f-deep");
+  assert.equal(tree.sections[0]?.childrenSections?.[0]?.childrenSections?.[0]?.children[0]?.label, "Deep Card");
+});
+
+test("computeAutoGrownSectionUpdates expands containing and ancestor nested sections with 28px padding and never shrinks", () => {
+  const outer = { id: "f-outer", type: "frame", x: 0, y: 0, width: 400, height: 300 };
+  const inner = {
+    id: "f-inner",
+    type: "frame",
+    x: 40,
+    y: 40,
+    width: 300,
+    height: 200,
+    customData: withSectionParentFrameId(undefined, "f-outer"),
+  };
+  const card = {
+    id: "card-1",
+    type: "rectangle",
+    frameId: "f-inner",
+    x: 60,
+    y: 60,
+    width: 240,
+    height: 260, // bottom is 320, past both inner (240) and outer (300)
+  };
+
+  const updates = computeAutoGrownSectionUpdates([outer, inner, card], ["card-1"], 28);
+  assert.deepEqual(updates.get("f-inner"), {
+    x: 32,
+    y: 32,
+    width: 308, // right stays max(340, 300+28)=340 -> 340 - 32 = 308
+    height: 316, // bottom becomes 320+28=348 -> 348 - 32 = 316
+  });
+  assert.deepEqual(updates.get("f-outer"), {
+    x: 0,
+    y: 0,
+    width: 400,
+    height: 376, // inner bottom 348 + 28 = 376
+  });
+
+  // Card comfortably inside does not shrink or update section
+  const smallCard = { id: "card-small", type: "rectangle", frameId: "f-inner", x: 80, y: 80, width: 100, height: 80 };
+  const noUpdates = computeAutoGrownSectionUpdates([outer, inner, smallCard], ["card-small"], 28);
+  assert.equal(noUpdates.size, 0);
 });

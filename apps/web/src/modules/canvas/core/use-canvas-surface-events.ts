@@ -3,16 +3,17 @@ import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/t
 import { useCallback, useEffect, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from "react";
 import { readCanvasNoteReference } from "../../../entities/note";
 import { readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
-import { hasActiveOverlay, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
+import { hasActiveOverlay, isFocusedInCanvasSurface, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import type { CanvasNavMode } from "../chrome/canvas-viewport-prefs";
 import { readCanvasCodeBlock } from "../objects/code-block/model/canvas-code-block";
 import { codeElementContainsClientPoint } from "../objects/code-block/model/canvas-code-block-layout";
 import { computeArrowMidpoint, readConnectionLabel } from "../objects/connection/model/connection-model";
 import { directionFromKey, type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
 import type { CanvasController, CanvasOverlayMode } from "./canvas-controller";
+import { findNonFrameElementAtScenePoint } from "./canvas-shortcuts";
 
 const MOUSE_WHEEL_EXCLUSION_SELECTOR =
-  '[data-note-scroll], [data-mindmap-canvas-mode="standalone"], .ProseMirror, [data-notespace-block-editor="true"], [role="dialog"], [role="menu"], [data-object-context-menu]';
+  '[data-note-scroll], [data-note-editing="true"], [data-mindmap-canvas-mode="standalone"], .ProseMirror, [data-notespace-block-editor], [role="dialog"], [role="menu"], [data-object-context-menu]';
 
 export function useCanvasSurfaceEvents({
   controller,
@@ -123,7 +124,7 @@ export function useCanvasSurfaceEvents({
     const direction = directionFromKey(event.key);
     // Require Alt+Shift+Arrow so Alt+ArrowLeft/Right stays unambiguous for global Back/Forward history.
     if (!direction || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.repeat) return;
-    if (event.isComposing || hasActiveOverlay() || isTextInputTarget(event.target)) return;
+    if (event.isComposing || hasActiveOverlay() || !isFocusedInCanvasSurface(event.target)) return;
     if (canvasOverlayInteractionActive) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -233,31 +234,29 @@ export function useCanvasSurfaceEvents({
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!value || !rect) return;
     const viewport = controller.viewport.getSnapshot();
+    const appState = value.getAppState() as AppState & { editingLinearElement?: unknown };
+    const zoom = appState.zoom.value || 1;
+    const sceneX = (event.clientX - rect.left) / zoom - appState.scrollX;
+    const sceneY = (event.clientY - rect.top) / zoom - appState.scrollY;
+    const allElements = value.getSceneElementsIncludingDeleted();
+
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       if (viewModeEnabled || !canCreateNote) return;
       if (!(target instanceof Element) || !target.closest(".excalidraw__canvas")) return;
-      const appState = value.getAppState();
       if (appState.openDialog) return;
-      const hitsCustomCard = value.getSceneElementsIncludingDeleted().some((candidate) => (
+      const hitsCustomCard = allElements.some((candidate) => (
         !candidate.isDeleted
         && (Boolean(readCanvasNoteReference(candidate)) || Boolean(readCanvasCodeBlock(candidate)))
         && codeElementContainsClientPoint(candidate, viewport, rect, event.clientX, event.clientY)
       ));
       if (hitsCustomCard) return;
-      const zoom = appState.zoom.value || 1;
-      const sceneX = (event.clientX - rect.left) / zoom - appState.scrollX;
-      const sceneY = (event.clientY - rect.top) / zoom - appState.scrollY;
       event.preventDefault();
       event.stopPropagation();
       void insertNoteAt(sceneX, sceneY);
       return;
     }
     if (!viewModeEnabled && onStartEditArrow) {
-      const appState = value.getAppState();
-      const zoom = appState.zoom.value || 1;
-      const sceneX = (event.clientX - rect.left) / zoom - appState.scrollX;
-      const sceneY = (event.clientY - rect.top) / zoom - appState.scrollY;
-      const labeledArrow = value.getSceneElementsIncludingDeleted().find((candidate) => {
+      const labeledArrow = allElements.find((candidate) => {
         if (candidate.isDeleted || candidate.type !== "arrow") return false;
         if (!readConnectionLabel(candidate)) return false;
         const mid = computeArrowMidpoint(candidate);
@@ -271,46 +270,76 @@ export function useCanvasSurfaceEvents({
         return;
       }
     }
-    const selectedIds = Object.entries(value.getAppState().selectedElementIds)
+    const selectedIds = Object.entries(appState.selectedElementIds)
       .filter(([, selected]) => selected)
       .map(([id]) => id);
-    if (selectedIds.length !== 1) return;
-    const element = value.getSceneElementsIncludingDeleted().find((candidate) => candidate.id === selectedIds[0] && !candidate.isDeleted);
-    if (!element) return;
-    if (!viewModeEnabled && onStartEditArrow && element.type === "arrow" && readConnectionLabel(element)) {
-      event.preventDefault();
-      event.stopPropagation();
-      onStartEditArrow(element.id);
-      return;
-    }
-    const noteRef = readCanvasNoteReference(element);
-    if (noteRef) {
-      if (!codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      controller.setSelection({ selectedElementId: element.id });
-      if (onActivateNoteCard?.(element.id, noteRef.noteId, { clientX: event.clientX, clientY: event.clientY })) {
-        return;
+    if (selectedIds.length === 1) {
+      const element = allElements.find((candidate) => candidate.id === selectedIds[0] && !candidate.isDeleted);
+      if (element) {
+        if (!viewModeEnabled && onStartEditArrow && element.type === "arrow" && readConnectionLabel(element)) {
+          event.preventDefault();
+          event.stopPropagation();
+          onStartEditArrow(element.id);
+          return;
+        }
+        const noteRef = readCanvasNoteReference(element);
+        if (noteRef) {
+          if (codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) {
+            event.preventDefault();
+            event.stopPropagation();
+            controller.setSelection({ selectedElementId: element.id });
+            if (onActivateNoteCard?.(element.id, noteRef.noteId, { clientX: event.clientX, clientY: event.clientY })) {
+              return;
+            }
+            startNoteEditing(element.id, { clientX: event.clientX, clientY: event.clientY });
+            return;
+          }
+        }
+        const workspaceShortcut = readCanvasWorkspaceShortcut(element);
+        if (workspaceShortcut && onOpenWorkspaceShortcut) {
+          if (codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) {
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenWorkspaceShortcut(workspaceShortcut.targetWorkspaceId, {
+              background: event.ctrlKey || event.metaKey || event.altKey,
+            });
+            return;
+          }
+        }
+        if (readCanvasCodeBlock(element) && codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) {
+          event.preventDefault();
+          event.stopPropagation();
+          controller.setSelection({ selectedElementId: element.id });
+          setEditingCodeBlockId(element.id);
+          return;
+        }
       }
-      startNoteEditing(element.id, { clientX: event.clientX, clientY: event.clientY });
-      return;
     }
-    const workspaceShortcut = readCanvasWorkspaceShortcut(element);
-    if (workspaceShortcut && onOpenWorkspaceShortcut) {
-      if (!codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onOpenWorkspaceShortcut(workspaceShortcut.targetWorkspaceId, {
-        background: event.ctrlKey || event.metaKey || event.altKey,
-      });
-      return;
+
+    // Heptabase interaction: plain double-click on empty canvas (or empty space inside a Section)
+    // creates a new Note Card at those world coordinates instead of raw Excalidraw Text.
+    // Text tool (`T`) still creates raw Text elements normally.
+    if (
+      !event.altKey
+      && !event.ctrlKey
+      && !event.metaKey
+      && !event.shiftKey
+      && !viewModeEnabled
+      && canCreateNote
+      && appState.activeTool.type === "selection"
+      && !appState.openDialog
+      && !appState.editingTextElement
+      && !appState.editingLinearElement
+      && target instanceof Element
+      && target.closest(".excalidraw__canvas")
+    ) {
+      const hitElement = findNonFrameElementAtScenePoint(allElements, sceneX, sceneY, zoom);
+      if (!hitElement) {
+        event.preventDefault();
+        event.stopPropagation();
+        void insertNoteAt(sceneX, sceneY);
+      }
     }
-    if (!readCanvasCodeBlock(element)) return;
-    if (!codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    controller.setSelection({ selectedElementId: element.id });
-    setEditingCodeBlockId(element.id);
   }, [
     apiRef,
     canCreateNote,

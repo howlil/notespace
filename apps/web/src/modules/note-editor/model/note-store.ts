@@ -2,11 +2,24 @@ import type { Note } from "../../../platform/api/note-api";
 import {
   areNoteDocumentsEqual,
   emptyNoteDocument,
+  noteFirstLine,
   type NoteDocument,
 } from "../../../entities/note.ts";
 import { ensureNoteDocument } from "./note-markdown-codec.ts";
 
 export { areNoteDocumentsEqual };
+
+export const NOTE_SYNC_CHANNEL_NAME = "notespace-note-sync";
+
+export type NoteSyncBroadcastMessage = {
+  type: "note-updated";
+  noteId: string;
+  revision: number;
+  document: NoteDocument;
+  updatedAt: string;
+  label: string;
+  tabId: string;
+};
 
 export type NoteSaveState = "saved" | "pending" | "saving" | "error" | "conflict";
 export type NoteSaveStatus = { state: NoteSaveState; message?: string; recover?: () => Promise<void> };
@@ -54,6 +67,12 @@ export type CanvasNoteStoreDeps = {
   debounceMs?: number;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Enables same-browser cross-tab sync via BroadcastChannel (defaults to true when available). */
+  broadcastSync?: boolean;
+  /** Optional channel name override (defaults to `notespace-note-sync`). */
+  broadcastChannelName?: string;
+  /** Optional unique identifier for this tab/store instance. */
+  tabId?: string;
 };
 
 export type CanvasNoteStore = {
@@ -86,6 +105,10 @@ export type CanvasNoteStore = {
   queue: (noteId: string, document: NoteDocument, options?: { sourceId?: string }) => void;
   flush: (noteId: string) => Promise<void>;
   flushAll: () => Promise<void>;
+  /** Re-opens cross-tab BroadcastChannel sync if previously disposed. */
+  reconnectSync: () => void;
+  /** Closes cross-tab BroadcastChannel sync resources. */
+  dispose: () => void;
 };
 
 type PendingSave = { document?: NoteDocument; revision: number; timer?: unknown; inFlight?: Promise<void> };
@@ -122,10 +145,40 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+let nextTabSeq = 0;
+
+function generateTabId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  nextTabSeq += 1;
+  return `tab-${Date.now()}-${nextTabSeq}`;
+}
+
+function isNoteSyncBroadcastMessage(data: unknown): data is NoteSyncBroadcastMessage {
+  if (typeof data !== "object" || data === null) return false;
+  const msg = data as Partial<NoteSyncBroadcastMessage>;
+  return (
+    msg.type === "note-updated"
+    && typeof msg.noteId === "string"
+    && msg.noteId.length > 0
+    && typeof msg.revision === "number"
+    && Number.isFinite(msg.revision)
+    && typeof msg.tabId === "string"
+    && msg.tabId.length > 0
+    && typeof msg.document === "object"
+    && msg.document !== null
+  );
+}
+
 export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStore {
   const debounceMs = deps.debounceMs ?? 350;
   const setTimer = deps.setTimer ?? ((callback: () => void, ms: number) => globalThis.setTimeout(callback, ms));
   const clearTimer = deps.clearTimer ?? ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const broadcastEnabled = deps.broadcastSync !== false;
+  const broadcastChannelName = deps.broadcastChannelName ?? NOTE_SYNC_CHANNEL_NAME;
+  const tabId = deps.tabId ?? generateTabId();
+  let syncChannel: BroadcastChannel | null = null;
   const listeners = new Set<() => void>();
   const externalUpdateListeners = new Set<(event: NoteExternalUpdateEvent) => void>();
   if (deps.onExternalUpdate) {
@@ -139,6 +192,25 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
   let entries: Record<string, CanvasNoteEntry> = {};
   let conflicts: Record<string, Note> = {};
   let snapshot: CanvasNoteStoreSnapshot = { entries, saves: {}, conflicts, save: { state: "saved" } };
+
+  const broadcastNoteUpdated = (saved: Note) => {
+    if (!syncChannel) return;
+    const normalized = normalizeStoreNote(saved);
+    const message: NoteSyncBroadcastMessage = {
+      type: "note-updated",
+      noteId: normalized.id,
+      revision: normalized.revision,
+      document: normalized.document,
+      updatedAt: normalized.updatedAt,
+      label: noteFirstLine(normalized.document).trim() || "Untitled card",
+      tabId,
+    };
+    try {
+      syncChannel.postMessage(message);
+    } catch {
+      // Channel may be closed or unavailable in restricted contexts.
+    }
+  };
 
   const publish = () => {
     const next = aggregateSaveStatus(saveStates.values());
@@ -249,9 +321,13 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
         const document = entry.document;
         entry.document = undefined;
         try {
+          const previousRevision = entry.revision;
           const saved = await deps.updateNote(noteId, document, entry.revision);
           entry.revision = saved.revision;
           acknowledge(noteId, saved, entry.document, document);
+          if (saved.revision > previousRevision) {
+            broadcastNoteUpdated(saved);
+          }
         } catch (error) {
           entry.document ??= document;
           throw error;
@@ -283,6 +359,9 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       if (entry.document === document) entry.document = undefined;
       clearConflict(noteId);
       acknowledge(noteId, saved, entry.document, document);
+      if (saved.revision > latest.revision) {
+        broadcastNoteUpdated(saved);
+      }
     } catch (error) {
       reportFailure(noteId, error, "Could not save your local draft over the server version.");
       throw error;
@@ -328,6 +407,76 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
     publish();
     emitExternalUpdate(normalized, "replace");
   }
+
+  const handleBroadcastMessage = (event: MessageEvent<unknown>) => {
+    const msg = event.data;
+    if (!isNoteSyncBroadcastMessage(msg) || msg.tabId === tabId) return;
+    const current = entries[msg.noteId];
+    if (!current || (current.status !== "ready" && current.status !== "trashed")) return;
+    if (msg.revision <= current.note.revision) return;
+
+    const remoteNote = normalizeStoreNote({
+      ...current.note,
+      revision: msg.revision,
+      document: msg.document,
+      updatedAt: typeof msg.updatedAt === "string" && msg.updatedAt ? msg.updatedAt : current.note.updatedAt,
+      deletedAt: undefined,
+    });
+
+    const pendingEntry = pending.get(msg.noteId);
+    const saveStatus = saveStates.get(msg.noteId)?.state;
+    const hasLocalDirty = Boolean(
+      (pendingEntry && (pendingEntry.document !== undefined || pendingEntry.timer !== undefined || pendingEntry.inFlight !== undefined))
+      || saveStatus === "pending"
+      || saveStatus === "saving"
+      || saveStatus === "conflict"
+      || saveStatus === "error",
+    );
+
+    if (!hasLocalDirty) {
+      replaceFromServer(remoteNote);
+      return;
+    }
+
+    // Cancel pending auto-save timer so local draft is preserved for explicit user resolution.
+    if (pendingEntry?.timer !== undefined) {
+      clearTimer(pendingEntry.timer);
+      pendingEntry.timer = undefined;
+    }
+    conflicts = { ...conflicts, [msg.noteId]: remoteNote };
+    reportSave(msg.noteId, {
+      state: "conflict",
+      message: "Edited elsewhere — server version is newer.",
+      recover: () => resolveConflictKeepLocal(msg.noteId),
+    });
+    publish();
+  };
+
+  const connectSync = () => {
+    if (!broadcastEnabled || syncChannel || typeof BroadcastChannel === "undefined") return;
+    try {
+      const channel = new BroadcastChannel(broadcastChannelName);
+      channel.onmessage = handleBroadcastMessage;
+      // Node only (no-op in browsers): an open channel must not keep the test runner alive.
+      (channel as { unref?: () => void }).unref?.();
+      syncChannel = channel;
+    } catch {
+      syncChannel = null;
+    }
+  };
+
+  const dispose = () => {
+    if (!syncChannel) return;
+    try {
+      syncChannel.onmessage = null;
+      syncChannel.close();
+    } catch {
+      // Ignore close errors.
+    }
+    syncChannel = null;
+  };
+
+  connectSync();
 
   return {
     subscribe(listener) {
@@ -508,5 +657,7 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
     async flushAll() {
       await Promise.all([...pending.keys()].map((noteId) => flush(noteId)));
     },
+    reconnectSync: connectSync,
+    dispose,
   };
 }

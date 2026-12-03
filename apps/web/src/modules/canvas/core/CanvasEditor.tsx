@@ -20,12 +20,14 @@ import { useRouter } from "@tanstack/react-router";
 import "@excalidraw/excalidraw/index.css";
 import type { Snapshot } from "../../../entities/workspace";
 import {
+  collectKnownNoteInstanceIds,
   emptyNoteDocument,
   noteFirstLine,
   readCanvasNoteReference,
   withCanvasNoteReference,
   type NoteDocument,
   type NoteHighlightTone,
+  type PendingNoteCopy,
 } from "../../../entities/note";
 import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
 import {
@@ -49,8 +51,9 @@ import { createWorkspace, deleteWorkspace, updateWorkspaceCanvas } from "../../.
 import { loadImageAsset, storeImageAsset } from "../../../platform/assets/image-store";
 import { notifyLibraryChanged } from "../../../platform/api/library-invalidation";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
-import { hasActiveOverlay, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
+import { hasActiveOverlay, isFocusedInCanvasSurface, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import { DEFAULT_THEME_PALETTE, paletteCanvasColor, type ThemePalette } from "../../../shared/ui/theme/theme-model";
+import type { ExternalStore } from "../../../shared/lib/store";
 import { useStore } from "../../../shared/lib/use-store";
 import {
   extractSourceLocationFromMarkdown,
@@ -102,6 +105,8 @@ import {
 import { createCanvasController, isOverlayBlockingCanvas, type CanvasController } from "./canvas-controller";
 import { CanvasControllerProvider } from "./CanvasControllerContext";
 import { CANVAS_RESIZE_ADAPTERS, decorateDirectionalSpawnWithPlugins } from "./canvas-object-registry";
+import { isCanvasSearchBlockedTarget } from "./canvas-shortcuts";
+import { createSpatialUndoTimeline } from "./spatial-undo-timeline";
 import { stripMigratedMindmapElements, useCanvasExcalidrawBridge } from "./use-canvas-excalidraw-bridge";
 import { useCanvasExportBridge } from "./use-canvas-export-bridge";
 import { useCanvasSurfaceEvents } from "./use-canvas-surface-events";
@@ -114,6 +119,7 @@ import type { ToolbarTool } from "../chrome/canvas-tool-catalog";
 import { CanvasViewControls } from "../chrome/CanvasViewControls";
 import { CanvasViewportBar } from "../chrome/CanvasViewportBar";
 import {
+  computeSceneBounds,
   isViewportEmptyOfElements,
   loadCanvasDisplayPrefs,
   saveCanvasDisplayPrefs,
@@ -135,16 +141,24 @@ import {
 import { useCanvasDiagramCommands } from "../objects/diagram/use-canvas-diagram-commands";
 import { type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
 import { CanvasFlowchartHandles } from "../objects/flowchart/CanvasFlowchartHandles";
-import { useCanvasFlowchart } from "../objects/flowchart/use-canvas-flowchart";
+import {
+  activeDirectionFromFlowchartState,
+  useCanvasFlowchart,
+  type CanvasFlowchartOverlayState,
+} from "../objects/flowchart/use-canvas-flowchart";
 import {
   NoteCardContextMenu,
   NoteCardsBatchContextMenu,
   type CanvasContextMenuNoteProps,
 } from "../objects/note-card/NoteCardContextMenu";
 import { NOTE_CARD_MIN_HEIGHT } from "../objects/note-card/model/note-card-layout";
-import { useCanvasNotes } from "../objects/note-card/use-canvas-notes";
+import { useCanvasNotes, type RemovedNoteBundle } from "../objects/note-card/use-canvas-notes";
 import { useCanvasSections } from "../objects/frame/use-canvas-sections";
-import { buildWorkspaceOutlineTree } from "../objects/frame/section-model";
+import {
+  buildWorkspaceOutlineTree,
+  computeAutoGrownSectionUpdates,
+  type WorkspaceOutlineSection,
+} from "../objects/frame/section-model";
 import { withConnectionLabelData } from "../objects/connection/model/connection-model";
 
 const canvasUIOptions = {
@@ -202,12 +216,15 @@ export type CanvasMindmapFromHighlightsInput = {
   groupBy?: "page" | "color" | "flat";
 };
 
+export type CanvasOutlineSection = {
+  elementId: string;
+  label: string;
+  children: CanvasOutlineItem[];
+  childrenSections?: CanvasOutlineSection[];
+};
+
 export type CanvasOutlineTree = {
-  sections: Array<{
-    elementId: string;
-    label: string;
-    children: CanvasOutlineItem[];
-  }>;
+  sections: CanvasOutlineSection[];
   ungrouped: CanvasOutlineItem[];
 };
 
@@ -252,27 +269,86 @@ type CanvasEditorProps = {
   onRegisterCanvasExport?: (read: () => string) => (() => void) | void;
 };
 
+function flattenOutlineSection(section: WorkspaceOutlineSection): CanvasOutlineItem[] {
+  const items: CanvasOutlineItem[] = [
+    { elementId: section.elementId, label: section.label, kind: "frame" },
+    ...section.children,
+  ];
+  if (section.childrenSections) {
+    for (const child of section.childrenSections) {
+      items.push(...flattenOutlineSection(child));
+    }
+  }
+  return items;
+}
+
+function CanvasFlowchartHandlesOverlay({
+  overlayStore,
+  blocked,
+  previewDirection,
+  onPreviewStart,
+  onPreviewCancel,
+  onCommit,
+}: {
+  overlayStore: ExternalStore<CanvasFlowchartOverlayState>;
+  blocked: boolean;
+  previewDirection: DirectionalSpawnDirection | null;
+  onPreviewStart: (direction: DirectionalSpawnDirection) => void;
+  onPreviewCancel: () => void;
+  onCommit: (direction: DirectionalSpawnDirection) => void;
+}) {
+  const state = useStore(overlayStore);
+  const activeDirection = activeDirectionFromFlowchartState(state);
+  return (
+    <CanvasFlowchartHandles
+      anchor={blocked ? null : state.anchor}
+      activeDirection={blocked ? null : activeDirection}
+      previewDirection={previewDirection}
+      onPreviewStart={onPreviewStart}
+      onPreviewCancel={onPreviewCancel}
+      onCommit={onCommit}
+    />
+  );
+}
+
 function CanvasViewportChrome({
   controller,
   api,
   elements,
+  mindmaps,
   surfaceSize,
   minimapOpen,
   fullMode,
   onAction,
+  onZoomToFit,
   onToggleFullMode,
 }: {
   controller: CanvasController;
   api: ExcalidrawImperativeAPI | null;
   elements: readonly OrderedExcalidrawElement[];
+  mindmaps: readonly NativeMindmap[];
   surfaceSize: { width: number; height: number };
   minimapOpen: boolean;
   fullMode: boolean;
   onAction: (name: CanvasRuntimeActionName) => void;
+  onZoomToFit: () => void;
   onToggleFullMode?: () => void;
 }) {
   const viewport = useStore(controller.viewport);
-  const showBackToContent = isViewportEmptyOfElements(elements, viewport, surfaceSize);
+  const mindmapBounds = useMemo(
+    () =>
+      mindmaps.map((mm) => {
+        const layout = computeNativeMindmapLayout(mm);
+        return {
+          x: layout.bounds.minX,
+          y: layout.bounds.minY,
+          width: Math.max(1, layout.bounds.width),
+          height: Math.max(1, layout.bounds.height),
+        };
+      }),
+    [mindmaps],
+  );
+  const showBackToContent = isViewportEmptyOfElements(elements, viewport, surfaceSize, mindmapBounds);
   const narrowCanvas = surfaceSize.width > 0 && surfaceSize.width <= 680;
   return (
     <>
@@ -280,6 +356,7 @@ function CanvasViewportChrome({
         open={minimapOpen}
         api={api}
         elements={elements}
+        mindmaps={mindmaps}
         viewport={viewport}
         surfaceSize={surfaceSize}
         narrowCanvas={narrowCanvas}
@@ -291,6 +368,7 @@ function CanvasViewportChrome({
         narrowCanvas={narrowCanvas}
         showBackToContent={showBackToContent}
         onAction={onAction}
+        onZoomToFit={onZoomToFit}
         onToggleFullMode={onToggleFullMode}
       />
     </>
@@ -328,10 +406,19 @@ export default function CanvasEditor({
     delete data.files;
     delete data[DIAGRAM_DATA_KEY];
     delete data[NATIVE_MINDMAP_STORAGE_KEY];
+    const savedAppState = initial.data.appState && typeof initial.data.appState === "object"
+      ? (initial.data.appState as Record<string, unknown>)
+      : {};
     return {
       excalidrawInitialData: {
         ...data,
-        appState: { viewBackgroundColor: defaultCanvasBg, ...(initial.data.appState as object) },
+        appState: {
+          viewBackgroundColor: defaultCanvasBg,
+          ...savedAppState,
+          objectsSnapModeEnabled: typeof savedAppState.objectsSnapModeEnabled === "boolean"
+            ? savedAppState.objectsSnapModeEnabled
+            : true,
+        },
         files: {},
       } as ExcalidrawInitialDataState,
       elements: cleanElements,
@@ -401,7 +488,10 @@ export default function CanvasEditor({
 
   const codeGeometryRef = useRef(captureObjectGeometryMap(sceneState.elements, CANVAS_RESIZE_ADAPTERS));
   const expectedAutoFitHeightRef = useRef(new Map<string, number>());
-  const nativeNoteCopiesRef = useRef<((elements: readonly OrderedExcalidrawElement[], state: AppState, copyIds: string[]) => void) | null>(null);
+  const knownNoteInstanceIdsRef = useRef<Set<string>>(collectKnownNoteInstanceIds(initialScene.elements));
+  const spatialUndoTimelineRef = useRef(createSpatialUndoTimeline<RemovedNoteBundle>(100));
+  const isReplayingSpatialHistoryRef = useRef(false);
+  const nativeNoteCopiesRef = useRef<((elements: readonly OrderedExcalidrawElement[], state: AppState, pendingCopies: readonly PendingNoteCopy[]) => void) | null>(null);
   const lastContextPointRef = useRef<{ x: number; y: number } | null>(null);
   const diagramAnchorRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -473,8 +563,7 @@ export default function CanvasEditor({
   }, []);
 
   const {
-    anchor: flowchartAnchor,
-    activeDirection: flowchartActiveDirection,
+    overlayStore: flowchartOverlayStore,
     previewDirection: flowchartPreviewDirection,
     trackPointer: trackFlowchartPointer,
     clearHover: clearFlowchartHover,
@@ -543,6 +632,11 @@ export default function CanvasEditor({
     }
   }, [showToast]);
 
+  const handleCanvasHistoryCommit = useCallback(() => {
+    if (isReplayingSpatialHistoryRef.current) return;
+    spatialUndoTimelineRef.current.push({ kind: "canvas", id: crypto.randomUUID() });
+  }, []);
+
   const { onInitialize, changed, emitSnapshot, publishPeerSnapshot } = useCanvasExcalidrawBridge({
     controller,
     initial,
@@ -554,6 +648,7 @@ export default function CanvasEditor({
     lastContextPointRef,
     codeGeometryRef,
     expectedAutoFitHeightRef,
+    knownNoteInstanceIdsRef,
     lastRef: last,
     lastExternalSceneRef: lastExternalScene,
     diagramsRef,
@@ -569,6 +664,7 @@ export default function CanvasEditor({
     restoreLocalFiles,
     persistCanvasFiles,
     reportCanvasAssetError,
+    onCanvasHistoryCommit: handleCanvasHistoryCommit,
     onChange,
   });
 
@@ -579,6 +675,9 @@ export default function CanvasEditor({
   const commitMindmaps = useCallback((next: NativeMindmap[], options?: { recordHistory?: boolean }) => {
     if (options?.recordHistory !== false) {
       mindmapHistoryRef.current = pushHistory(mindmapHistoryRef.current, next);
+      if (!isReplayingSpatialHistoryRef.current) {
+        spatialUndoTimelineRef.current.push({ kind: "mindmap", id: crypto.randomUUID() });
+      }
     } else {
       mindmapHistoryRef.current = { ...mindmapHistoryRef.current, present: next };
     }
@@ -980,6 +1079,8 @@ export default function CanvasEditor({
     fitSectionToContent,
     tidySection,
     ungroupSection,
+    cascadeMovedSections,
+    autoGrowSectionsForElements,
     syncElementFrameMembership,
     insertWorkspaceShortcut,
     turnSectionIntoSubWorkspace,
@@ -1045,6 +1146,19 @@ export default function CanvasEditor({
     return () => window.clearTimeout(timer);
   }, [highlightedBlock]);
 
+  const handleNoteRemovedForTimeline = useCallback((bundle: RemovedNoteBundle, entryId: string) => {
+    if (isReplayingSpatialHistoryRef.current) return;
+    spatialUndoTimelineRef.current.push({ kind: "note-remove", id: entryId, payload: bundle });
+  }, []);
+
+  const handleNoteRestoredFromToast = useCallback((entryId: string) => {
+    spatialUndoTimelineRef.current.consumeUndoById(entryId);
+  }, []);
+
+  const handleNoteMovedFromStrip = useCallback((elementId: string) => {
+    syncElementFrameMembership([elementId]);
+  }, [syncElementFrameMembership]);
+
   const {
     noteActivationPoint,
     startNoteEditing,
@@ -1054,6 +1168,8 @@ export default function CanvasEditor({
     spawnConnectedNote,
     placeLinkedNote,
     deleteSelectedNote,
+    removeNotesByElementIds,
+    restoreRemovedNotes,
     removeMissingNote,
     duplicateSelectedNote,
     toggleFoldNote,
@@ -1063,6 +1179,7 @@ export default function CanvasEditor({
     setNoteShape,
     fitNoteContent,
     resizeNote,
+    moveNote,
     resolveNativeNoteCopies,
     registerNoteFlush,
     flushNotes,
@@ -1077,6 +1194,7 @@ export default function CanvasEditor({
     onPublishPeerSnapshot: publishPeerSnapshotWithMindmaps,
     diagramsRef,
     expectedAutoFitHeightRef,
+    knownNoteInstanceIdsRef,
     lastRef: last,
     lastExternalSceneRef: lastExternalScene,
     sceneElements: sceneState.elements,
@@ -1088,6 +1206,9 @@ export default function CanvasEditor({
     onCreateNote: createNoteWithMindmaps,
     onDeleteNoteInstance: deleteNoteInstanceWithMindmaps,
     onFocusNote: focusNoteOnCanvas,
+    onNoteRemoved: handleNoteRemovedForTimeline,
+    onNoteRestoredFromToast: handleNoteRestoredFromToast,
+    onNoteMoved: handleNoteMovedFromStrip,
     setSceneElements,
     setOverlayElements,
     setHasElements,
@@ -1101,6 +1222,119 @@ export default function CanvasEditor({
   nativeNoteCopiesRef.current = resolveNativeNoteCopies;
   spawnedNoteRef.current = spawnConnectedNote;
 
+  const handleSpatialUndo = useCallback((): boolean => {
+    const timeline = spatialUndoTimelineRef.current;
+    const top = timeline.peekUndo();
+    if (!top) return false;
+    timeline.undo();
+    if (top.kind === "note-remove") {
+      isReplayingSpatialHistoryRef.current = true;
+      void restoreRemovedNotes(top.payload).finally(() => {
+        isReplayingSpatialHistoryRef.current = false;
+      });
+      return true;
+    }
+    if (top.kind === "mindmap") {
+      isReplayingSpatialHistoryRef.current = true;
+      try {
+        handleMindmapUndo();
+      } finally {
+        isReplayingSpatialHistoryRef.current = false;
+      }
+      return true;
+    }
+    const value = api.current;
+    if (!value) return false;
+    isReplayingSpatialHistoryRef.current = true;
+    executeNativeAction(value, "undo");
+    window.setTimeout(() => {
+      isReplayingSpatialHistoryRef.current = false;
+    }, 0);
+    return true;
+  }, [handleMindmapUndo, restoreRemovedNotes]);
+
+  const handleSpatialRedo = useCallback((): boolean => {
+    const timeline = spatialUndoTimelineRef.current;
+    const top = timeline.peekRedo();
+    if (!top) return false;
+    timeline.redo();
+    if (top.kind === "note-remove") {
+      const targetIds = top.payload.restoredElementIds ?? [];
+      if (targetIds.length > 0) {
+        isReplayingSpatialHistoryRef.current = true;
+        removeNotesByElementIds(targetIds, { pushHistory: false, showUndoToast: false });
+        window.setTimeout(() => {
+          isReplayingSpatialHistoryRef.current = false;
+        }, 0);
+      }
+      return true;
+    }
+    if (top.kind === "mindmap") {
+      isReplayingSpatialHistoryRef.current = true;
+      try {
+        handleMindmapRedo();
+      } finally {
+        isReplayingSpatialHistoryRef.current = false;
+      }
+      return true;
+    }
+    const value = api.current;
+    if (!value) return false;
+    isReplayingSpatialHistoryRef.current = true;
+    executeNativeAction(value, "redo");
+    window.setTimeout(() => {
+      isReplayingSpatialHistoryRef.current = false;
+    }, 0);
+    return true;
+  }, [handleMindmapRedo, removeNotesByElementIds]);
+
+  const handleZoomToFitAll = useCallback(() => {
+    const value = api.current;
+    if (!value) return;
+    const elements = value.getSceneElements();
+    const mindmaps = mindmapsRef.current;
+    if (mindmaps.length === 0) {
+      const scrollApi = value as ExcalidrawImperativeAPI & {
+        scrollToContent?: (target?: unknown, opts?: { fitToContent?: boolean; animate?: boolean }) => void;
+      };
+      if (scrollApi.scrollToContent) {
+        scrollApi.scrollToContent(undefined, { fitToContent: true, animate: true });
+        return;
+      }
+      executeNativeAction(value, "zoomToFit");
+      return;
+    }
+    const mindmapBounds = mindmaps.map((mm) => {
+      const layout = computeNativeMindmapLayout(mm, { resolveCardPreview: resolveMindmapCardPreview });
+      return {
+        x: layout.bounds.minX,
+        y: layout.bounds.minY,
+        width: Math.max(1, layout.bounds.width),
+        height: Math.max(1, layout.bounds.height),
+      };
+    });
+    const combined = computeSceneBounds(elements, mindmapBounds);
+    if (!combined) return;
+    const state = value.getAppState();
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    const viewW = rect?.width || state.width || 900;
+    const viewH = rect?.height || state.height || 600;
+    const padding = 64;
+    const availW = Math.max(64, viewW - padding * 2);
+    const availH = Math.max(64, viewH - padding * 2);
+    const fitZoom = Math.min(1, Math.max(0.1, Math.min(availW / Math.max(1, combined.width), availH / Math.max(1, combined.height))));
+    const centerX = (combined.minX + combined.maxX) / 2;
+    const centerY = (combined.minY + combined.maxY) / 2;
+    value.updateScene({
+      appState: {
+        zoom: { value: fitZoom as AppState["zoom"]["value"] },
+        scrollX: viewW / (2 * fitZoom) - centerX,
+        scrollY: viewH / (2 * fitZoom) - centerY,
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  }, [resolveMindmapCardPreview]);
+
   useEffect(() => onRegisterAuthoringFlush?.(async () => {
     await flushPendingAssets();
     await flushNotes();
@@ -1113,6 +1347,10 @@ export default function CanvasEditor({
     if (!value) return;
     if (name === "deleteSelectedElements" && deleteSelectedNote()) return;
     if (name === "duplicateSelection" && duplicateSelectedNote()) return;
+    if (name === "zoomToFit") {
+      handleZoomToFitAll();
+      return;
+    }
     if (name === "copyAsPng" || name === "copyAsSvg") {
       if (runImageExportActionRef.current?.(name)) return;
     }
@@ -1133,7 +1371,7 @@ export default function CanvasEditor({
     }
     if (executeNativeAction(value, name)) return;
     showToast({ kind: "error", message: `Canvas action “${name}” is not available in this Excalidraw build.` });
-  }, [deleteSelectedNote, duplicateSelectedNote, showToast]);
+  }, [deleteSelectedNote, duplicateSelectedNote, handleZoomToFitAll, showToast]);
 
   const {
     codeBlockViews,
@@ -1351,7 +1589,7 @@ export default function CanvasEditor({
   }, [commitMindmaps, mode, onRegisterMindmapFromHighlights, panToMindmapNode, sceneState.viewModeEnabled, showToast]);
 
   useEffect(() => {
-    if (!onOutlineChange) return;
+    if (!onOutlineChange || selectionState.isManipulating) return;
     const readNoteTitle = (noteId: string) => {
       const doc = noteStore?.readDocument(noteId);
       return (doc ? noteFirstLine(doc) : "") || "Untitled Note";
@@ -1371,10 +1609,7 @@ export default function CanvasEditor({
         nativeMindmaps,
       );
       const items: CanvasOutlineItem[] = [
-        ...tree.sections.flatMap((section) => [
-          { elementId: section.elementId, label: section.label, kind: "frame" as const },
-          ...section.children,
-        ]),
+        ...tree.sections.flatMap((section) => flattenOutlineSection(section)),
         ...tree.ungrouped,
       ];
       onOutlineChange(items, tree);
@@ -1390,7 +1625,15 @@ export default function CanvasEditor({
       lastTitlesSignature = nextTitlesSignature;
       emitOutline();
     });
-  }, [currentCanvasNoteIds, nativeMindmaps, noteStore, onOutlineChange, sceneState.elements, workspaceTitles]);
+  }, [
+    currentCanvasNoteIds,
+    nativeMindmaps,
+    noteStore,
+    onOutlineChange,
+    sceneState.elements,
+    selectionState.isManipulating,
+    workspaceTitles,
+  ]);
 
   const selectedNoteElement = selectionState.selectedElementCount === 1
     ? sceneState.elements.find((element) => element.id === selectionState.selectedElementId && !element.isDeleted)
@@ -1595,14 +1838,17 @@ export default function CanvasEditor({
       }
 
       const converted = convertToExcalidrawElements(skeletons) as OrderedExcalidrawElement[];
-      const placedElements = converted.map((el, idx) =>
-        newElementWith(el, {
+      const placedElements = converted.map((el, idx) => {
+        const instanceId = crypto.randomUUID();
+        knownNoteInstanceIdsRef.current.add(instanceId);
+        return newElementWith(el, {
           customData: withCanvasNoteReference(el.customData, {
             noteId: journalIds[idx]!,
-            instanceId: crypto.randomUUID(),
+            instanceId,
+            workspaceId,
           }),
-        }),
-      );
+        });
+      });
 
       const nextElements = [
         ...value.getSceneElementsIncludingDeleted(),
@@ -1637,6 +1883,7 @@ export default function CanvasEditor({
     setSceneElements,
     showToast,
     updateToast,
+    workspaceId,
   ]);
 
   const commitArrowLabel = useCallback((arrowId: string, label: string) => {
@@ -1806,7 +2053,7 @@ export default function CanvasEditor({
   }, [resolveMindmapCardPreview]);
 
   const prevManipulatingRef = useRef(false);
-  const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const preDragPositionsRef = useRef<Map<string, { x: number; y: number; width: number; height: number }>>(new Map());
 
   useEffect(() => {
     if (mode === "map") return;
@@ -1815,9 +2062,9 @@ export default function CanvasEditor({
     prevManipulatingRef.current = isManipulating;
 
     if (!wasManipulating && isManipulating) {
-      const map = new Map<string, { x: number; y: number }>();
+      const map = new Map<string, { x: number; y: number; width: number; height: number }>();
       for (const el of sceneState.elements) {
-        if (!el.isDeleted) map.set(el.id, { x: el.x, y: el.y });
+        if (!el.isDeleted) map.set(el.id, { x: el.x, y: el.y, width: el.width, height: el.height });
       }
       preDragPositionsRef.current = map;
       return;
@@ -1841,13 +2088,19 @@ export default function CanvasEditor({
 
     if (wasManipulating && !isManipulating) {
       setExternalMindmapDropTarget(null);
+      // First cascade any moved parent sections to their nested child sections and child members.
+      cascadeMovedSections(preDragPositionsRef.current);
+
       const movedIds: string[] = [];
+      const resizedIds: string[] = [];
       for (const el of sceneState.elements) {
         if (el.isDeleted) continue;
         const prev = preDragPositionsRef.current.get(el.id);
-        if (prev && (Math.abs(prev.x - el.x) > 1 || Math.abs(prev.y - el.y) > 1)) {
-          movedIds.push(el.id);
-        }
+        if (!prev) continue;
+        const moved = Math.abs(prev.x - el.x) > 1 || Math.abs(prev.y - el.y) > 1;
+        const resized = Math.abs(prev.width - el.width) > 1 || Math.abs(prev.height - el.height) > 1;
+        if (moved) movedIds.push(el.id);
+        else if (resized) resizedIds.push(el.id);
       }
       if (movedIds.length === 1 && mindmapsRef.current.length > 0) {
         const movedEl = sceneState.elements.find((el) => el.id === movedIds[0] && !el.isDeleted);
@@ -1883,8 +2136,13 @@ export default function CanvasEditor({
       if (movedIds.length > 0) {
         syncElementFrameMembership(movedIds);
       }
+      if (resizedIds.length > 0) {
+        autoGrowSectionsForElements(resizedIds);
+      }
     }
   }, [
+    autoGrowSectionsForElements,
+    cascadeMovedSections,
     commitMindmaps,
     findMindmapNodeAtScenePoint,
     handleSelectMindmapNode,
@@ -1903,7 +2161,7 @@ export default function CanvasEditor({
     const value = api.current;
     if (!value) return;
     const all = value.getSceneElementsIncludingDeleted();
-    const next = all.map((el) => {
+    let next = all.map((el) => {
       if (el.id !== elementId) return el;
       const ref = readCanvasNoteReference(el);
       if (!ref) return el;
@@ -1917,6 +2175,13 @@ export default function CanvasEditor({
         }),
       });
     }) as OrderedExcalidrawElement[];
+    const growthUpdates = computeAutoGrownSectionUpdates(next, [elementId], 28);
+    if (growthUpdates.size > 0) {
+      next = next.map((el) => {
+        const nextBounds = growthUpdates.get(el.id);
+        return nextBounds ? newElementWith(el, nextBounds) : el;
+      }) as OrderedExcalidrawElement[];
+    }
     value.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
     setSceneElements(next);
     emitSectionSnapshot(next, value.getAppState());
@@ -1940,14 +2205,46 @@ export default function CanvasEditor({
       if (isTextInputTarget(event.target) || editingNoteElementId || editingCodeBlockId || editingMindmapNodeId || editingArrowId) {
         return;
       }
-      const isViewMode = Boolean(canvasApi?.getAppState().viewModeEnabled);
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") {
-        event.preventDefault();
-        event.stopPropagation();
-        setSearchDialogOpen(true);
+      if (!isFocusedInCanvasSurface(event.target)) return;
+
+      const appState = canvasApi?.getAppState() as (AppState & { editingLinearElement?: unknown }) | undefined;
+      if (appState?.editingTextElement || appState?.editingLinearElement || appState?.openDialog) return;
+      const isViewMode = Boolean(appState?.viewModeEnabled);
+      const lowerKey = event.key.toLowerCase();
+      const mod = event.ctrlKey || event.metaKey;
+
+      // Unified chronological Spatial Undo/Redo across Canvas + Mindmap + Note removal.
+      if (!isViewMode && mod && !event.altKey && lowerKey === "z") {
+        if (event.shiftKey) {
+          if (handleSpatialRedo()) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        } else if (handleSpatialUndo()) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
         return;
       }
-      if (!isViewMode && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "g") {
+      if (!isViewMode && mod && !event.altKey && !event.shiftKey && lowerKey === "y") {
+        if (handleSpatialRedo()) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
+
+      // Whiteboard search: Ctrl/Cmd+F (when not in BlockNoteEditor / PDF reader) and Ctrl/Cmd+P alias.
+      if (mod && !event.altKey && !event.shiftKey && (lowerKey === "f" || lowerKey === "p")) {
+        if (!isCanvasSearchBlockedTarget(event.target)) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearchDialogOpen(true);
+          return;
+        }
+      }
+
+      if (!isViewMode && mod && event.shiftKey && !event.altKey && lowerKey === "g") {
         if (selectionState.selectedElementCount >= 1) {
           event.preventDefault();
           event.stopPropagation();
@@ -1960,17 +2257,16 @@ export default function CanvasEditor({
         && document.activeElement instanceof Element
         && document.activeElement.closest("[data-mindmap-canvas-mode]"),
       );
-      if (!isViewMode && !mindmapNodeHasFocus && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-        const key = event.key.toLowerCase();
-        if (key === "c") {
+      if (!isViewMode && !mindmapNodeHasFocus && !mod && !event.altKey && !event.shiftKey) {
+        if (lowerKey === "c") {
           canvasApi?.setActiveTool({ type: "arrow" });
           return;
         }
-        if (key === "g") {
+        if (lowerKey === "g" || lowerKey === "f") {
           canvasApi?.setActiveTool({ type: "frame" });
           return;
         }
-        if (key === "m") {
+        if (lowerKey === "m") {
           event.preventDefault();
           insertNativeMindmap();
           return;
@@ -1984,43 +2280,38 @@ export default function CanvasEditor({
 
       const noteRef = readCanvasNoteReference(selectedEl);
       if (noteRef) {
-        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.altKey && !event.shiftKey) {
-          event.preventDefault();
-          event.stopPropagation();
-          toggleFoldNote(selectedEl.id, noteRef);
-          return;
-        }
-        if (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        if (event.key === "Enter" && event.altKey && !mod && !event.shiftKey) {
           event.preventDefault();
           event.stopPropagation();
           onOpenInSideCards?.(noteRef.noteId);
           return;
         }
-        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey) {
+        if (event.key === "Enter" && mod && event.shiftKey && !event.altKey) {
           event.preventDefault();
           event.stopPropagation();
           handleOpenNoteFullPage(noteRef.noteId);
           return;
         }
-        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+        if (event.key === "Enter" && mod && !event.altKey && !event.shiftKey) {
           event.preventDefault();
           event.stopPropagation();
           onOpenInSideCards?.(noteRef.noteId);
           return;
         }
-        if (!isViewMode && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.key === "Delete" || event.key === "Backspace")) {
+        if (!isViewMode && mod && !event.altKey && !event.shiftKey && (event.key === "Delete" || event.key === "Backspace")) {
           event.preventDefault();
           event.stopPropagation();
           setTrashNoteId(noteRef.noteId);
           return;
         }
-        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "l") {
+        if (mod && !event.altKey && !event.shiftKey && lowerKey === "l") {
           event.preventDefault();
           event.stopPropagation();
           copyCardLink(noteRef.noteId);
           return;
         }
-        if ((event.ctrlKey || event.metaKey || event.altKey) && event.shiftKey && event.key.toLowerCase() === "i") {
+        // Keep Alt+Shift+I unhijacked for RightDockPanel; only bind Ctrl/Cmd+Shift+I here.
+        if (mod && !event.altKey && event.shiftKey && lowerKey === "i") {
           event.preventDefault();
           event.stopPropagation();
           onOpenNoteInfo?.(noteRef.noteId);
@@ -2028,7 +2319,7 @@ export default function CanvasEditor({
         }
       }
 
-      if (!isViewMode && selectedEl.type === "arrow" && event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      if (!isViewMode && selectedEl.type === "arrow" && event.key === "Enter" && !mod && !event.altKey && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
         setEditingArrowId(selectedEl.id);
@@ -2046,6 +2337,8 @@ export default function CanvasEditor({
     editingNoteElementId,
     focusedMindmapId,
     handleOpenNoteFullPage,
+    handleSpatialRedo,
+    handleSpatialUndo,
     insertNativeMindmap,
     mode,
     onOpenInSideCards,
@@ -2055,7 +2348,6 @@ export default function CanvasEditor({
     selectionState.selectedElementCount,
     selectionState.selectedElementId,
     setTrashNoteId,
-    toggleFoldNote,
   ]);
 
   const selectedNoteElements = (() => {
@@ -2282,8 +2574,12 @@ export default function CanvasEditor({
           onFocusMindmap={setFocusedMindmapId}
           onCopyMindmapMarkdown={handleCopyMindmapMarkdown}
           onExportMindmapSvg={handleExportMindmapSvg}
-          onMindmapUndo={handleMindmapUndo}
-          onMindmapRedo={handleMindmapRedo}
+          onMindmapUndo={() => {
+            if (!handleSpatialUndo()) handleMindmapUndo();
+          }}
+          onMindmapRedo={() => {
+            if (!handleSpatialRedo()) handleMindmapRedo();
+          }}
           codeRuns={codeRuns}
           codeBlockViews={codeBlockViews}
           onUpdateCodeBlock={updateCodeBlock}
@@ -2321,6 +2617,7 @@ export default function CanvasEditor({
           })}
           onUpdateNote={onUpdateNote ?? (async () => { throw new Error("Note editing is unavailable."); })}
           onAutoResizeNote={resizeNote}
+          onMoveNote={moveNote}
           onRemoveMissingNote={removeMissingNote}
           onSuccess={reportCanvasSuccess}
           onError={reportCanvasAssetError}
@@ -2412,9 +2709,9 @@ export default function CanvasEditor({
         />
         {mode !== "map" && (
           <>
-            <CanvasFlowchartHandles
-              anchor={canvasOverlayInteractionActive ? null : flowchartAnchor}
-              activeDirection={canvasOverlayInteractionActive ? null : flowchartActiveDirection}
+            <CanvasFlowchartHandlesOverlay
+              overlayStore={flowchartOverlayStore}
+              blocked={canvasOverlayInteractionActive}
               previewDirection={flowchartPreviewDirection}
               onPreviewStart={(direction) => {
                 if (diagramSelection.nodeIds.length === 1) return;
@@ -2525,10 +2822,12 @@ export default function CanvasEditor({
           controller={controller}
           api={canvasApi}
           elements={sceneState.elements}
+          mindmaps={nativeMindmaps}
           surfaceSize={surfaceSize}
           minimapOpen={displayPrefs.minimapOpen}
           fullMode={fullMode}
           onAction={runCanvasAction}
+          onZoomToFit={handleZoomToFitAll}
           onToggleFullMode={toggleFullMode}
         />
         {mode !== "map" && (

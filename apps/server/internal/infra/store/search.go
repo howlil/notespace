@@ -115,10 +115,21 @@ WHERE workspace_search MATCH ? ORDER BY bm25(workspace_search) LIMIT 100`, match
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	seenNotes := map[string]bool{}
+	noteIDs := []string{}
 	for rows.Next() {
 		var kind, parentID, parentTitle, workspaceID, workspaceTitle, noteID, noteTitle, blockID, title, content string
 		if err := rows.Scan(&kind, &parentID, &parentTitle, &workspaceID, &workspaceTitle, &noteID, &noteTitle, &blockID, &title, &content); err != nil {
 			return nil, err
+		}
+		if kind == "note" {
+			if seenNotes[noteID] {
+				continue
+			}
+			seenNotes[noteID] = true
+			if noteID != "" {
+				noteIDs = append(noteIDs, noteID)
+			}
 		}
 		result := domain.SearchResult{
 			Type: kind, ParentTitle: parentTitle,
@@ -137,7 +148,59 @@ WHERE workspace_search MATCH ? ORDER BY bm25(workspace_search) LIMIT 100`, match
 		}
 		results = append(results, result)
 	}
-	return results, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	if len(noteIDs) > 0 {
+		placementsByNote, err := loadLivePlacementsByNoteIDsTx(ctx, db, noteIDs)
+		if err != nil {
+			return nil, err
+		}
+		for i := range results {
+			if results[i].Type != "note" {
+				continue
+			}
+			placements := placementsByNote[results[i].NoteID]
+			results[i].PlacementCount = len(placements)
+			if len(placements) > 0 {
+				results[i].WorkspaceID = placements[0].workspaceID
+				results[i].WorkspaceTitle = placements[0].workspaceTitle
+				results[i].InstanceID = placements[0].instanceID
+			} else {
+				results[i].WorkspaceID = ""
+				results[i].WorkspaceTitle = ""
+				results[i].InstanceID = ""
+			}
+		}
+	}
+	return results, nil
+}
+
+func queryFTSMatchedNoteIDsTx(ctx context.Context, db sqlite.DBTX, query string) (map[string]bool, error) {
+	match := safeFTSQuery(query)
+	if match == "" {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT note_id FROM workspace_search WHERE type='note' AND workspace_search MATCH ?`, match)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	matched := map[string]bool{}
+	for rows.Next() {
+		var noteID string
+		if err := rows.Scan(&noteID); err != nil {
+			return nil, err
+		}
+		if noteID != "" {
+			matched[noteID] = true
+		}
+	}
+	return matched, rows.Err()
 }
 
 // advanceCanvasSearchRevisionTx marks workspace search metadata stale whenever
@@ -187,7 +250,7 @@ LEFT JOIN canvas_note_search_meta m ON m.note_id=n.id
 LEFT JOIN canvas_note_instances i ON i.note_id=n.id
 LEFT JOIN projects p ON p.id=i.workspace_id
 WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>`+noteSearchMetaStampSQL+`)
-ORDER BY n.updated_at DESC,n.id,i.id`)
+ORDER BY n.updated_at DESC, n.id ASC, CASE WHEN p.id IS NULL THEN 1 ELSE 0 END ASC, p.updated_at DESC, i.created_at ASC, i.id ASC`)
 	if err != nil {
 		return err
 	}
@@ -200,10 +263,10 @@ ORDER BY n.updated_at DESC,n.id,i.id`)
 		if err := rows.Scan(&item.noteID, &item.instanceID, &item.workspaceID, &item.workspaceTitle, &item.parentID, &item.document); err != nil {
 			return err
 		}
-		placements = append(placements, item)
 		if !seenNoteIDs[item.noteID] {
 			seenNoteIDs[item.noteID] = true
 			staleNoteIDs = append(staleNoteIDs, item.noteID)
+			placements = append(placements, item)
 		}
 	}
 	if err := rows.Err(); err != nil {

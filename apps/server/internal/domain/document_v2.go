@@ -2,6 +2,7 @@ package domain
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -1300,4 +1301,124 @@ func marshalDocV2(doc DocV2) (json.RawMessage, error) {
 		return nil, err
 	}
 	return raw, nil
+}
+
+// NewUUIDv4 returns a random RFC 4122 version-4 UUID string.
+func NewUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func cloneJSONValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			out[k] = cloneJSONValue(elem)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = cloneJSONValue(elem)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
+func cloneDocNodeWithNewBlockIDs(node DocNode) DocNode {
+	cloned := DocNode{
+		Type: node.Type,
+		Text: node.Text,
+	}
+	if node.Attrs != nil {
+		attrs := make(map[string]any, len(node.Attrs))
+		for k, v := range node.Attrs {
+			if k == "blockId" {
+				if id, ok := v.(string); ok && id != "" {
+					attrs[k] = NewUUIDv4()
+					continue
+				}
+			}
+			attrs[k] = cloneJSONValue(v)
+		}
+		cloned.Attrs = attrs
+	}
+	if len(node.Marks) > 0 {
+		cloned.Marks = make([]DocMark, len(node.Marks))
+		for i, m := range node.Marks {
+			mark := DocMark{Type: m.Type}
+			if m.Attrs != nil {
+				markAttrs := make(map[string]any, len(m.Attrs))
+				for k, v := range m.Attrs {
+					markAttrs[k] = cloneJSONValue(v)
+				}
+				mark.Attrs = markAttrs
+			}
+			cloned.Marks[i] = mark
+		}
+	}
+	if len(node.Content) > 0 {
+		cloned.Content = make([]DocNode, len(node.Content))
+		for i, child := range node.Content {
+			cloned.Content[i] = cloneDocNodeWithNewBlockIDs(child)
+		}
+	}
+	return cloned
+}
+
+func hasLinkOrCodeMark(marks []DocMark) bool {
+	for _, m := range marks {
+		if m.Type == "link" || m.Type == "code" {
+			return true
+		}
+	}
+	return false
+}
+
+func appendCopySuffixToTitle(nodes []DocNode) bool {
+	const copySuffix = " (Copy)"
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Type == "heading" || n.Type == "paragraph" {
+			if inlineReadableText(n.Content) == "" {
+				continue
+			}
+			if len(n.Content) > 0 {
+				last := &n.Content[len(n.Content)-1]
+				if last.Type == "text" && !hasLinkOrCodeMark(last.Marks) {
+					last.Text += copySuffix
+					return true
+				}
+			}
+			n.Content = append(n.Content, DocNode{Type: "text", Text: copySuffix})
+			return true
+		}
+	}
+	return false
+}
+
+// CloneDocumentV2WithNewBlockIDs deep-clones a valid Doc JSON v2 document,
+// regenerating every attrs.blockId with a fresh UUID and cleanly appending
+// " (Copy)" to the first non-empty heading or paragraph title.
+func CloneDocumentV2WithNewBlockIDs(raw json.RawMessage) (json.RawMessage, error) {
+	parsed, err := parseDocV2(raw)
+	if err != nil {
+		return nil, err
+	}
+	cloned := DocV2{
+		Type:    parsed.doc.Type,
+		Version: parsed.doc.Version,
+		Content: make([]DocNode, len(parsed.doc.Content)),
+	}
+	for i, child := range parsed.doc.Content {
+		cloned.Content[i] = cloneDocNodeWithNewBlockIDs(child)
+	}
+	appendCopySuffixToTitle(cloned.Content)
+	return marshalDocV2(cloned)
 }

@@ -941,3 +941,90 @@ func TestIndexedSearchAndElementCountSupportNativeMindmaps(t *testing.T) {
 	}
 	assertSearchHasWorkspace(t, staleHits, ws.ID, false)
 }
+
+func TestIndexedSearchDeduplicatesMultiWhiteboardNoteWithPlacementCount(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "search-dedupe.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws1, err := st.CreateWorkspace(ctx, "Board Alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := st.CreateWorkspace(ctx, "Board Beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws3, err := st.CreateWorkspace(ctx, "Board Gamma")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scene1 := json.RawMessage(`{"elements":[{"id":"el-1","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-multi","instanceId":"inst-1"}}}],"appState":{},"files":{}}`)
+	created, err := st.CreateNoteInstance(ctx, ws1.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-m1",
+		ClientNoteID:          "note-multi",
+		ClientInstanceID:      "inst-1",
+		ElementID:             "el-1",
+		ExpectedCanvasVersion: ws1.CanvasVersion,
+		Document:              mdDoc("# Deduplicated Quorum Card\n\nShared across three boards"),
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: scene1},
+		X:                     0, Y: 0, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene2 := json.RawMessage(`{"elements":[{"id":"el-2","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-multi","instanceId":"inst-2"}}}],"appState":{},"files":{}}`)
+	if _, err := st.CreateNoteInstance(ctx, ws2.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-m2",
+		ExistingNoteID:        created.Note.ID,
+		ClientInstanceID:      "inst-2",
+		ElementID:             "el-2",
+		ExpectedCanvasVersion: ws2.CanvasVersion,
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: scene2},
+		X:                     0, Y: 0, Width: 320, Height: 180,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scene3 := json.RawMessage(`{"elements":[{"id":"el-3","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-multi","instanceId":"inst-3"}}}],"appState":{},"files":{}}`)
+	if _, err := st.CreateNoteInstance(ctx, ws3.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-m3",
+		ExistingNoteID:        created.Note.ID,
+		ClientInstanceID:      "inst-3",
+		ElementID:             "el-3",
+		ExpectedCanvasVersion: ws3.CanvasVersion,
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: scene3},
+		X:                     0, Y: 0, Width: 320, Height: 180,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := st.Search(ctx, "Deduplicated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noteHits []domain.SearchResult
+	for _, h := range hits {
+		if h.Type == "note" && h.NoteID == created.Note.ID {
+			noteHits = append(noteHits, h)
+		}
+	}
+	if len(noteHits) != 1 {
+		t.Fatalf("noteHits len = %d (%+v), want 1 deduplicated hit", len(noteHits), noteHits)
+	}
+	if noteHits[0].PlacementCount != 3 || noteHits[0].WorkspaceID == "" || noteHits[0].WorkspaceTitle == "" {
+		t.Fatalf("deduplicated hit = %+v, want placementCount=3 and primary workspace info", noteHits[0])
+	}
+
+	// Workspace search hits remain intact.
+	wsHits, err := st.Search(ctx, "Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, wsHits, ws1.ID, true)
+	assertSearchHasWorkspace(t, wsHits, ws2.ID, true)
+	assertSearchHasWorkspace(t, wsHits, ws3.ID, true)
+}

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  dedupeQuickOpenSearchResults,
   destinationFromSearchResult,
+  filterLocalQuickOpenDestinations,
+  filterQuickOpenDestinations,
   resolveQuickOpenAction,
   searchResultHref,
+  splitHighlightSegments,
   UNPLACED_NOTE_TOAST_MESSAGE,
+  type QuickOpenSearchResult,
 } from "./quick-open-model.ts";
-import type { SearchResult } from "../../platform/api/workspace-api.ts";
 
-const result = (overrides: Partial<SearchResult> = {}): SearchResult => ({
+const result = (overrides: Partial<QuickOpenSearchResult> = {}): QuickOpenSearchResult => ({
   type: "workspace",
   parentId: "parent-1",
   parentTitle: "Backend",
@@ -65,7 +69,7 @@ test("Quick Open distinguishes multiple Note instances and defaults empty excerp
   assert.notEqual(first.key, second.key);
 });
 
-test("Quick Open places unplaced Notes when on Canvas and opens their card page when no Workspace is open", () => {
+test("Quick Open Enter opens unplaced Notes even on Canvas (Heptabase parity), while Shift+Enter places", () => {
   const unplaced = destinationFromSearchResult(result({
     type: "note",
     noteId: "note-orphan",
@@ -78,6 +82,10 @@ test("Quick Open places unplaced Notes when on Canvas and opens their card page 
   assert.equal(unplaced.title, "Orphan heading");
   assert.deepEqual(
     resolveQuickOpenAction(unplaced, { canPlaceOnCanvas: true }),
+    { type: "navigate-card", noteId: "note-orphan" },
+  );
+  assert.deepEqual(
+    resolveQuickOpenAction(unplaced, { canPlaceOnCanvas: true, placeRequested: true }),
     { type: "place-note", noteId: "note-orphan" },
   );
   assert.deepEqual(
@@ -90,7 +98,7 @@ test("Quick Open places unplaced Notes when on Canvas and opens their card page 
   );
 });
 
-test("Quick Open navigates placed Notes and Workspaces to their canonical routes", () => {
+test("Quick Open navigates placed Notes and Workspaces, and supports Shift+Enter place & canvas focus", () => {
   const placedNote = destinationFromSearchResult(result({
     type: "note",
     noteId: "note-9",
@@ -102,6 +110,10 @@ test("Quick Open navigates placed Notes and Workspaces to their canonical routes
     resolveQuickOpenAction(placedNote, { canPlaceOnCanvas: true }),
     { type: "navigate-workspace", workspaceId: "ws-2", noteId: "note-9" },
   );
+  assert.deepEqual(
+    resolveQuickOpenAction(placedNote, { canPlaceOnCanvas: true, placeRequested: true }),
+    { type: "place-note", noteId: "note-9" },
+  );
 
   const workspace = destinationFromSearchResult(result({
     type: "workspace",
@@ -111,5 +123,67 @@ test("Quick Open navigates placed Notes and Workspaces to their canonical routes
     resolveQuickOpenAction(workspace, { canPlaceOnCanvas: false }),
     { type: "navigate-workspace", workspaceId: "ws-7", noteId: undefined },
   );
+  assert.deepEqual(
+    resolveQuickOpenAction(
+      { key: "canvas-el-1", title: "Section A", context: "On this canvas", href: "#", kind: "canvas", elementId: "el-1" },
+      { canPlaceOnCanvas: true },
+    ),
+    { type: "focus-canvas-element", elementId: "el-1" },
+  );
   assert.equal(resolveQuickOpenAction(undefined, { canPlaceOnCanvas: true }), null);
+});
+
+test("dedupeQuickOpenSearchResults deduplicates notes by noteId and aggregates placementCount", () => {
+  const deduped = dedupeQuickOpenSearchResults([
+    result({ type: "workspace", workspaceId: "ws-1", workspaceTitle: "Alpha" }),
+    result({ type: "note", noteId: "n-1", workspaceId: "ws-1", workspaceTitle: "Alpha", excerpt: "Shared card" }),
+    result({ type: "note", noteId: "n-1", workspaceId: "ws-2", workspaceTitle: "Beta", excerpt: "Shared card" }),
+    result({ type: "note", noteId: "n-2", workspaceId: "ws-3", workspaceTitle: "Gamma", excerpt: "API counted", placementCount: 4 }),
+    result({ type: "workspace", workspaceId: "ws-1", workspaceTitle: "Alpha duplicate" }),
+  ]);
+
+  assert.equal(deduped.length, 3);
+  assert.equal(deduped[0].kind, "workspace");
+  assert.equal(deduped[1].noteId, "n-1");
+  assert.equal(deduped[1].placementCount, 2);
+  assert.equal(deduped[2].noteId, "n-2");
+  assert.equal(deduped[2].placementCount, 4);
+});
+
+test("filterQuickOpenDestinations and filterLocalQuickOpenDestinations handle entity chips and 1-char queries", () => {
+  const items = [
+    destinationFromSearchResult(result({ type: "workspace", workspaceId: "ws-1", workspaceTitle: "Architecture" })),
+    destinationFromSearchResult(result({ type: "note", noteId: "n-1", workspaceId: "", workspaceTitle: "", excerpt: "Alpha unplaced" })),
+    destinationFromSearchResult(result({ type: "note", noteId: "n-2", workspaceId: "ws-1", workspaceTitle: "Architecture", excerpt: "Canvas note" })),
+    { key: "canvas-1", title: "Apex section", context: "On this canvas · frame", href: "#", kind: "canvas" as const, elementId: "sec-1" },
+  ];
+
+  assert.equal(filterQuickOpenDestinations(items, "all").length, 4);
+  assert.equal(filterQuickOpenDestinations(items, "workspaces").length, 1);
+  assert.equal(filterQuickOpenDestinations(items, "cards").length, 2);
+  assert.equal(filterQuickOpenDestinations(items, "canvas").length, 2);
+
+  // 1-char query filters locally across title and context
+  const oneChar = filterLocalQuickOpenDestinations(items, "a");
+  assert.equal(oneChar.length, 4);
+  const singleZ = filterLocalQuickOpenDestinations(items, "z");
+  assert.equal(singleZ.length, 0);
+  const singleX = filterLocalQuickOpenDestinations(items, "x");
+  assert.deepEqual(singleX.map((d) => d.key), ["canvas-1"]);
+});
+
+test("splitHighlightSegments splits case-insensitive matches safely including regex metacharacters", () => {
+  assert.deepEqual(splitHighlightSegments("Distributed Systems", ""), [
+    { text: "Distributed Systems", match: false },
+  ]);
+  assert.deepEqual(splitHighlightSegments("Distributed Systems", "sys"), [
+    { text: "Distributed ", match: false },
+    { text: "Sys", match: true },
+    { text: "tems", match: false },
+  ]);
+  assert.deepEqual(splitHighlightSegments("C++ (core) [v2]", "c++ [v2]"), [
+    { text: "C++", match: true },
+    { text: " (core) ", match: false },
+    { text: "[v2]", match: true },
+  ]);
 });

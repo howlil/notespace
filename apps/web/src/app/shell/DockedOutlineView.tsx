@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, GitBranch, Link2 } from "lucide-react";
 import type { Workspace } from "../../entities/workspace";
 import {
@@ -14,6 +14,7 @@ import { EmptyState, IconButton, SegmentedControl, cn } from "../../shared/ui";
 import {
   activeWorkspaceStore,
   requestFocusElementOnActiveCanvas,
+  type ActiveCanvasOutlineSection,
 } from "./active-workspace-store";
 
 type OutlineScope = "workspace" | "note";
@@ -132,6 +133,112 @@ function OutlineHeadingBranch({
   );
 }
 
+function OutlineSectionBranch({
+  section,
+  depth,
+  workspaceId,
+  selectedNoteId,
+  collapsedSections,
+  copiedSectionId,
+  onToggleSection,
+  onCopySectionLink,
+}: {
+  section: ActiveCanvasOutlineSection;
+  depth: number;
+  workspaceId: string;
+  selectedNoteId: string | null;
+  collapsedSections: Readonly<Record<string, boolean>>;
+  copiedSectionId: string | null;
+  onToggleSection: (elementId: string) => void;
+  onCopySectionLink: (elementId: string, workspaceId: string) => void;
+}) {
+  const collapsed = Boolean(collapsedSections[section.elementId]);
+  const nestedSections = section.childrenSections ?? [];
+  const hasContent = section.children.length > 0 || nestedSections.length > 0;
+
+  return (
+    <div
+      className={cn(
+        "min-w-0 rounded-md border border-line/70 p-1",
+        depth === 0 ? "bg-canvas/40" : "bg-surface/80",
+      )}
+    >
+      <div className="flex items-center justify-between gap-1">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-1 rounded px-1.5 py-1 text-left text-sm font-semibold text-ink hover:bg-tint"
+          onClick={() => onToggleSection(section.elementId)}
+        >
+          {collapsed
+            ? <ChevronRight size={12} className="shrink-0 text-muted" aria-hidden="true" />
+            : <ChevronDown size={12} className="shrink-0 text-muted" aria-hidden="true" />}
+          <span className="truncate">{section.label}</span>
+        </button>
+        <button
+          type="button"
+          className="shrink-0 rounded px-1.5 py-0.5 text-2xs text-muted hover:bg-tint hover:text-accent"
+          onClick={() => requestFocusElementOnActiveCanvas(section.elementId)}
+        >
+          Focus
+        </button>
+        <IconButton
+          type="button"
+          size="xs"
+          aria-label={`Copy link to ${section.label}`}
+          title={copiedSectionId === section.elementId ? "Copied!" : "Copy section link"}
+          onClick={() => onCopySectionLink(section.elementId, workspaceId)}
+        >
+          <Link2 size={11} aria-hidden="true" />
+        </IconButton>
+      </div>
+      {!collapsed && hasContent && (
+        <div className="mt-1 grid gap-1 pl-3.5">
+          {section.children.length > 0 && (
+            <div className="grid gap-0.5">
+              {section.children.map((child) => (
+                <button
+                  key={child.elementId}
+                  type="button"
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-sm hover:bg-tint",
+                    child.noteId && child.noteId === selectedNoteId ? "bg-tint font-medium text-accent" : "text-ink",
+                  )}
+                  onClick={() => requestFocusElementOnActiveCanvas(child.elementId)}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {child.kind === "mindmap" && (
+                      <GitBranch size={13} className="shrink-0 text-muted" aria-hidden="true" />
+                    )}
+                    <span className="truncate">{child.label}</span>
+                  </span>
+                  <span className="shrink-0 text-2xs uppercase tracking-wider text-muted">{child.kind}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {nestedSections.length > 0 && (
+            <div className="grid gap-1.5">
+              {nestedSections.map((childSection) => (
+                <OutlineSectionBranch
+                  key={childSection.elementId}
+                  section={childSection}
+                  depth={depth + 1}
+                  workspaceId={workspaceId}
+                  selectedNoteId={selectedNoteId}
+                  collapsedSections={collapsedSections}
+                  copiedSectionId={copiedSectionId}
+                  onToggleSection={onToggleSection}
+                  onCopySectionLink={onCopySectionLink}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DockedOutlineView({
   activeWorkspace,
   selectedNoteId,
@@ -150,14 +257,44 @@ export function DockedOutlineView({
   const snapshot = useCanvasNoteSnapshot(store);
   const outlineTree = useStore(activeWorkspaceStore, (s) => s.outlineTree);
   const [scope, setScope] = useState<OutlineScope>(activeWorkspace ? "workspace" : "note");
+  const userScopeChoiceRef = useRef<{ workspaceId: string; scope: OutlineScope } | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [collapsedHeadings, setCollapsedHeadings] = useState<Record<string, boolean>>({});
   const [activeHeadingBlockId, setActiveHeadingBlockId] = useState<string | null>(null);
   const [copiedSectionId, setCopiedSectionId] = useState<string | null>(null);
 
+  const activeWorkspaceId = activeWorkspace?.id;
+
   useEffect(() => {
-    if (!activeWorkspace && scope === "workspace") setScope("note");
-  }, [activeWorkspace, scope]);
+    if (!activeWorkspaceId) {
+      setScope("note");
+      return;
+    }
+    const explicitChoice = userScopeChoiceRef.current;
+    if (explicitChoice && explicitChoice.workspaceId === activeWorkspaceId) {
+      setScope(explicitChoice.scope);
+    } else {
+      setScope("workspace");
+    }
+  }, [activeWorkspaceId]);
+
+  const handleScopeChange = useCallback((nextScope: OutlineScope) => {
+    setScope(nextScope);
+    if (activeWorkspaceId) {
+      userScopeChoiceRef.current = { workspaceId: activeWorkspaceId, scope: nextScope };
+    }
+  }, [activeWorkspaceId]);
+
+  const handleToggleSection = useCallback((elementId: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [elementId]: !prev[elementId] }));
+  }, []);
+
+  const handleCopySectionLink = useCallback((elementId: string, workspaceId: string) => {
+    const url = `${window.location.origin}/workspaces/${encodeURIComponent(workspaceId)}?sectionId=${encodeURIComponent(elementId)}`;
+    void navigator.clipboard?.writeText(url);
+    setCopiedSectionId(elementId);
+    window.setTimeout(() => setCopiedSectionId(null), 1500);
+  }, []);
 
   useEffect(() => {
     if (selectedNoteId) store.ensure([selectedNoteId]);
@@ -219,7 +356,7 @@ export function DockedOutlineView({
             variant="tabs"
             options={[{ value: "workspace" as const, label: "Workspace" }, { value: "note" as const, label: "Headings" }]}
             value={scope}
-            onChange={setScope}
+            onChange={handleScopeChange}
           />
         </div>
       )}
@@ -229,69 +366,19 @@ export function DockedOutlineView({
             <EmptyState compact message="No sections, cards, mindmaps, or shortcuts in this workspace yet." />
           ) : (
             <div className="grid min-w-0 grid-cols-1 gap-2">
-              {outlineTree.sections.map((section) => {
-                const collapsed = Boolean(collapsedSections[section.elementId]);
-                return (
-                  <div key={section.elementId} className="min-w-0 rounded-md border border-line/70 bg-canvas/40 p-1">
-                    <div className="flex items-center justify-between gap-1">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-1 rounded px-1.5 py-1 text-left text-sm font-semibold text-ink hover:bg-tint"
-                        onClick={() => setCollapsedSections((prev) => ({ ...prev, [section.elementId]: !prev[section.elementId] }))}
-                      >
-                        {collapsed
-                          ? <ChevronRight size={12} className="shrink-0 text-muted" aria-hidden="true" />
-                          : <ChevronDown size={12} className="shrink-0 text-muted" aria-hidden="true" />}
-                        <span className="truncate">{section.label}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="shrink-0 rounded px-1.5 py-0.5 text-2xs text-muted hover:bg-tint hover:text-accent"
-                        onClick={() => requestFocusElementOnActiveCanvas(section.elementId)}
-                      >
-                        Focus
-                      </button>
-                      <IconButton
-                        type="button"
-                        size="xs"
-                        aria-label={`Copy link to ${section.label}`}
-                        title={copiedSectionId === section.elementId ? "Copied!" : "Copy section link"}
-                        onClick={() => {
-                          const url = `${window.location.origin}/workspaces/${encodeURIComponent(activeWorkspace.id)}?sectionId=${encodeURIComponent(section.elementId)}`;
-                          void navigator.clipboard?.writeText(url);
-                          setCopiedSectionId(section.elementId);
-                          window.setTimeout(() => setCopiedSectionId(null), 1500);
-                        }}
-                      >
-                        <Link2 size={11} aria-hidden="true" />
-                      </IconButton>
-                    </div>
-                    {!collapsed && section.children.length > 0 && (
-                      <div className="mt-1 grid gap-0.5 pl-4">
-                        {section.children.map((child) => (
-                          <button
-                            key={child.elementId}
-                            type="button"
-                            className={cn(
-                              "flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-sm hover:bg-tint",
-                              child.noteId && child.noteId === selectedNoteId ? "bg-tint font-medium text-accent" : "text-ink",
-                            )}
-                            onClick={() => requestFocusElementOnActiveCanvas(child.elementId)}
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              {child.kind === "mindmap" && (
-                                <GitBranch size={13} className="shrink-0 text-muted" aria-hidden="true" />
-                              )}
-                              <span className="truncate">{child.label}</span>
-                            </span>
-                            <span className="shrink-0 text-2xs uppercase tracking-wider text-muted">{child.kind}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {outlineTree.sections.map((section) => (
+                <OutlineSectionBranch
+                  key={section.elementId}
+                  section={section}
+                  depth={0}
+                  workspaceId={activeWorkspace.id}
+                  selectedNoteId={selectedNoteId}
+                  collapsedSections={collapsedSections}
+                  copiedSectionId={copiedSectionId}
+                  onToggleSection={handleToggleSection}
+                  onCopySectionLink={handleCopySectionLink}
+                />
+              ))}
               {outlineTree.ungrouped.length > 0 && (
                 <div className="grid min-w-0 grid-cols-1 gap-0.5">
                   {outlineTree.sections.length > 0 && (

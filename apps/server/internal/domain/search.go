@@ -8,5 +8,6 @@ type SearchResult struct {
 	WorkspaceTitle string  `json:"workspaceTitle"`
 	NoteID         string  `json:"noteId,omitempty"`
 	InstanceID     string  `json:"instanceId,omitempty"`
+	PlacementCount int     `json:"placementCount,omitempty"`
 	Excerpt        string  `json:"excerpt"`
 }

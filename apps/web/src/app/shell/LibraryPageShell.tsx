@@ -13,11 +13,17 @@ import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import { NotespaceLogo } from "../../shared/ui/brand/NotespaceLogo";
 import { IconButton, Kbd, cn } from "../../shared/ui";
 import { useStore } from "../../shared/lib/use-store";
-import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
+import {
+  hasActiveOverlay,
+  isBlockEditorTarget,
+  isSafeGlobalShellShortcut,
+  isTextInputTarget,
+} from "../../shared/browser/keyboard-guards";
 import { useDesktopChrome } from "../../platform/desktop";
 import { SettingsTrigger } from "../settings";
 import { useLibraryExplorer } from "../../modules/library";
 import { appShellStore, openQuickOpen, setCanvasFullMode } from "./app-shell-store";
+import { deactivateActiveTab, markExplicitHomeNavigation } from "./browser-nav-store";
 
 const DEFAULT_WIDTH = 248;
 const MIN_WIDTH = 200;
@@ -32,7 +38,13 @@ type Props = {
 };
 
 function isExplorerShortcut(event: KeyboardEvent) {
-  return (event.ctrlKey || event.metaKey) && !event.altKey && event.key === "\\" && !isTextInputTarget(event.target);
+  const blockedByInput = isTextInputTarget(event.target)
+    && !(isBlockEditorTarget(event.target) && isSafeGlobalShellShortcut(event));
+  return (event.ctrlKey || event.metaKey)
+    && !event.altKey
+    && !event.shiftKey
+    && (event.key === "\\" || event.code === "Backslash")
+    && !blockedByInput;
 }
 
 function cycleDrawerFocus(event: KeyboardEvent, toggle: HTMLButtonElement | null, panel: HTMLElement | null) {
@@ -152,11 +164,16 @@ function useExplorerPresentation(hideShell: boolean) {
       }
       if (!narrow && peeking && event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         closePeek();
         return;
       }
       if (!narrow || !open) return;
-      if (event.key === "Escape") { event.preventDefault(); close(); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
       if (event.key === "Tab") cycleDrawerFocus(event, toggleRef.current, panelRef.current);
     };
     document.addEventListener("keydown", onKeyDown);
@@ -190,6 +207,12 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
   const { customChromeActive, platform } = useDesktopChrome();
   const isMacosCustom = customChromeActive && platform === "macos";
 
+  const handleExplicitHomeClick = () => {
+    markExplicitHomeNavigation();
+    deactivateActiveTab();
+    if (!explorer.open && !explorer.narrow) explorer.closePeek();
+  };
+
   return (
     <div className="shrink-0">
       <div
@@ -202,7 +225,7 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
             search={{}}
             aria-label="Notespace home"
             title="Home"
-            onClick={() => { if (!explorer.open && !explorer.narrow) explorer.closePeek(); }}
+            onClick={handleExplicitHomeClick}
             className="grid size-7 shrink-0 place-items-center rounded-md text-ink/90 hover:bg-tint focus-visible:outline-2 focus-visible:outline-accent"
           >
             <NotespaceLogo size="sm" showWordmark={false} />
@@ -215,7 +238,7 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
             search={{}}
             aria-label="Notespace home"
             title="Home"
-            onClick={() => { if (!explorer.open && !explorer.narrow) explorer.closePeek(); }}
+            onClick={handleExplicitHomeClick}
             className="grid size-7 shrink-0 place-items-center rounded-md text-ink/75 hover:bg-tint focus-visible:outline-2 focus-visible:outline-accent"
           >
             <NotespaceLogo size="sm" showWordmark={false} />

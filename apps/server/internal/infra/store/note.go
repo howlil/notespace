@@ -64,6 +64,77 @@ func (s *Store) CreateNote(ctx context.Context, request domain.CreateNoteRequest
 	return out, err
 }
 
+func (s *Store) DuplicateNote(ctx context.Context, noteID string) (domain.Note, error) {
+	noteID = strings.TrimSpace(noteID)
+	if !domain.ValidID(noteID, domain.MaxNoteIDLength) {
+		return domain.Note{}, domain.ErrNoteInvalid
+	}
+	var out domain.Note
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		source, err := getNoteTx(ctx, tx, noteID)
+		if err != nil {
+			return err
+		}
+		if source.DeletedAt != "" {
+			return domain.ErrNoteNotFound
+		}
+		clonedDoc, err := domain.CloneDocumentV2WithNewBlockIDs(source.Document)
+		if err != nil {
+			return domain.ErrNoteInvalid
+		}
+		now := sqlite.NowUTC()
+		canonical := domain.Note{
+			ID:            domain.NewUUIDv4(),
+			SchemaVersion: domain.NoteSchemaVersion,
+			Kind:          source.Kind,
+			Revision:      1,
+			Document:      clonedDoc,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
+			canonical.ID, canonical.SchemaVersion, canonical.Kind, string(canonical.Document), canonical.Revision, canonical.CreatedAt, canonical.UpdatedAt,
+		); err != nil {
+			return normalizeNoteWriteError(err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO note_tags(note_id,tag_id,created_at) SELECT ?, tag_id, ? FROM note_tags WHERE note_id=?`,
+			canonical.ID, now, source.ID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO card_property_values(note_id,property_id,value_json,updated_at) SELECT ?, property_id, value_json, ? FROM card_property_values WHERE note_id=?`,
+			canonical.ID, now, source.ID,
+		); err != nil {
+			return err
+		}
+		if err := syncNoteReferencesTx(ctx, tx, canonical.ID, canonical.Document); err != nil {
+			return err
+		}
+		if err := syncNoteJournalEntryTx(ctx, tx, canonical.ID, canonical.Kind, canonical.Document); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE workspace_assets
+			SET staged=0
+			WHERE staged=1
+			  AND EXISTS (
+				SELECT 1 FROM workspace_asset_references r
+				WHERE r.workspace_id=workspace_assets.workspace_id AND r.asset_id=workspace_assets.id
+			  )`); err != nil {
+			return err
+		}
+		if err := syncCanvasNotesSearchTx(ctx, tx); err != nil {
+			return err
+		}
+		out = canonical
+		return nil
+	})
+	return out, err
+}
+
 func (s *Store) GetNote(ctx context.Context, id string) (domain.Note, error) {
 	id = strings.TrimSpace(id)
 	if !domain.ValidID(id, domain.MaxNoteIDLength) {
@@ -123,6 +194,17 @@ func (s *Store) ListNotes(ctx context.Context, query domain.NoteListQuery) (doma
 	}
 	if query.Limit < 0 || query.Limit > domain.MaxNoteLimit {
 		return domain.NoteListResult{}, domain.ErrNoteInvalid
+	}
+	if query.Query != "" {
+		stale, err := s.searchIndexIsStale(ctx)
+		if err != nil {
+			return domain.NoteListResult{}, err
+		}
+		if stale {
+			if err := s.syncSearchIndex(ctx); err != nil {
+				return domain.NoteListResult{}, err
+			}
+		}
 	}
 	var out domain.NoteListResult
 	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
@@ -552,6 +634,37 @@ func (s *Store) TrashNote(ctx context.Context, id string) error {
 	})
 }
 
+func (s *Store) BatchTrashNotes(ctx context.Context, noteIDs []string) error {
+	normalized, ok := normalizeIDList(noteIDs, domain.MaxNoteIDLength)
+	if !ok || len(normalized) == 0 {
+		return domain.ErrNoteInvalid
+	}
+	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range normalized {
+			note, err := getNoteTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if note.DeletedAt != "" {
+				return domain.ErrNoteTrashed
+			}
+		}
+		now := sqlite.NowUTC()
+		for _, id := range normalized {
+			if _, err := tx.ExecContext(ctx, `UPDATE canvas_notes SET deleted_at=? WHERE id=? AND deleted_at IS NULL`, now, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM note_references WHERE source_note_id=?`, id); err != nil {
+				return err
+			}
+			if err := invalidateNoteSearchTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) ListTrashedNotes(ctx context.Context) ([]domain.TrashedNote, error) {
 	items := []domain.TrashedNote{}
 	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
@@ -746,29 +859,36 @@ func deleteNoteTx(ctx context.Context, tx sqlite.DBTX, noteID string) error {
 }
 
 func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string, placements []domain.CanvasPlacement, updatedAt string) error {
-	liveIDs := make(map[string]bool, len(placements))
+	liveByInstance := make(map[string]string, len(placements))
+	liveByElement := make(map[string]string, len(placements))
 	for _, placement := range placements {
-		if placement.InstanceID != "" {
-			liveIDs[placement.InstanceID] = true
+		if placement.InstanceID != "" && placement.NoteID != "" {
+			liveByInstance[placement.InstanceID] = placement.NoteID
+		}
+		if placement.ElementID != "" && placement.NoteID != "" {
+			liveByElement[placement.ElementID] = placement.NoteID
 		}
 	}
 
 	type staleInstance struct {
-		id     string
-		noteID string
+		id        string
+		noteID    string
+		elementID string
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, note_id FROM canvas_note_instances WHERE workspace_id=?`, workspaceID)
+	rows, err := tx.QueryContext(ctx, `SELECT id, note_id, element_id FROM canvas_note_instances WHERE workspace_id=?`, workspaceID)
 	if err != nil {
 		return err
 	}
 	var stale []staleInstance
 	for rows.Next() {
 		var item staleInstance
-		if err := rows.Scan(&item.id, &item.noteID); err != nil {
+		if err := rows.Scan(&item.id, &item.noteID, &item.elementID); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		if !liveIDs[item.id] {
+		matchedByInstance := liveByInstance[item.id] == item.noteID
+		matchedByElement := item.elementID != "" && liveByElement[item.elementID] == item.noteID
+		if !matchedByInstance && !matchedByElement {
 			stale = append(stale, item)
 		}
 	}
@@ -812,6 +932,19 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 		if err != nil {
 			return err
 		}
+		if affected == 0 && strings.TrimSpace(placement.ElementID) != "" {
+			resByEl, err := tx.ExecContext(ctx,
+				`UPDATE canvas_note_instances SET x=?,y=?,width=?,height=?,compact=COALESCE(?,compact),updated_at=? WHERE workspace_id=? AND element_id=? AND note_id=?`,
+				placement.X, placement.Y, placement.Width, placement.Height, compact, updatedAt, workspaceID, placement.ElementID, placement.NoteID,
+			)
+			if err != nil {
+				return err
+			}
+			affected, err = resByEl.RowsAffected()
+			if err != nil {
+				return err
+			}
+		}
 		if affected == 0 &&
 			domain.ValidID(placement.InstanceID, domain.MaxInstanceIDLength) &&
 			domain.ValidID(placement.NoteID, domain.MaxNoteIDLength) &&
@@ -822,15 +955,31 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 				return err
 			}
 			if err == nil {
+				targetInstanceID := placement.InstanceID
+				var existingWS, existingEl string
+				lookupErr := tx.QueryRowContext(ctx, `SELECT workspace_id, element_id FROM canvas_note_instances WHERE id=?`, targetInstanceID).Scan(&existingWS, &existingEl)
+				if lookupErr == nil {
+					if existingWS != workspaceID || existingEl != placement.ElementID {
+						targetInstanceID = domain.NewUUIDv4()
+					}
+				} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+					return lookupErr
+				}
 				compactVal := 0
 				if placement.Compact != nil {
 					compactVal = sqlite.BoolInt(*placement.Compact)
 				}
 				if _, err := tx.ExecContext(ctx,
-					`INSERT OR IGNORE INTO canvas_note_instances(id,note_id,workspace_id,element_id,x,y,width,height,compact,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-					placement.InstanceID, placement.NoteID, workspaceID, placement.ElementID, placement.X, placement.Y, placement.Width, placement.Height, compactVal, updatedAt, updatedAt,
+					`INSERT INTO canvas_note_instances(id,note_id,workspace_id,element_id,x,y,width,height,compact,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+					targetInstanceID, placement.NoteID, workspaceID, placement.ElementID, placement.X, placement.Y, placement.Width, placement.Height, compactVal, updatedAt, updatedAt,
 				); err != nil {
 					return err
+				}
+				if !invalidatedNotes[placement.NoteID] {
+					invalidatedNotes[placement.NoteID] = true
+					if err := invalidateNoteSearchTx(ctx, tx, placement.NoteID); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1118,6 +1267,15 @@ func listNotesTx(ctx context.Context, tx sqlite.DBTX, query domain.NoteListQuery
 		}
 	}
 
+	var ftsMatched map[string]bool
+	if filter != "" {
+		var err error
+		ftsMatched, err = queryFTSMatchedNoteIDsTx(ctx, tx, filter)
+		if err != nil {
+			return domain.NoteListResult{}, err
+		}
+	}
+
 	var sb strings.Builder
 	sb.WriteString(`SELECT n.id, n.kind, n.document_state, n.created_at, n.updated_at FROM canvas_notes n WHERE n.deleted_at IS NULL`)
 	var args []any
@@ -1182,7 +1340,7 @@ func listNotesTx(ctx context.Context, tx sqlite.DBTX, query domain.NoteListQuery
 			}
 		}
 		parsed := domain.SummarizeDocument(json.RawMessage(docStr))
-		if filter != "" && !domain.MatchesSearchQuery(parsed.PlainText, filter) && !domain.MatchesSearchQuery(parsed.Label, filter) {
+		if filter != "" && !ftsMatched[id] && !domain.MatchesSearchQuery(parsed.PlainText, filter) && !domain.MatchesSearchQuery(parsed.Label, filter) {
 			continue
 		}
 		ranked = append(ranked, rankedSummary{
@@ -1298,7 +1456,7 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT src.id, src.document_state, r.kind, r.context_excerpt, r.source_block_id, r.target_block_id
+		SELECT src.id, src.document_state, r.kind, r.context_excerpt, r.source_block_id, r.target_block_id, r.occurrence_index
 		FROM note_references r
 		INNER JOIN canvas_notes src ON src.id = r.source_note_id
 		WHERE r.target_note_id = ? AND r.source_note_id <> ? AND src.deleted_at IS NULL
@@ -1310,17 +1468,18 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	backlinks := []domain.NoteBacklinkInfo{}
 	refNoteIDs := []string{}
 	seenRefNotes := map[string]bool{}
-	seenBacklinkKind := map[string]bool{}
+	seenBacklink := map[string]bool{}
 	for rows.Next() {
 		var refID, docStr, kind, excerpt, sourceBlockID, targetBlockID string
-		if err := rows.Scan(&refID, &docStr, &kind, &excerpt, &sourceBlockID, &targetBlockID); err != nil {
+		var occurrenceIndex int
+		if err := rows.Scan(&refID, &docStr, &kind, &excerpt, &sourceBlockID, &targetBlockID, &occurrenceIndex); err != nil {
 			return domain.NoteInfo{}, err
 		}
-		key := refID + "\x00" + kind
-		if seenBacklinkKind[key] {
+		key := refID + "\x00" + kind + "\x00" + sourceBlockID + "\x00" + targetBlockID + "\x00" + strconv.Itoa(occurrenceIndex)
+		if seenBacklink[key] {
 			continue
 		}
-		seenBacklinkKind[key] = true
+		seenBacklink[key] = true
 		if !seenRefNotes[refID] {
 			seenRefNotes[refID] = true
 			refNoteIDs = append(refNoteIDs, refID)
@@ -1356,7 +1515,7 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	}
 
 	outRows, err := tx.QueryContext(ctx, `
-		SELECT r.target_note_id, r.kind, r.context_excerpt, r.source_block_id, r.target_block_id, tgt.document_state
+		SELECT r.target_note_id, r.kind, r.context_excerpt, r.source_block_id, r.target_block_id, r.occurrence_index, tgt.document_state
 		FROM note_references r
 		LEFT JOIN canvas_notes tgt ON tgt.id = r.target_note_id AND tgt.deleted_at IS NULL
 		WHERE r.source_note_id = ?
@@ -1369,11 +1528,12 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	seenOutgoing := map[string]bool{}
 	for outRows.Next() {
 		var tgtID, kind, excerpt, sourceBlockID, targetBlockID string
+		var occurrenceIndex int
 		var tgtDoc sql.NullString
-		if err := outRows.Scan(&tgtID, &kind, &excerpt, &sourceBlockID, &targetBlockID, &tgtDoc); err != nil {
+		if err := outRows.Scan(&tgtID, &kind, &excerpt, &sourceBlockID, &targetBlockID, &occurrenceIndex, &tgtDoc); err != nil {
 			return domain.NoteInfo{}, err
 		}
-		key := tgtID + "\x00" + kind
+		key := tgtID + "\x00" + kind + "\x00" + sourceBlockID + "\x00" + targetBlockID + "\x00" + strconv.Itoa(occurrenceIndex)
 		if seenOutgoing[key] {
 			continue
 		}

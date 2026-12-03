@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   areNoteDocumentsEqual,
   cloneBlocksWithFreshIds,
+  collectKnownNoteInstanceIds,
+  detectUnregisteredNoteCopies,
   duplicatedNoteInstanceIds,
   emptyNoteDocument,
   ensureUniqueBlockIds,
@@ -362,4 +364,42 @@ test("Canvas Note reference keeps a valid card shape and drops unknown ones", ()
   assert.deepEqual(readCanvasNoteReference({ customData: square }), { noteId: "n1", instanceId: "i1", shape: "square" });
   const bogus = { notespaceNote: { noteId: "n1", instanceId: "i1", shape: "hexagon" } };
   assert.deepEqual(readCanvasNoteReference({ customData: bogus }), { noteId: "n1", instanceId: "i1" });
+});
+
+test("detectUnregisteredNoteCopies distinguishes cross-whiteboard pastes (link) from same-board duplicates (duplicate)", () => {
+  const localOriginal = {
+    id: "el-local",
+    customData: withCanvasNoteReference({}, { noteId: "n1", instanceId: "inst-local", workspaceId: "ws-A" }),
+  };
+  const sameBoardDuplicate = {
+    id: "el-dup",
+    customData: withCanvasNoteReference({}, { noteId: "n1", instanceId: "inst-local", workspaceId: "ws-A" }),
+  };
+  const foreignByWorkspace = {
+    id: "el-foreign-ws",
+    customData: withCanvasNoteReference({}, { noteId: "n2", instanceId: "inst-foreign-1", workspaceId: "ws-B" }),
+  };
+  const foreignByUnknownInstance = {
+    id: "el-foreign-unknown",
+    customData: withCanvasNoteReference({}, { noteId: "n3", instanceId: "inst-from-legacy-board" }),
+  };
+  const deleted = {
+    id: "el-deleted",
+    isDeleted: true,
+    customData: withCanvasNoteReference({}, { noteId: "n4", instanceId: "inst-deleted", workspaceId: "ws-B" }),
+  };
+
+  const known = collectKnownNoteInstanceIds([localOriginal, deleted]);
+  assert.deepEqual(Array.from(known), ["inst-local"]);
+
+  const pending = detectUnregisteredNoteCopies(
+    [localOriginal, sameBoardDuplicate, foreignByWorkspace, foreignByUnknownInstance, deleted],
+    { currentWorkspaceId: "ws-A", knownInstanceIds: known },
+  );
+
+  assert.deepEqual(pending, [
+    { elementId: "el-dup", mode: "duplicate" },
+    { elementId: "el-foreign-ws", mode: "link" },
+    { elementId: "el-foreign-unknown", mode: "link" },
+  ]);
 });

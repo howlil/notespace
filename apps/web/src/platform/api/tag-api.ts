@@ -6,6 +6,7 @@ export type Tag = {
   id: string;
   name: string;
   normalizedKey: string;
+  parentId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -85,9 +86,25 @@ export type TagView = {
   filter: TagFilterGroup;
   sort: TagSortRule[];
   hiddenColumns: string[];
+  /** Manual card order per group key (persisted server-side). */
+  cardOrder?: Record<string, string[]>;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
+};
+
+export type TagDatabaseOptions = {
+  limit?: number;
+  offset?: number;
+  includeDescendants?: boolean;
+  filter?: TagFilterGroup;
+  sort?: TagSortRule[];
+};
+
+export type BatchTagPropertyValuesInput = {
+  noteIds: string[];
+  propertyId: string;
+  value: unknown;
 };
 
 export type TagDatabase = {
@@ -116,13 +133,15 @@ export type NotePropertiesResponse = {
 
 interface TagHttpClient {
   listTags(): Promise<Tag[]>;
-  createTag(name: string): Promise<Tag>;
+  createTag(name: string, parentId?: string | null): Promise<Tag>;
   renameTag(tagId: string, name: string): Promise<Tag>;
+  updateTag(tagId: string, patch: { name?: string; parentId?: string | null }): Promise<Tag>;
   deleteTag(tagId: string): Promise<void>;
   assignNoteTag(noteId: string, tagId: string): Promise<void>;
   removeNoteTag(noteId: string, tagId: string): Promise<void>;
   batchUpdateNoteTags(noteIds: string[], addTagIds: string[], removeTagIds: string[]): Promise<void>;
-  getTagDatabase(tagId: string, options?: { limit?: number; offset?: number }): Promise<TagDatabase>;
+  batchUpdateTagPropertyValues(tagId: string, input: BatchTagPropertyValuesInput): Promise<void>;
+  getTagDatabase(tagId: string, options?: TagDatabaseOptions): Promise<TagDatabase>;
   createTagProperty(tagId: string, input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[] }): Promise<TagProperty>;
   updateTagProperty(
     tagId: string,
@@ -141,6 +160,7 @@ interface TagHttpClient {
       filter?: TagFilterGroup;
       sort?: TagSortRule[];
       hiddenColumns?: string[];
+      cardOrder?: Record<string, string[]>;
       sortOrder?: number;
     },
   ): Promise<TagView>;
@@ -157,13 +177,21 @@ function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttp
       if (Array.isArray(response)) return response;
       return Array.isArray(response?.tags) ? response.tags : [];
     },
-    createTag: async (name) => {
+    createTag: async (name, parentId) => {
       const created = await request<Tag>("/api/tags", {
         method: "POST",
-        ...json({ name }),
+        ...json(parentId ? { name, parentId } : { name }),
       }, transport);
       notifyLibraryChanged();
       return created;
+    },
+    updateTag: async (tagId, patch) => {
+      const updated = await request<Tag>(`/api/tags/${encodeURIComponent(tagId)}`, {
+        method: "PATCH",
+        ...json(patch),
+      }, transport);
+      notifyLibraryChanged();
+      return updated;
     },
     renameTag: async (tagId, name) => {
       const renamed = await request<Tag>(`/api/tags/${encodeURIComponent(tagId)}`, {
@@ -199,10 +227,20 @@ function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttp
       }, transport);
       notifyLibraryChanged();
     },
+    batchUpdateTagPropertyValues: async (tagId, input) => {
+      await request<void>(`/api/tags/${encodeURIComponent(tagId)}/batch-property-values`, {
+        method: "POST",
+        ...json(input),
+      }, transport);
+      notifyLibraryChanged();
+    },
     getTagDatabase: (tagId, options) => {
       const params = new URLSearchParams();
       if (typeof options?.limit === "number") params.set("limit", String(options.limit));
       if (typeof options?.offset === "number") params.set("offset", String(options.offset));
+      if (options?.includeDescendants) params.set("includeDescendants", "true");
+      if (options?.filter && options.filter.rules.length > 0) params.set("filterJson", JSON.stringify(options.filter));
+      if (options?.sort && options.sort.length > 0) params.set("sortJson", JSON.stringify(options.sort));
       const qs = params.toString();
       return request<TagDatabase>(
         `/api/tags/${encodeURIComponent(tagId)}/database${qs ? `?${qs}` : ""}`,
@@ -271,6 +309,8 @@ const defaultClient = createTagHttpClient();
 export const listTags = defaultClient.listTags;
 export const createTag = defaultClient.createTag;
 export const renameTag = defaultClient.renameTag;
+export const updateTag = defaultClient.updateTag;
+export const batchUpdateTagPropertyValues = defaultClient.batchUpdateTagPropertyValues;
 export const deleteTag = defaultClient.deleteTag;
 export const assignNoteTag = defaultClient.assignNoteTag;
 export const removeNoteTag = defaultClient.removeNoteTag;

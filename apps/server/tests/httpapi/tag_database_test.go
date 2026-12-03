@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"testing"
 
@@ -145,5 +146,97 @@ func TestTagDatabasePropertiesViewsDeleteAndBackup(t *testing.T) {
 	preserved, err := st.GetNote(ctx, note.ID)
 	if err != nil || preserved.ID != note.ID {
 		t.Fatalf("expected note to remain intact after deleting tag, err=%v", err)
+	}
+}
+
+func TestTagHierarchyCardsFilterSortCardOrderValidationAndBatchPropertyValuesHTTPAPI(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "tag-db-parity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	api := newAPI(st)
+
+	// Create root & child tag with parentId.
+	rootRes := call(t, api, http.MethodPost, "/api/tags", map[string]any{"name": "Science"})
+	expect(t, rootRes, http.StatusCreated)
+	var rootTag domain.Tag
+	if err := json.Unmarshal(rootRes.Body.Bytes(), &rootTag); err != nil {
+		t.Fatal(err)
+	}
+	childRes := call(t, api, http.MethodPost, "/api/tags", map[string]any{"name": "Physics", "parentId": rootTag.ID})
+	expect(t, childRes, http.StatusCreated)
+	var childTag domain.Tag
+	if err := json.Unmarshal(childRes.Body.Bytes(), &childTag); err != nil {
+		t.Fatal(err)
+	}
+	if childTag.ParentID == nil || *childTag.ParentID != rootTag.ID {
+		t.Fatalf("childTag.ParentID = %v, want %q", childTag.ParentID, rootTag.ID)
+	}
+
+	// Cycle rejection over HTTP PATCH /api/tags/{id}.
+	expect(t, call(t, api, http.MethodPatch, "/api/tags/"+rootTag.ID, map[string]any{"parentId": childTag.ID}), http.StatusBadRequest)
+
+	// Create two notes: one on rootTag, one on childTag.
+	n1, err := st.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Quantum Mechanics")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := st.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Classical Optics")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, call(t, api, http.MethodPost, "/api/notes/"+n1.ID+"/tags", map[string]string{"tagId": rootTag.ID}), http.StatusNoContent)
+	expect(t, call(t, api, http.MethodPost, "/api/notes/"+n2.ID+"/tags", map[string]string{"tagId": childTag.ID}), http.StatusNoContent)
+
+	// Create URL property and verify strict validation rejects javascript: scheme.
+	propRes := call(t, api, http.MethodPost, "/api/tags/"+rootTag.ID+"/properties", domain.CreateTagPropertyRequest{
+		Name: "Homepage",
+		Kind: "url",
+	})
+	expect(t, propRes, http.StatusCreated)
+	var urlProp domain.TagProperty
+	if err := json.Unmarshal(propRes.Body.Bytes(), &urlProp); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, call(t, api, http.MethodPut, "/api/notes/"+n1.ID+"/properties/"+urlProp.ID, map[string]any{"value": "javascript:alert(1)"}), http.StatusBadRequest)
+
+	// Batch set valid URL property across both notes.
+	expect(t, call(t, api, http.MethodPost, "/api/tags/"+rootTag.ID+"/batch-property-values", domain.BatchTagPropertyValuesRequest{
+		NoteIDs:    []string{n1.ID, n2.ID},
+		PropertyID: urlProp.ID,
+		Value:      json.RawMessage(`"https://example.org/physics"`),
+	}), http.StatusNoContent)
+
+	// Patch default view with persisted cardOrder.
+	order := map[string][]string{"default": {n2.ID, n1.ID}}
+	patchViewRes := call(t, api, http.MethodPatch, "/api/tags/"+rootTag.ID+"/views/default-"+rootTag.ID, domain.UpdateTagViewRequest{
+		CardOrder: &order,
+	})
+	expect(t, patchViewRes, http.StatusOK)
+	var updatedView domain.TagView
+	if err := json.Unmarshal(patchViewRes.Body.Bytes(), &updatedView); err != nil {
+		t.Fatal(err)
+	}
+	if len(updatedView.CardOrder["default"]) != 2 || updatedView.CardOrder["default"][0] != n2.ID {
+		t.Fatalf("updatedView.CardOrder = %+v", updatedView.CardOrder)
+	}
+
+	// GET /api/tags/{id}/cards with includeDescendants=true, filterJson, and sortJson.
+	qs := url.Values{}
+	qs.Set("includeDescendants", "true")
+	qs.Set("filterJson", `{"conjunction":"and","rules":[{"field":"`+urlProp.ID+`","operator":"contains","value":"example.org"}]}`)
+	qs.Set("sortJson", `[{"field":"title","direction":"asc"}]`)
+	qs.Set("limit", "1")
+	qs.Set("offset", "0")
+	cardsRes := call(t, api, http.MethodGet, "/api/tags/"+rootTag.ID+"/cards?"+qs.Encode(), nil)
+	expect(t, cardsRes, http.StatusOK)
+	var dbPage domain.TagDatabase
+	if err := json.Unmarshal(cardsRes.Body.Bytes(), &dbPage); err != nil {
+		t.Fatal(err)
+	}
+	if dbPage.TotalCards != 2 || !dbPage.HasMore || len(dbPage.Cards) != 1 || dbPage.Cards[0].ID != n2.ID {
+		t.Fatalf("GET /api/tags/{id}/cards = total=%d hasMore=%v cards=%+v; want Classical Optics (n2) first", dbPage.TotalCards, dbPage.HasMore, dbPage.Cards)
 	}
 }

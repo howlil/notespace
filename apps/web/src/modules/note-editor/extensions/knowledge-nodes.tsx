@@ -37,7 +37,9 @@ import {
   findBlockPreviewInDoc,
   noteDocBodyExcerpt,
 } from "../model/note-doc-helpers";
+import { resolveUnresolvedReferenceKind } from "../model/unresolved-reference";
 import { useNoteSurfaceActions } from "../note-surface-actions";
+import { UnresolvedReferencePopover } from "../UnresolvedReferencePopover";
 import { useReferencedCanvasNote } from "../use-note-store";
 
 export type NoteReferenceTargetType = "note" | "block" | "workspace" | "date";
@@ -126,7 +128,14 @@ function normalizeTargetType(raw: unknown): NoteReferenceTargetType {
   return "note";
 }
 
-function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
+function NoteReferenceNodeView({
+  node,
+  editor,
+  getPos,
+  extension,
+  selected,
+  updateAttributes,
+}: NodeViewProps) {
   const targetType = normalizeTargetType(node.attrs.targetType);
   const targetId = typeof node.attrs.targetId === "string" ? node.attrs.targetId : "";
   const targetBlockId = typeof node.attrs.targetBlockId === "string" && node.attrs.targetBlockId
@@ -145,6 +154,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
   const surfaceActions = useNoteSurfaceActions();
 
   const [hoverRect, setHoverRect] = useState<FloatingAnchorRect | null>(null);
+  const [recoveryAnchor, setRecoveryAnchor] = useState<FloatingAnchorRect | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const pillRef = useRef<HTMLButtonElement | null>(null);
 
@@ -160,6 +170,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         state: "ready" as const,
         title: fallbackLabel || date || targetId || "Reference",
         preview: targetType === "workspace" ? "Workspace map" : date ? `Journal · ${date}` : "",
+        missingBlock: false,
       };
     }
 
@@ -168,6 +179,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         state: "unresolved" as const,
         title: fallbackLabel || "Unresolved reference",
         preview: "Reference target is empty.",
+        missingBlock: false,
       };
     }
 
@@ -176,6 +188,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         state: "loading" as const,
         title: fallbackLabel || "Loading…",
         preview: "Loading reference…",
+        missingBlock: false,
       };
     }
 
@@ -184,6 +197,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         state: "unresolved" as const,
         title: fallbackLabel || noteFirstLine(entry.note.document) || "Trashed card",
         preview: "Target note is in Trash.",
+        missingBlock: false,
       };
     }
 
@@ -192,6 +206,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         state: "unresolved" as const,
         title: fallbackLabel || "Unresolved reference",
         preview: entry.status === "failed" ? entry.message : "Target note no longer exists.",
+        missingBlock: false,
       };
     }
 
@@ -205,6 +220,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
           state: "unresolved" as const,
           title: fallbackLabel || liveNoteTitle,
           preview: "Referenced block was deleted or moved.",
+          missingBlock: true,
         };
       }
       const blockExcerpt = findBlockPreviewInDoc(doc, targetBlockId!, 140) || liveNoteTitle;
@@ -212,6 +228,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         state: "ready" as const,
         title: fallbackLabel || blockExcerpt,
         preview: blockExcerpt,
+        missingBlock: false,
       };
     }
 
@@ -219,12 +236,32 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
       state: "ready" as const,
       title: targetType === "date" ? (date || liveNoteTitle) : liveNoteTitle,
       preview: noteDocBodyExcerpt(doc, 160) || "No additional content",
+      missingBlock: false,
     };
   }, [date, entry, fallbackLabel, shouldLookupNote, targetBlockId, targetId, targetType]);
 
   const isUnresolved = resolution.state === "unresolved";
+  const unresolvedKind = useMemo(
+    () => (
+      isUnresolved
+        ? resolveUnresolvedReferenceKind({
+            entryStatus: entry.status,
+            targetNoteId: targetId,
+            missingBlock: resolution.missingBlock,
+          })
+        : null
+    ),
+    [entry.status, isUnresolved, resolution.missingBlock, targetId],
+  );
+
+  useEffect(() => {
+    if (!isUnresolved && recoveryAnchor) {
+      setRecoveryAnchor(null);
+    }
+  }, [isUnresolved, recoveryAnchor]);
 
   const handleMouseEnter = () => {
+    if (recoveryAnchor) return;
     if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = window.setTimeout(() => {
       const rect = pillRef.current?.getBoundingClientRect();
@@ -242,10 +279,30 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
     setHoverRect(null);
   };
 
+  const openNoteById = (noteIdToOpen: string) => {
+    const options = extension.options as NoteReferenceNodeOptions | undefined;
+    if (options?.onNavigateReference) {
+      options.onNavigateReference(
+        { targetType: "note", targetId: noteIdToOpen },
+        { altKey: false, metaKey: false, ctrlKey: false },
+      );
+      return;
+    }
+    surfaceActions.openInSideCards?.(noteIdToOpen);
+  };
+
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    if (isUnresolved) return;
+    setHoverRect(null);
+
+    if (isUnresolved) {
+      const rect = pillRef.current?.getBoundingClientRect();
+      if (rect) {
+        setRecoveryAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom });
+      }
+      return;
+    }
 
     const target: NoteReferenceTarget = {
       targetType,
@@ -266,12 +323,53 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
       return;
     }
 
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && targetId && targetType !== "workspace") {
+      if (surfaceActions.onOpenNoteInBackgroundTab) {
+        surfaceActions.onOpenNoteInBackgroundTab(targetId);
+        return;
+      }
+    }
+
     if (event.altKey && targetId && surfaceActions.openInSideCards && targetType !== "workspace") {
       surfaceActions.openInSideCards(targetId, {
         ...(targetBlockId ? { blockId: targetBlockId } : {}),
       });
     }
   };
+
+  const handleAuxClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.button !== 1 || isUnresolved || targetType === "workspace" || !targetId) return;
+    if (!surfaceActions.onOpenNoteInBackgroundTab) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setHoverRect(null);
+    surfaceActions.onOpenNoteInBackgroundTab(targetId);
+  };
+
+  const canMutateEditor = Boolean(editor?.isEditable);
+
+  const handleRelink = canMutateEditor
+    ? ({ targetNoteId: nextId, label: nextLabel }: { targetNoteId: string; label: string }) => {
+        updateAttributes({
+          targetType: "note",
+          targetId: nextId,
+          targetBlockId: null,
+          label: nextLabel,
+        });
+      }
+    : undefined;
+
+  const handleConvertToPlainText = canMutateEditor
+    ? (plainText: string) => {
+        const pos = typeof getPos === "function" ? getPos() : null;
+        if (typeof pos !== "number") return;
+        editor
+          .chain()
+          .focus()
+          .insertContentAt({ from: pos, to: pos + node.nodeSize }, plainText)
+          .run();
+      }
+    : undefined;
 
   const Icon = isUnresolved
     ? AlertTriangle
@@ -293,18 +391,18 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         data-target-type={targetType}
         data-target-id={targetId}
         data-reference-state={resolution.state}
-        aria-disabled={isUnresolved || undefined}
-        title={isUnresolved ? `Unresolved reference: ${resolution.preview}` : resolution.title}
+        title={isUnresolved ? `Unresolved reference — click to recover (${resolution.preview})` : resolution.title}
         onMouseDown={(event) => event.preventDefault()}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onClick={handleClick}
+        onAuxClick={handleAuxClick}
         className={cn(
-          "inline-flex max-w-[260px] items-center gap-1 rounded-md border px-1.5 py-0.5 align-baseline text-xs font-medium transition-colors",
+          "inline-flex max-w-[260px] cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 align-baseline text-xs font-medium transition-colors",
           selected && "ring-1 ring-accent",
           isUnresolved
-            ? "cursor-not-allowed border-danger/35 bg-danger/10 text-danger line-through decoration-danger/60"
-            : "cursor-pointer border-accent/30 bg-tint/70 text-accent hover:bg-tint",
+            ? "border-danger/35 bg-danger/10 text-danger line-through decoration-danger/60 hover:bg-danger/15"
+            : "border-accent/30 bg-tint/70 text-accent hover:bg-tint",
         )}
       >
         <Icon className="size-3 shrink-0" aria-hidden="true" />
@@ -313,7 +411,7 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
         </span>
       </button>
 
-      {hoverRect && (
+      {hoverRect && !recoveryAnchor && (
         <FloatingRectPortal
           rect={hoverRect}
           width={276}
@@ -331,13 +429,30 @@ function NoteReferenceNodeView({ node, extension, selected }: NodeViewProps) {
             <p className="m-0 line-clamp-3 text-xs leading-snug text-muted">
               {resolution.preview}
             </p>
-            {!isUnresolved && targetType !== "workspace" && (
+            {isUnresolved ? (
+              <div className="pt-0.5 text-2xs text-muted/80">
+                Click to restore, relink, or convert to text
+              </div>
+            ) : targetType !== "workspace" ? (
               <div className="pt-0.5 text-2xs text-muted/80">
                 Click to open · Alt+Click for Side Cards
               </div>
-            )}
+            ) : null}
           </div>
         </FloatingRectPortal>
+      )}
+
+      {recoveryAnchor && unresolvedKind && (
+        <UnresolvedReferencePopover
+          anchor={recoveryAnchor}
+          kind={unresolvedKind}
+          targetNoteId={targetId}
+          label={fallbackLabel || resolution.title}
+          onClose={() => setRecoveryAnchor(null)}
+          onRelink={handleRelink}
+          onConvertToPlainText={handleConvertToPlainText}
+          onOpenCard={openNoteById}
+        />
       )}
     </NodeViewWrapper>
   );
@@ -603,7 +718,14 @@ function EmbedDocumentPreview({
   );
 }
 
-function EmbedBlockNodeView({ node, extension, selected }: NodeViewProps) {
+function EmbedBlockNodeView({
+  node,
+  editor,
+  getPos,
+  extension,
+  selected,
+  updateAttributes,
+}: NodeViewProps) {
   const blockId = typeof node.attrs.blockId === "string" ? node.attrs.blockId : undefined;
   const targetType: "note" | "block" = node.attrs.targetType === "block" ? "block" : "note";
   const targetNoteId = typeof node.attrs.targetNoteId === "string" ? node.attrs.targetNoteId : "";
@@ -616,6 +738,39 @@ function EmbedBlockNodeView({ node, extension, selected }: NodeViewProps) {
   const isCycle = Boolean(targetNoteId && ancestors.has(targetNoteId));
   const entry = useReferencedCanvasNote(!isCycle && targetNoteId ? targetNoteId : "");
   const surfaceActions = useNoteSurfaceActions();
+  const [recoveryAnchor, setRecoveryAnchor] = useState<FloatingAnchorRect | null>(null);
+  const unresolvedCardRef = useRef<HTMLDivElement | null>(null);
+
+  const missingBlock = entry.status === "ready"
+    && targetType === "block"
+    && (!targetBlockId || !findBlockById(entry.note.document, targetBlockId));
+
+  const isUnresolved = !isCycle && (
+    !targetNoteId
+    || entry.status === "missing"
+    || entry.status === "trashed"
+    || entry.status === "failed"
+    || missingBlock
+  );
+
+  const unresolvedKind = useMemo(
+    () => (
+      isUnresolved
+        ? resolveUnresolvedReferenceKind({
+            entryStatus: entry.status,
+            targetNoteId,
+            missingBlock,
+          })
+        : null
+    ),
+    [entry.status, isUnresolved, missingBlock, targetNoteId],
+  );
+
+  useEffect(() => {
+    if (!isUnresolved && recoveryAnchor) {
+      setRecoveryAnchor(null);
+    }
+  }, [isUnresolved, recoveryAnchor]);
 
   if (isCycle) {
     return (
@@ -636,16 +791,6 @@ function EmbedBlockNodeView({ node, extension, selected }: NodeViewProps) {
       </NodeViewWrapper>
     );
   }
-
-  const missingBlock = entry.status === "ready"
-    && targetType === "block"
-    && (!targetBlockId || !findBlockById(entry.note.document, targetBlockId));
-
-  const isUnresolved = !targetNoteId
-    || entry.status === "missing"
-    || entry.status === "trashed"
-    || entry.status === "failed"
-    || missingBlock;
 
   if (entry.status === "loading" && targetNoteId) {
     return (
@@ -676,6 +821,58 @@ function EmbedBlockNodeView({ node, extension, selected }: NodeViewProps) {
             ? entry.message
             : "Embedded note was deleted or is unavailable.";
 
+    const canMutateEditor = Boolean(editor?.isEditable);
+
+    const openRecovery = (event: MouseEvent<HTMLElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = (event.currentTarget ?? unresolvedCardRef.current)?.getBoundingClientRect();
+      if (rect) {
+        setRecoveryAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom });
+      }
+    };
+
+    const handleRelink = canMutateEditor
+      ? ({ targetNoteId: nextId, label: nextLabel }: { targetNoteId: string; label: string }) => {
+          updateAttributes({
+            targetType: "note",
+            targetNoteId: nextId,
+            targetBlockId: null,
+            label: nextLabel,
+          });
+        }
+      : undefined;
+
+    const handleConvertToPlainText = canMutateEditor
+      ? (plainText: string) => {
+          const pos = typeof getPos === "function" ? getPos() : null;
+          if (typeof pos !== "number") return;
+          editor
+            .chain()
+            .focus()
+            .insertContentAt(
+              { from: pos, to: pos + node.nodeSize },
+              {
+                type: "paragraph",
+                content: plainText ? [{ type: "text", text: plainText }] : [],
+              },
+            )
+            .run();
+        }
+      : undefined;
+
+    const openNoteById = (noteIdToOpen: string) => {
+      const options = extension.options as EmbedBlockNodeOptions | undefined;
+      if (options?.onNavigateReference) {
+        options.onNavigateReference(
+          { targetType: "note", targetId: noteIdToOpen },
+          { altKey: false, metaKey: false, ctrlKey: false },
+        );
+        return;
+      }
+      surfaceActions.openInSideCards?.(noteIdToOpen);
+    };
+
     return (
       <NodeViewWrapper
         as="div"
@@ -684,15 +881,53 @@ function EmbedBlockNodeView({ node, extension, selected }: NodeViewProps) {
         data-embed-state="unresolved"
         contentEditable={false}
         className={cn(
-          "my-2 flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2.5 text-xs text-danger",
+          "my-2 rounded-lg border border-danger/35 bg-danger/10 text-xs text-danger",
           selected && "ring-1 ring-accent",
         )}
       >
-        <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <div className="font-medium">Unresolved embed</div>
-          <div className="text-2xs text-danger/90">{reason}</div>
+        <div
+          ref={unresolvedCardRef}
+          role="button"
+          tabIndex={0}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={openRecovery}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              const rect = unresolvedCardRef.current?.getBoundingClientRect();
+              if (rect) {
+                setRecoveryAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom });
+              }
+            }
+          }}
+          className="flex cursor-pointer items-start justify-between gap-2 rounded-lg px-3 py-2.5 transition-colors hover:bg-danger/15"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">
+                {fallbackLabel ? `Unresolved embed: ${fallbackLabel}` : "Unresolved embed"}
+              </div>
+              <div className="text-2xs text-danger/90">{reason}</div>
+            </div>
+          </div>
+          <span className="shrink-0 rounded border border-danger/35 bg-surface px-1.5 py-0.5 text-2xs font-medium text-danger">
+            Recover
+          </span>
         </div>
+
+        {recoveryAnchor && unresolvedKind && (
+          <UnresolvedReferencePopover
+            anchor={recoveryAnchor}
+            kind={unresolvedKind}
+            targetNoteId={targetNoteId}
+            label={fallbackLabel}
+            onClose={() => setRecoveryAnchor(null)}
+            onRelink={handleRelink}
+            onConvertToPlainText={handleConvertToPlainText}
+            onOpenCard={openNoteById}
+          />
+        )}
       </NodeViewWrapper>
     );
   }

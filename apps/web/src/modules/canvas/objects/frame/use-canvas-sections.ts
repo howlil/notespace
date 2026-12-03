@@ -8,10 +8,14 @@ import { withCanvasWorkspaceShortcut } from "../../../../entities/workspace-shor
 import { codeOverlayElements } from "../../core/canvas-scene-state";
 import { isFrameElement } from "./canvas-frame-style";
 import {
+  computeAutoGrownSectionUpdates,
   computeFitSectionBounds,
+  computeNestedSectionCascadeDeltas,
   computeSectionBoundsAroundElements,
   computeTidySectionLayout,
   findDeepestContainingFrame,
+  readSectionParentFrameId,
+  withSectionParentFrameId,
 } from "./section-model";
 
 type UseCanvasSectionsParams = {
@@ -47,11 +51,12 @@ export function useCanvasSections({
     api: ExcalidrawImperativeAPI,
     elements: readonly OrderedExcalidrawElement[],
     selectedElementIds?: Record<string, true>,
+    options?: { captureUpdate?: CaptureUpdateAction },
   ) => {
     api.updateScene({
       elements,
       ...(selectedElementIds ? { appState: { selectedElementIds } } : {}),
-      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      captureUpdate: options?.captureUpdate ?? CaptureUpdateAction.IMMEDIATELY,
     });
     setSceneElements(elements);
     setOverlayElements?.(codeOverlayElements(elements));
@@ -109,7 +114,10 @@ export function useCanvasSections({
     const frame = allElements.find((element) => element.id === frameId && !element.isDeleted && isFrameElement(element));
     if (!frame) return false;
 
-    const members = allElements.filter((element) => !element.isDeleted && element.frameId === frameId);
+    const members = allElements.filter((element) => (
+      !element.isDeleted
+      && (element.frameId === frameId || (isFrameElement(element) && readSectionParentFrameId(element) === frameId))
+    ));
     const nextBounds = computeFitSectionBounds(frame, members);
     const nextElements = allElements.map((element) => (
       element.id === frameId ? newElementWith(element, nextBounds) : element
@@ -146,10 +154,16 @@ export function useCanvasSections({
     const allElements = api.getSceneElementsIncludingDeleted();
     const frame = allElements.find((element) => element.id === frameId && !element.isDeleted && isFrameElement(element));
     if (!frame) return false;
+    const grandParentId = readSectionParentFrameId(frame);
 
     const nextElements = allElements.map((element) => {
       if (element.id === frameId) {
         return newElementWith(element, { isDeleted: true });
+      }
+      if (isFrameElement(element) && readSectionParentFrameId(element) === frameId) {
+        return newElementWith(element, {
+          customData: withSectionParentFrameId(element.customData, grandParentId),
+        });
       }
       if (element.frameId === frameId) {
         return newElementWith(element, { frameId: null });
@@ -158,6 +172,42 @@ export function useCanvasSections({
     }) as OrderedExcalidrawElement[];
 
     commitScene(api, nextElements, {});
+    return true;
+  }, [apiRef, commitScene]);
+
+  const cascadeMovedSections = useCallback((
+    preDragPositions: ReadonlyMap<string, { x: number; y: number }>,
+  ): boolean => {
+    const api = apiRef.current;
+    if (!api) return false;
+    const allElements = api.getSceneElementsIncludingDeleted();
+    const deltas = computeNestedSectionCascadeDeltas(allElements, preDragPositions);
+    if (deltas.size === 0) return false;
+
+    const nextElements = allElements.map((element) => {
+      const delta = deltas.get(element.id);
+      if (!delta || element.isDeleted) return element;
+      return newElementWith(element, { x: element.x + delta.dx, y: element.y + delta.dy });
+    }) as OrderedExcalidrawElement[];
+
+    commitScene(api, nextElements, undefined, { captureUpdate: CaptureUpdateAction.NEVER });
+    return true;
+  }, [apiRef, commitScene]);
+
+  const autoGrowSectionsForElements = useCallback((triggerElementIds: readonly string[]): boolean => {
+    if (triggerElementIds.length === 0) return false;
+    const api = apiRef.current;
+    if (!api) return false;
+    const allElements = api.getSceneElementsIncludingDeleted();
+    const growthUpdates = computeAutoGrownSectionUpdates(allElements, triggerElementIds, 28);
+    if (growthUpdates.size === 0) return false;
+
+    const nextElements = allElements.map((element) => {
+      const nextBounds = growthUpdates.get(element.id);
+      return nextBounds ? newElementWith(element, nextBounds) : element;
+    }) as OrderedExcalidrawElement[];
+
+    commitScene(api, nextElements, undefined, { captureUpdate: CaptureUpdateAction.NEVER });
     return true;
   }, [apiRef, commitScene]);
 
@@ -171,9 +221,20 @@ export function useCanvasSections({
     const movedSet = new Set(movedElementIds);
     let changed = false;
 
-    const nextElements = allElements.map((element) => {
-      if (!movedSet.has(element.id) || element.isDeleted || isFrameElement(element)) {
+    let nextElements = allElements.map((element) => {
+      if (!movedSet.has(element.id) || element.isDeleted) {
         return element;
+      }
+      if (isFrameElement(element)) {
+        const containingFrame = findDeepestContainingFrame(element, liveFrames);
+        const nextParentId = containingFrame ? containingFrame.id : null;
+        if (readSectionParentFrameId(element) === nextParentId) {
+          return element;
+        }
+        changed = true;
+        return newElementWith(element, {
+          customData: withSectionParentFrameId(element.customData, nextParentId),
+        });
       }
       const containingFrame = findDeepestContainingFrame(element, liveFrames);
       const nextFrameId = containingFrame ? containingFrame.id : null;
@@ -184,8 +245,20 @@ export function useCanvasSections({
       return newElementWith(element, { frameId: nextFrameId });
     }) as OrderedExcalidrawElement[];
 
+    // Expand containing sections (and ancestors) if a moved member still belongs to the section
+    // but now sits near or past its boundary.
+    const growthUpdates = computeAutoGrownSectionUpdates(nextElements, movedElementIds, 28);
+    if (growthUpdates.size > 0) {
+      changed = true;
+      nextElements = nextElements.map((element) => {
+        const nextBounds = growthUpdates.get(element.id);
+        return nextBounds ? newElementWith(element, nextBounds) : element;
+      }) as OrderedExcalidrawElement[];
+    }
+
     if (!changed) return false;
-    commitScene(api, nextElements);
+    // Never create a second Undo step for post-drag membership/auto-grow reconciliation.
+    commitScene(api, nextElements, undefined, { captureUpdate: CaptureUpdateAction.NEVER });
     return true;
   }, [apiRef, commitScene]);
 
@@ -277,6 +350,8 @@ export function useCanvasSections({
     fitSectionToContent,
     tidySection,
     ungroupSection,
+    cascadeMovedSections,
+    autoGrowSectionsForElements,
     syncElementFrameMembership,
     insertWorkspaceShortcut,
     turnSectionIntoSubWorkspace,

@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	Version          = 10
-	SchemaVersion    = 22
+	Version          = 11
+	SchemaVersion    = 23
 	ManifestPath     = "manifest.json"
 	MaxManifestBytes = 16 << 20
 )
@@ -578,6 +578,23 @@ func normalizeArchiveNotes(notes []domain.Note) []domain.Note {
 	return out
 }
 
+func normalizeArchiveTagViews(views []domain.TagView) []domain.TagView {
+	if len(views) == 0 {
+		return views
+	}
+	out := make([]domain.TagView, len(views))
+	copy(out, views)
+	for i := range out {
+		if out[i].HiddenColumns == nil {
+			out[i].HiddenColumns = []string{}
+		}
+		if out[i].CardOrder == nil {
+			out[i].CardOrder = map[string][]string{}
+		}
+	}
+	return out
+}
+
 func buildBackupFromDecodedArchive(manifest Manifest, blobData map[string]decodedBlob) (domain.LibraryBackup, error) {
 	result := domain.LibraryBackup{
 		Format:             domain.LibraryBackupFormat,
@@ -591,7 +608,7 @@ func buildBackupFromDecodedArchive(manifest Manifest, blobData map[string]decode
 		NoteTranscripts:    manifest.NoteTranscripts,
 		TagProperties:      manifest.TagProperties,
 		CardPropertyValues: manifest.CardPropertyValues,
-		TagViews:           manifest.TagViews,
+		TagViews:           normalizeArchiveTagViews(manifest.TagViews),
 		Workspaces:         make([]domain.WorkspaceEnvelope, 0, len(manifest.Workspaces)),
 		Trash:              make([]domain.TrashRecord, 0, len(manifest.Trash)),
 		Redirects:          manifest.Redirects,

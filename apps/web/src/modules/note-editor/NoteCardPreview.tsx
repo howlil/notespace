@@ -1,5 +1,5 @@
-import { useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, Copy, ExternalLink, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { ArrowUpRight, BookOpen, Copy, CopyPlus, ExternalLink, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import type { NoteSummary } from "../../platform/api/note-api";
 import {
   AnchoredPopover,
@@ -15,6 +15,7 @@ import {
   MenuItem,
   cn,
 } from "../../shared/ui";
+import { useNoteSurfaceActions } from "./note-surface-actions";
 
 export type NoteCardPreviewProps = {
   note: NoteSummary;
@@ -26,6 +27,7 @@ export type NoteCardPreviewProps = {
   onOpenSideCard?: (note: NoteSummary) => void;
   onOpenNewTab?: (note: NoteSummary) => void;
   onCopyMarkdown?: (note: NoteSummary) => void;
+  onDuplicate?: (note: NoteSummary) => void;
   onTrash?: (note: NoteSummary) => void;
   onPointerDown?: (event: PointerEvent<HTMLElement>, note: NoteSummary) => void;
   placeLabel?: string;
@@ -53,24 +55,60 @@ export function NoteCardPreview({
   onOpenSideCard,
   onOpenNewTab,
   onCopyMarkdown,
+  onDuplicate,
   onTrash,
   onPointerDown,
   placeLabel = "Place",
   hidePlacementBadge = false,
 }: NoteCardPreviewProps) {
+  const surfaceActions = useNoteSurfaceActions();
   const title = note.label.trim() || "Untitled card";
   const preview = excerptText(note);
   const placementLabel = note.placementCount > 0
     ? `${note.placementCount} ${note.placementCount === 1 ? "workspace" : "workspaces"}`
     : "Unplaced";
-  const hasContextActions = Boolean(onOpenNewTab || onCopyMarkdown || onTrash);
-  const hasMoreActions = Boolean(onOpenNewTab || onCopyMarkdown || onPlace || onTrash);
+  const hasContextActions = Boolean(onOpenNewTab || onCopyMarkdown || onDuplicate || onTrash);
+  const hasMoreActions = Boolean(onOpenNewTab || onCopyMarkdown || onDuplicate || onPlace || onTrash);
   const [actionsOpen, setActionsOpen] = useState(false);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
 
+  const canOpenInBackgroundTab = Boolean(surfaceActions.onOpenNoteInBackgroundTab || onOpenNewTab);
+
+  const openNoteInBackgroundTab = () => {
+    if (surfaceActions.onOpenNoteInBackgroundTab) {
+      surfaceActions.onOpenNoteInBackgroundTab(note.id);
+    } else {
+      onOpenNewTab?.(note);
+    }
+  };
+
+  const handlePrimaryClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && canOpenInBackgroundTab) {
+      event.preventDefault();
+      event.stopPropagation();
+      openNoteInBackgroundTab();
+      return;
+    }
+    onSelect(note);
+  };
+
+  const handlePrimaryMouseDown = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.button === 1 && canOpenInBackgroundTab) {
+      event.preventDefault();
+    }
+  };
+
+  const handlePrimaryAuxClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.button === 1 && canOpenInBackgroundTab) {
+      event.preventDefault();
+      event.stopPropagation();
+      openNoteInBackgroundTab();
+    }
+  };
+
   const renderMoreActions = () => {
     if (!hasMoreActions) return null;
-    const hasNonTrashActions = Boolean(onOpenNewTab || onCopyMarkdown || onPlace);
+    const hasNonTrashActions = Boolean(onOpenNewTab || onCopyMarkdown || onDuplicate || onPlace);
     return (
       <>
         <Button
@@ -101,7 +139,7 @@ export function NoteCardPreview({
           anchorRef={actionsTriggerRef}
           onClose={() => setActionsOpen(false)}
           width={196}
-          height={180}
+          height={210}
           preferredAxis="vertical"
           horizontalAlignment="end"
           role="menu"
@@ -125,6 +163,16 @@ export function NoteCardPreview({
               onClick={() => {
                 setActionsOpen(false);
                 onCopyMarkdown(note);
+              }}
+            />
+          )}
+          {onDuplicate && (
+            <MenuItem
+              icon={<CopyPlus size={13} aria-hidden="true" />}
+              label="Duplicate"
+              onClick={() => {
+                setActionsOpen(false);
+                onDuplicate(note);
               }}
             />
           )}
@@ -177,6 +225,12 @@ export function NoteCardPreview({
               <span>Copy Markdown</span>
             </ContextMenuItem>
           )}
+          {onDuplicate && (
+            <ContextMenuItem onSelect={() => onDuplicate(note)}>
+              <CopyPlus size={13} aria-hidden="true" />
+              <span>Duplicate</span>
+            </ContextMenuItem>
+          )}
           {onPlace && (
             <ContextMenuItem onSelect={() => onPlace(note)}>
               <Plus size={13} aria-hidden="true" />
@@ -217,7 +271,9 @@ export function NoteCardPreview({
           type="button"
           className="min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           aria-label={`Open ${title}`}
-          onClick={() => onSelect(note)}
+          onClick={handlePrimaryClick}
+          onMouseDown={handlePrimaryMouseDown}
+          onAuxClick={handlePrimaryAuxClick}
         >
           <div className="flex items-center gap-1.5">
             <CardEntityIcon size={13} className="shrink-0 text-muted" />
@@ -294,7 +350,9 @@ export function NoteCardPreview({
           type="button"
           className="min-w-0 flex-1 rounded-lg px-3 py-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           aria-label={`Open ${title}`}
-          onClick={() => onSelect(note)}
+          onClick={handlePrimaryClick}
+          onMouseDown={handlePrimaryMouseDown}
+          onAuxClick={handlePrimaryAuxClick}
         >
           <div className="flex items-center gap-1.5">
             {note.kind && note.kind !== "note" && (
@@ -347,7 +405,9 @@ export function NoteCardPreview({
         type="button"
         className="w-full min-w-0 flex-1 space-y-1.5 rounded-lg px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         aria-label={`Open ${title}`}
-        onClick={() => onSelect(note)}
+        onClick={handlePrimaryClick}
+        onMouseDown={handlePrimaryMouseDown}
+        onAuxClick={handlePrimaryAuxClick}
       >
         <div className={cn("flex items-start justify-between gap-1.5", (reserveTopRight || hasMoreActions) && "pr-6")}>
           <div className="flex min-w-0 items-start gap-1.5">

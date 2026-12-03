@@ -4,22 +4,26 @@ import {
   BROWSER_NAV_STORAGE_KEY,
   MAX_CLOSED_TABS,
   MAX_NAV_HISTORY,
+  MAX_PERSISTED_NAV_HISTORY,
   browserNavStore,
   canGoBack,
   canGoForward,
   clearUnpinnedTabsInGroup,
   closeTab,
+  consumeExplicitHomeNavigation,
   createPinnedFolder,
   createTabGroup,
   deactivateActiveTab,
   deletePinnedFolder,
   deleteTabGroup,
   destinationKey,
+  getRestorableActiveTarget,
   getTabCurrentDestination,
   goBack,
   goForward,
   hydrateBrowserNavStoreFromStorage,
   jumpToHistoryIndex,
+  markExplicitHomeNavigation,
   movePinToFolder,
   moveTabToGroup,
   navigateActiveTabInPlace,
@@ -577,6 +581,140 @@ test("tags destination participates in global Back/Forward history without colla
     const forwardToTags = goForward();
     assert.deepEqual(forwardToTags, { kind: "tags" });
   } finally {
+    resetBrowserNavStore();
+  }
+});
+
+test("persists and hydrates bounded history (<=50), historyIndex, closedTabs (<=30), and resolves getRestorableActiveTarget", () => {
+  const storage = installMockStorage();
+  try {
+    resetBrowserNavStore();
+    for (let i = 0; i < MAX_PERSISTED_NAV_HISTORY + 12; i += 1) {
+      syncRouteToNavigation({ kind: "workspace", workspaceId: `ws-hist-${i}` }, `WS ${i}`);
+    }
+    const cardTabId = openBackgroundTab({ kind: "card", noteId: "note-restore" }, "Restore Card");
+    const closedOne = openBackgroundTab({ kind: "workspace", workspaceId: "ws-closed-1" }, "Closed One");
+    closeTab(closedOne);
+    selectTab(cardTabId);
+    assert.deepEqual(goBack(), { kind: "workspace", workspaceId: `ws-hist-${MAX_PERSISTED_NAV_HISTORY + 11}` });
+
+    const persistedRaw = storage.map.get(BROWSER_NAV_STORAGE_KEY);
+    assert.ok(persistedRaw);
+    const parsed = JSON.parse(persistedRaw) as {
+      history: unknown[];
+      historyIndex: number;
+      closedTabs: unknown[];
+    };
+    assert.equal(parsed.history.length, MAX_PERSISTED_NAV_HISTORY);
+    assert.equal(parsed.historyIndex, MAX_PERSISTED_NAV_HISTORY - 2);
+    assert.equal(parsed.closedTabs.length, 1);
+
+    // Rehydrate fresh from storage
+    browserNavStore.setState({
+      ...browserNavStore.getSnapshot(),
+      tabs: [],
+      history: [],
+      historyIndex: -1,
+      closedTabs: [],
+      activeTabId: null,
+    });
+    hydrateBrowserNavStoreFromStorage();
+
+    const hydrated = browserNavStore.getSnapshot();
+    assert.equal(hydrated.history.length, MAX_PERSISTED_NAV_HISTORY);
+    assert.equal(hydrated.historyIndex, MAX_PERSISTED_NAV_HISTORY - 2);
+    assert.equal(canGoBack(hydrated), true);
+    assert.equal(canGoForward(hydrated), true);
+    assert.equal(hydrated.closedTabs.length, 1);
+
+    const restorableWs = getRestorableActiveTarget();
+    assert.ok(restorableWs);
+    assert.equal(restorableWs.route, `/workspaces/ws-hist-${MAX_PERSISTED_NAV_HISTORY + 11}`);
+    assert.deepEqual(restorableWs.target, {
+      kind: "workspace",
+      workspaceId: `ws-hist-${MAX_PERSISTED_NAV_HISTORY + 11}`,
+    });
+
+    // Forward restores card tab target route
+    assert.deepEqual(goForward(), { kind: "card", noteId: "note-restore" });
+    const restorableCard = getRestorableActiveTarget();
+    assert.ok(restorableCard);
+    assert.equal(restorableCard.route, "/cards/note-restore");
+
+    // Reopen closed tab still works after cold-start hydration
+    const reopened = reopenClosedTab();
+    assert.ok(reopened);
+    assert.deepEqual(reopened.target, { kind: "workspace", workspaceId: "ws-closed-1" });
+
+    // Deactivating active tab clears restorable target while preserving tabs
+    deactivateActiveTab();
+    assert.equal(getRestorableActiveTarget(), null);
+    assert.ok(browserNavStore.getSnapshot().tabs.length > 0);
+  } finally {
+    storage.restore();
+    resetBrowserNavStore();
+  }
+});
+
+test("hydrates legacy v2 payloads without history/closedTabs and sanitizes corrupt entries safely", () => {
+  const payload = {
+    version: 2,
+    activeGroupId: "default",
+    activeTabId: "tab-1",
+    groups: [{ id: "default", name: "Default", tabIds: ["tab-1"], pinnedTabIds: [], lastActiveTabId: "tab-1" }],
+    pinnedFolders: [],
+    tabs: [
+      {
+        id: "tab-1",
+        groupId: "default",
+        target: { kind: "card", noteId: "n-1" },
+        pinned: false,
+        folderId: null,
+        title: "Card 1",
+      },
+    ],
+    history: [
+      { destination: { kind: "invalid" }, title: "Bad", groupId: "default", visitedAt: 1 },
+      { destination: { kind: "map" }, title: "Map", groupId: "missing-group", visitedAt: 2 },
+    ],
+    historyIndex: 99,
+    closedTabs: [
+      { bad: true },
+      {
+        closedAt: 10,
+        tab: {
+          id: "tab-old",
+          groupId: "missing-group",
+          target: { kind: "workspace", workspaceId: "ws-old" },
+          pinned: true,
+          folderId: "f-x",
+          title: "Old WS",
+        },
+      },
+    ],
+  };
+
+  const storage = installMockStorage({ [BROWSER_NAV_STORAGE_KEY]: JSON.stringify(payload) });
+  try {
+    hydrateBrowserNavStoreFromStorage();
+    const snap = browserNavStore.getSnapshot();
+    assert.equal(snap.storageWarning, null);
+    assert.equal(snap.history.length, 1);
+    assert.equal(snap.history[0].groupId, "default");
+    assert.equal(snap.historyIndex, 0);
+    assert.equal(snap.closedTabs.length, 1);
+    assert.equal(snap.closedTabs[0].tab.groupId, "default");
+    assert.equal(snap.closedTabs[0].tab.pinned, false);
+    assert.equal(snap.closedTabs[0].tab.folderId, null);
+    assert.equal(getRestorableActiveTarget()?.route, "/cards/n-1");
+
+    // Explicit Home flag is one-shot
+    assert.equal(consumeExplicitHomeNavigation(), false);
+    markExplicitHomeNavigation();
+    assert.equal(consumeExplicitHomeNavigation(), true);
+    assert.equal(consumeExplicitHomeNavigation(), false);
+  } finally {
+    storage.restore();
     resetBrowserNavStore();
   }
 });

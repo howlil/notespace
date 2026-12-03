@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  RIGHT_DOCK_DEFAULT_WIDTH,
   RIGHT_DOCK_MAX_WIDTH,
+  RIGHT_DOCK_STATE_STORAGE_KEY,
   clampRightDockWidth,
+  clearRightDockLibraryTagFilter,
   closeRightDock,
   closeSideCard,
+  filterRightDockLibraryByTag,
+  hydrateRightDockStoreFromStorage,
   openNoteInSideCards,
   pruneDeletedCard,
   resetRightDockStore,
@@ -14,6 +19,44 @@ import {
   setSideCardsLayout,
   toggleRightDockMode,
 } from "./right-dock-store.ts";
+
+function installMockStorage(initial: Record<string, string> = {}) {
+  const map = new Map<string, string>(Object.entries(initial));
+  const mockStorage: Storage = {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: mockStorage,
+  });
+
+  return {
+    map,
+    restore() {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else delete (globalThis as Record<string, unknown>).localStorage;
+    },
+  };
+}
 
 test("toggleRightDockMode opens, switches, and collapses when clicking active mode", () => {
   resetRightDockStore();
@@ -144,4 +187,115 @@ test("pruneDeletedCard removes deleted note from all dock references and promote
   const finalSnap = rightDockStore.getSnapshot();
   assert.deepEqual(finalSnap.sideCardIds, []);
   assert.equal(finalSnap.activeSideCardId, null);
+});
+
+test("closeSideCard reconciles selectedNoteId, highlightBlockId, and expandedInfoNoteId", () => {
+  resetRightDockStore();
+  openNoteInSideCards("note-1");
+  openNoteInSideCards("note-2", { blockId: "blk-2", expandInfo: true });
+
+  assert.equal(rightDockStore.getSnapshot().selectedNoteId, "note-2");
+  assert.equal(rightDockStore.getSnapshot().highlightBlockId, "blk-2");
+  assert.equal(rightDockStore.getSnapshot().expandedInfoNoteId, "note-2");
+
+  // Closing an unrelated card preserves current selection and highlight block.
+  closeSideCard("note-1");
+  assert.equal(rightDockStore.getSnapshot().selectedNoteId, "note-2");
+  assert.equal(rightDockStore.getSnapshot().highlightBlockId, "blk-2");
+  assert.equal(rightDockStore.getSnapshot().expandedInfoNoteId, "note-2");
+
+  // Reopen another card and close active card: promotes fallback and clears stale block/info.
+  openNoteInSideCards("note-3");
+  openNoteInSideCards("note-2", { blockId: "blk-2b", expandInfo: true });
+  closeSideCard("note-2");
+  const afterCloseActive = rightDockStore.getSnapshot();
+  assert.equal(afterCloseActive.activeSideCardId, "note-3");
+  assert.equal(afterCloseActive.selectedNoteId, "note-3");
+  assert.equal(afterCloseActive.highlightBlockId, null);
+  assert.equal(afterCloseActive.expandedInfoNoteId, null);
+
+  // Closing the final card clears selectedNoteId and activeSideCardId to null.
+  closeSideCard("note-3");
+  const afterCloseLast = rightDockStore.getSnapshot();
+  assert.equal(afterCloseLast.activeSideCardId, null);
+  assert.equal(afterCloseLast.selectedNoteId, null);
+});
+
+test("persists and hydrates open, mode, width, sideCardIds, activeSideCardId, and sideCardsLayout safely", () => {
+  const storage = installMockStorage();
+  try {
+    resetRightDockStore();
+    setRightDockWidth(480);
+    setSideCardsLayout("tabs");
+    openNoteInSideCards("card-a");
+    openNoteInSideCards("card-b");
+
+    const raw = storage.map.get(RIGHT_DOCK_STATE_STORAGE_KEY);
+    assert.ok(raw);
+    const saved = JSON.parse(raw) as Record<string, unknown>;
+    assert.equal(saved.open, true);
+    assert.equal(saved.mode, "sidecards");
+    assert.equal(saved.width, 480);
+    assert.deepEqual(saved.sideCardIds, ["card-b", "card-a"]);
+    assert.equal(saved.activeSideCardId, "card-b");
+    assert.equal(saved.sideCardsLayout, "tabs");
+
+    // Reset in memory only, then hydrate from storage
+    rightDockStore.setState({
+      ...rightDockStore.getSnapshot(),
+      open: false,
+      mode: "library",
+      width: RIGHT_DOCK_DEFAULT_WIDTH,
+      sideCardIds: [],
+      activeSideCardId: null,
+      sideCardsLayout: "stack",
+    });
+    hydrateRightDockStoreFromStorage();
+
+    const hydrated = rightDockStore.getSnapshot();
+    assert.equal(hydrated.open, true);
+    assert.equal(hydrated.mode, "sidecards");
+    assert.equal(hydrated.width, 480);
+    assert.deepEqual(hydrated.sideCardIds, ["card-b", "card-a"]);
+    assert.equal(hydrated.activeSideCardId, "card-b");
+    assert.equal(hydrated.sideCardsLayout, "tabs");
+
+    // Corrupt storage degrades cleanly to safe defaults
+    storage.map.set(RIGHT_DOCK_STATE_STORAGE_KEY, "{broken-json");
+    hydrateRightDockStoreFromStorage();
+    const fallback = rightDockStore.getSnapshot();
+    assert.equal(fallback.open, false);
+    assert.equal(fallback.mode, "library");
+    assert.deepEqual(fallback.sideCardIds, []);
+    assert.equal(fallback.activeSideCardId, null);
+    assert.equal(fallback.sideCardsLayout, "stack");
+
+    // Invalid field values inside valid JSON are sanitized
+    storage.map.set(RIGHT_DOCK_STATE_STORAGE_KEY, JSON.stringify({
+      version: 1,
+      open: "yes",
+      mode: "bogus",
+      width: 99999,
+      sideCardIds: ["c1", "", 42, "c1", "c2"],
+      activeSideCardId: "not-in-list",
+      sideCardsLayout: "invalid",
+    }));
+    hydrateRightDockStoreFromStorage();
+    const sanitized = rightDockStore.getSnapshot();
+    assert.equal(sanitized.open, false);
+    assert.equal(sanitized.mode, "library");
+    assert.equal(sanitized.width, RIGHT_DOCK_MAX_WIDTH);
+    assert.deepEqual(sanitized.sideCardIds, ["c1", "c2"]);
+    assert.equal(sanitized.activeSideCardId, "c1");
+    assert.equal(sanitized.sideCardsLayout, "stack");
+
+    // Tag filter clears cleanly
+    filterRightDockLibraryByTag("tag-1");
+    assert.equal(rightDockStore.getSnapshot().libraryTagFilterId, "tag-1");
+    clearRightDockLibraryTagFilter();
+    assert.equal(rightDockStore.getSnapshot().libraryTagFilterId, null);
+  } finally {
+    storage.restore();
+    resetRightDockStore();
+  }
 });

@@ -27,7 +27,7 @@ func TestTagsAndRelatedNotesHTTPAPI(t *testing.T) {
 		ClientInstanceID:      "inst-1",
 		ElementID:             "el-1",
 		ExpectedCanvasVersion: ws.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"# Source\n\nSee [target](/workspaces/` + ws.ID + `?noteId=note-2)"}`),
+		Document:              mdDoc("# Source\n\nSee [target](/workspaces/" + ws.ID + "?noteId=note-2)"),
 		Canvas:                testNoteCanvas("el-1", "note-1", "inst-1", false),
 		X:                     40,
 		Y:                     64,

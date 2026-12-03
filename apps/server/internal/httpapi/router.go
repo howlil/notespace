@@ -13,8 +13,9 @@ import (
 )
 
 type Dependencies struct {
-	Library *store.Store
-	Icons   domain.IconSource
+	Library     *store.Store
+	Icons       domain.IconSource
+	Transcripts domain.TranscriptSource
 }
 
 type PoolStats = middleware.PoolStats
@@ -28,8 +29,9 @@ func New(deps Dependencies) http.Handler {
 	}
 
 	h := handler.New(handler.Dependencies{
-		Library: deps.Library,
-		Icons:   deps.Icons,
+		Library:     deps.Library,
+		Icons:       deps.Icons,
+		Transcripts: deps.Transcripts,
 	})
 	mux := http.NewServeMux()
 
@@ -70,6 +72,13 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/notes/{id}/highlights", h.CreateNoteHighlight)
 	mux.HandleFunc("PATCH /api/notes/{id}/highlights/{highlightId}", h.UpdateNoteHighlight)
 	mux.HandleFunc("DELETE /api/notes/{id}/highlights/{highlightId}", h.DeleteNoteHighlight)
+	mux.HandleFunc("GET /api/highlights", h.ListHighlightsOverview)
+	mux.HandleFunc("GET /api/journal", h.GetJournalOverview)
+	mux.HandleFunc("POST /api/journal/{date}", h.EnsureJournalNote)
+	mux.HandleFunc("GET /api/media/metadata", h.GetMediaMetadata)
+	mux.HandleFunc("GET /api/notes/{id}/transcript", h.GetNoteTranscript)
+	mux.HandleFunc("PUT /api/notes/{id}/transcript", h.PutNoteTranscript)
+	mux.HandleFunc("POST /api/notes/{id}/transcript/generate", h.GenerateNoteTranscript)
 	mux.HandleFunc("GET /api/notes/{id}/revisions", h.ListNoteRevisions)
 	mux.HandleFunc("POST /api/notes/{id}/revisions/{revisionId}/restore", h.RestoreNoteRevision)
 	mux.HandleFunc("PUT /api/notes/{id}", h.UpdateNote)
@@ -84,6 +93,16 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /api/tags", h.CreateTag)
 	mux.HandleFunc("PATCH /api/tags/{id}", h.RenameTag)
 	mux.HandleFunc("DELETE /api/tags/{id}", h.DeleteTag)
+	mux.HandleFunc("GET /api/tags/{id}/database", h.GetTagDatabase)
+	mux.HandleFunc("POST /api/tags/{id}/properties", h.CreateTagProperty)
+	mux.HandleFunc("PATCH /api/tags/{id}/properties/{propId}", h.UpdateTagProperty)
+	mux.HandleFunc("DELETE /api/tags/{id}/properties/{propId}", h.DeleteTagProperty)
+	mux.HandleFunc("POST /api/tags/{id}/views", h.CreateTagView)
+	mux.HandleFunc("PATCH /api/tags/{id}/views/{viewId}", h.UpdateTagView)
+	mux.HandleFunc("DELETE /api/tags/{id}/views/{viewId}", h.DeleteTagView)
+	mux.HandleFunc("GET /api/notes/{id}/properties", h.GetNoteProperties)
+	mux.HandleFunc("PUT /api/notes/{id}/properties/{propId}", h.PutCardPropertyValue)
+	mux.HandleFunc("GET /api/workspaces/{id}/note-properties", h.ListWorkspaceCardProperties)
 	mux.HandleFunc("POST /api/notes/{id}/tags", h.AssignNoteTag)
 	mux.HandleFunc("DELETE /api/notes/{id}/tags/{tagId}", h.RemoveNoteTag)
 	mux.HandleFunc("POST /api/notes/batch-tags", h.BatchUpdateNoteTags)

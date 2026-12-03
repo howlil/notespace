@@ -7,6 +7,7 @@ export type NoteMediaItem = {
   youtubeId?: string;
   page?: number;
   startSeconds?: number;
+  widthPx?: number;
 };
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{6,32}$/;
@@ -141,6 +142,59 @@ function extractStartSecondsFromUrl(href: string): number | undefined {
   return undefined;
 }
 
+function extractWidthFromUrl(href: string): number | undefined {
+  try {
+    const parsed = new URL(href, "http://notespace.local");
+    const hashMatch = /(?:^|[&#])w=(\d+)/i.exec(parsed.hash);
+    if (hashMatch) {
+      const width = Number.parseInt(hashMatch[1], 10);
+      if (Number.isFinite(width) && width >= 180 && width <= 1400) return width;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return undefined;
+}
+
+export function withMediaWidth(href: string, widthPx: number): string {
+  const clamped = Math.max(180, Math.min(1400, Math.round(widthPx)));
+  const [base, rawHash = ""] = href.split("#");
+  const filtered = rawHash
+    .split("&")
+    .filter((part) => part && !/^w=\d+$/i.test(part));
+  filtered.push(`w=${clamped}`);
+  return `${base}#${filtered.join("&")}`;
+}
+
+export function parseInlinePdfCardLink(label: string, href: string): { title: string; noteId: string } | null {
+  const match = /^pdf-card:\s*(.*)$/i.exec(label.trim());
+  if (!match) return null;
+  const loc = parseSourceLocationFromHref(href);
+  if (!loc?.noteId) return null;
+  return {
+    title: match[1].trim() || "PDF Document",
+    noteId: loc.noteId,
+  };
+}
+
+export function parseMediaPlaceholder(label: string, href: string): "video" | "audio" | null {
+  if (href.trim() !== "") return null;
+  const normalized = label.trim().toLowerCase();
+  if (normalized === "video-placeholder") return "video";
+  if (normalized === "audio-placeholder") return "audio";
+  return null;
+}
+
+export function parseFileAttachmentLink(label: string, href: string): { title: string; src: string } | null {
+  const fileMatch = /^file:\s*(.+)$/i.exec(label.trim());
+  const trimmedHref = href.trim();
+  if (!fileMatch || !trimmedHref.startsWith("/api/workspaces/")) return null;
+  return {
+    title: fileMatch[1].trim() || "Attachment",
+    src: trimmedHref,
+  };
+}
+
 export function parseMediaLink(label: string, href: string): NoteMediaItem | null {
   const trimmedHref = href.trim();
   const trimmedLabel = label.trim();
@@ -161,6 +215,7 @@ export function parseMediaLink(label: string, href: string): NoteMediaItem | nul
   if (videoMatch) {
     const youtubeId = parseYouTubeVideoId(trimmedHref);
     const startSeconds = extractStartSecondsFromUrl(trimmedHref);
+    const widthPx = extractWidthFromUrl(trimmedHref);
     if (youtubeId) {
       return {
         mediaType: "youtube",
@@ -168,6 +223,7 @@ export function parseMediaLink(label: string, href: string): NoteMediaItem | nul
         src: trimmedHref,
         youtubeId,
         ...(startSeconds !== undefined ? { startSeconds } : {}),
+        ...(widthPx !== undefined ? { widthPx } : {}),
       };
     }
     return {
@@ -175,6 +231,7 @@ export function parseMediaLink(label: string, href: string): NoteMediaItem | nul
       label: videoMatch[1].trim() || "Video",
       src: trimmedHref,
       ...(startSeconds !== undefined ? { startSeconds } : {}),
+      ...(widthPx !== undefined ? { widthPx } : {}),
     };
   }
 

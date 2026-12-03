@@ -28,7 +28,7 @@ func (s *Store) CreateNote(ctx context.Context, request domain.CreateNoteRequest
 	}
 	doc := request.Document
 	if len(strings.TrimSpace(string(doc))) == 0 {
-		doc = json.RawMessage(`{"type":"markdown","text":""}`)
+		doc = domain.EmptyDocV2()
 	}
 	if _, err := domain.ParseDocument(doc); err != nil {
 		return domain.Note{}, domain.ErrNoteInvalid
@@ -53,6 +53,9 @@ func (s *Store) CreateNote(ctx context.Context, request domain.CreateNoteRequest
 			return normalizeNoteWriteError(err)
 		}
 		if err := syncNoteReferencesTx(ctx, tx, canonical.ID, canonical.Document); err != nil {
+			return err
+		}
+		if err := syncNoteJournalEntryTx(ctx, tx, canonical.ID, canonical.Kind, canonical.Document); err != nil {
 			return err
 		}
 		out = canonical
@@ -172,6 +175,12 @@ func (s *Store) UpdateNote(ctx context.Context, id string, request domain.Update
 		}
 		hasPrev := prevErr == nil
 
+		if hasPrev && prevDoc != string(request.Document) && strings.TrimSpace(prevDoc) != "" {
+			if err := recordNoteRevisionTx(ctx, tx, id, prevRevision, prevDoc, prevUpdatedAt); err != nil {
+				return err
+			}
+		}
+
 		now := sqlite.NowUTC()
 		value, err := noteFromRow(tx.QueryRowContext(ctx, `
 			UPDATE canvas_notes
@@ -193,12 +202,10 @@ func (s *Store) UpdateNote(ctx context.Context, id string, request domain.Update
 		if err != nil {
 			return err
 		}
-		if hasPrev && prevDoc != string(request.Document) && strings.TrimSpace(prevDoc) != "" {
-			if err := recordNoteRevisionTx(ctx, tx, id, prevRevision, prevDoc, prevUpdatedAt); err != nil {
-				return err
-			}
-		}
 		if err := syncNoteReferencesTx(ctx, tx, id, value.Document); err != nil {
+			return err
+		}
+		if err := syncNoteJournalEntryTx(ctx, tx, id, value.Kind, value.Document); err != nil {
 			return err
 		}
 		out = value
@@ -293,6 +300,10 @@ func (s *Store) RestoreNoteRevision(ctx context.Context, noteID string, revision
 		if err != nil {
 			return err
 		}
+		upgradedDoc, _, upgradeErr := domain.UpgradeDocumentToV2(json.RawMessage(targetDoc))
+		if upgradeErr != nil {
+			return domain.ErrNoteInvalid
+		}
 		if err := recordNoteRevisionTx(ctx, tx, noteID, current.Revision, string(current.Document), current.UpdatedAt); err != nil {
 			return err
 		}
@@ -302,12 +313,15 @@ func (s *Store) RestoreNoteRevision(ctx context.Context, noteID string, revision
 			SET document_state=?,revision=revision+1,updated_at=?
 			WHERE id=? AND deleted_at IS NULL
 			RETURNING `+noteColumns,
-			targetDoc, now, noteID,
+			string(upgradedDoc), now, noteID,
 		))
 		if err != nil {
 			return err
 		}
 		if err := syncNoteReferencesTx(ctx, tx, noteID, value.Document); err != nil {
+			return err
+		}
+		if err := syncNoteJournalEntryTx(ctx, tx, noteID, value.Kind, value.Document); err != nil {
 			return err
 		}
 		if err := invalidateNoteSearchTx(ctx, tx, noteID); err != nil {
@@ -346,6 +360,9 @@ func (s *Store) CreateNoteInstance(ctx context.Context, workspaceID string, requ
 		newKind = domain.NormalizeNoteKind(strings.TrimSpace(request.Kind))
 		if !domain.ValidNoteKind(newKind) {
 			return domain.CreateNoteInstanceResult{}, domain.ErrNoteInvalid
+		}
+		if len(bytes.TrimSpace(request.Document)) == 0 {
+			request.Document = domain.EmptyDocV2()
 		}
 		if _, err := domain.ParseDocument(request.Document); err != nil {
 			return domain.CreateNoteInstanceResult{}, domain.ErrNoteInvalid
@@ -388,6 +405,9 @@ func (s *Store) CreateNoteInstance(ctx context.Context, workspaceID string, requ
 				return normalizeNoteWriteError(err)
 			}
 			if err := syncNoteReferencesTx(ctx, tx, canonical.ID, canonical.Document); err != nil {
+				return err
+			}
+			if err := syncNoteJournalEntryTx(ctx, tx, canonical.ID, canonical.Kind, canonical.Document); err != nil {
 				return err
 			}
 		} else {
@@ -590,6 +610,9 @@ func (s *Store) RestoreTrashedNote(ctx context.Context, id string) error {
 		if err := syncNoteReferencesTx(ctx, tx, id, note.Document); err != nil {
 			return err
 		}
+		if err := syncNoteJournalEntryTx(ctx, tx, id, note.Kind, note.Document); err != nil {
+			return err
+		}
 		return invalidateNoteSearchTx(ctx, tx, id)
 	})
 }
@@ -599,7 +622,7 @@ func (s *Store) DeleteTrashedNote(ctx context.Context, id string) error {
 	if !domain.ValidID(id, domain.MaxNoteIDLength) {
 		return domain.ErrNoteInvalid
 	}
-	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		var isTrashed int
 		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END FROM canvas_notes WHERE id=?`, id).Scan(&isTrashed)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && isTrashed == 0) {
@@ -610,6 +633,10 @@ func (s *Store) DeleteTrashedNote(ctx context.Context, id string) error {
 		}
 		return deleteNoteTx(ctx, tx, id)
 	})
+	if err == nil {
+		_ = s.GCUnreferencedAssetBlobs(ctx)
+	}
+	return err
 }
 
 // --- internal note SQL helpers ---
@@ -1271,7 +1298,7 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT src.id, src.document_state, r.kind, r.context_excerpt
+		SELECT src.id, src.document_state, r.kind, r.context_excerpt, r.source_block_id, r.target_block_id
 		FROM note_references r
 		INNER JOIN canvas_notes src ON src.id = r.source_note_id
 		WHERE r.target_note_id = ? AND r.source_note_id <> ? AND src.deleted_at IS NULL
@@ -1285,8 +1312,8 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	seenRefNotes := map[string]bool{}
 	seenBacklinkKind := map[string]bool{}
 	for rows.Next() {
-		var refID, docStr, kind, excerpt string
-		if err := rows.Scan(&refID, &docStr, &kind, &excerpt); err != nil {
+		var refID, docStr, kind, excerpt, sourceBlockID, targetBlockID string
+		if err := rows.Scan(&refID, &docStr, &kind, &excerpt, &sourceBlockID, &targetBlockID); err != nil {
 			return domain.NoteInfo{}, err
 		}
 		key := refID + "\x00" + kind
@@ -1300,10 +1327,12 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 		}
 		label := domain.SummarizeDocument(json.RawMessage(docStr)).Label
 		backlinks = append(backlinks, domain.NoteBacklinkInfo{
-			NoteID:  refID,
-			Label:   label,
-			Kind:    kind,
-			Excerpt: excerpt,
+			NoteID:        refID,
+			Label:         label,
+			Kind:          kind,
+			Excerpt:       excerpt,
+			SourceBlockID: sourceBlockID,
+			TargetBlockID: targetBlockID,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -1327,7 +1356,7 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	}
 
 	outRows, err := tx.QueryContext(ctx, `
-		SELECT r.target_note_id, r.kind, r.context_excerpt, tgt.document_state
+		SELECT r.target_note_id, r.kind, r.context_excerpt, r.source_block_id, r.target_block_id, tgt.document_state
 		FROM note_references r
 		LEFT JOIN canvas_notes tgt ON tgt.id = r.target_note_id AND tgt.deleted_at IS NULL
 		WHERE r.source_note_id = ?
@@ -1339,9 +1368,9 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 	outgoing := []domain.NoteOutgoingRefInfo{}
 	seenOutgoing := map[string]bool{}
 	for outRows.Next() {
-		var tgtID, kind, excerpt string
+		var tgtID, kind, excerpt, sourceBlockID, targetBlockID string
 		var tgtDoc sql.NullString
-		if err := outRows.Scan(&tgtID, &kind, &excerpt, &tgtDoc); err != nil {
+		if err := outRows.Scan(&tgtID, &kind, &excerpt, &sourceBlockID, &targetBlockID, &tgtDoc); err != nil {
 			return domain.NoteInfo{}, err
 		}
 		key := tgtID + "\x00" + kind
@@ -1355,11 +1384,13 @@ func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain
 			label = domain.SummarizeDocument(json.RawMessage(tgtDoc.String)).Label
 		}
 		outgoing = append(outgoing, domain.NoteOutgoingRefInfo{
-			NoteID:     tgtID,
-			Label:      label,
-			Excerpt:    excerpt,
-			Kind:       kind,
-			Unresolved: unresolved,
+			NoteID:        tgtID,
+			Label:         label,
+			Excerpt:       excerpt,
+			Kind:          kind,
+			Unresolved:    unresolved,
+			SourceBlockID: sourceBlockID,
+			TargetBlockID: targetBlockID,
 		})
 	}
 	if err := outRows.Err(); err != nil {
@@ -1680,14 +1711,9 @@ func buildNoteHighlightDocument(sourceNote domain.Note, kind, highlightID string
 		}
 	}
 
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(map[string]string{
-		"type": "markdown",
-		"text": strings.Join(parts, "\n\n"),
-	}); err != nil {
+	doc, err := domain.ConvertMarkdownToDocV2(strings.Join(parts, "\n\n"))
+	if err != nil {
 		return nil, domain.ErrNoteInvalid
 	}
-	return json.RawMessage(bytes.TrimSpace(buf.Bytes())), nil
+	return doc, nil
 }

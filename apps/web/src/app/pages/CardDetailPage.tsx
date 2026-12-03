@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { noteFirstLine } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
-import { CardDetailView, extractPrimaryMediaFromMarkdown, type Note } from "../../modules/note-editor";
+import {
+  CardDetailView,
+  ensureNoteDocument,
+  extractPrimaryMediaFromDoc,
+  type Note,
+} from "../../modules/note-editor";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
 import { pruneDeletedCard } from "../shell/browser-nav-store";
@@ -34,7 +39,7 @@ export function CardDetailPage({
   const navigate = useNavigate();
   const { showToast } = useToast();
   const [placingNote, setPlacingNote] = useState<Note | null>(null);
-  const isPdfCard = extractPrimaryMediaFromMarkdown(note.document.text)?.mediaType === "pdf";
+  const isPdfCard = extractPrimaryMediaFromDoc(ensureNoteDocument(note.document))?.mediaType === "pdf";
 
   useEffect(() => {
     if (isPdfCard) {

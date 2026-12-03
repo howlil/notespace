@@ -46,7 +46,7 @@ func TestCanvasNoteImageAssetFollowsCanonicalDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	canvasData := json.RawMessage(`{"elements":[{"id":"note-image-element","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-image-doc","instanceId":"note-image-instance"}}}],"appState":{},"files":{}}`)
-	document := json.RawMessage(`{"type":"markdown","text":"![photo](/api/workspaces/` + workspace.ID + `/assets/note-image)"}`)
+	document := mdDoc("![photo](/api/workspaces/" + workspace.ID + "/assets/note-image)")
 	created, err := store.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID: "note-image-request", ClientNoteID: "note-image-doc", ClientInstanceID: "note-image-instance", ElementID: "note-image-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion, Document: document,
@@ -68,11 +68,21 @@ func TestCanvasNoteImageAssetFollowsCanonicalDocument(t *testing.T) {
 	if _, err := store.GetAsset(ctx, workspace.ID, "note-image"); err != nil {
 		t.Fatalf("note image asset was deleted when removing an instance even though the canonical Note still references it: %v", err)
 	}
-	if _, err := store.UpdateNote(ctx, created.Note.ID, domain.UpdateNoteRequest{Document: json.RawMessage(`{"type":"markdown","text":""}`), ExpectedRevision: created.Note.Revision}); err != nil {
+	if _, err := store.UpdateNote(ctx, created.Note.ID, domain.UpdateNoteRequest{Document: domain.EmptyDocV2(), ExpectedRevision: created.Note.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	// Retained while referenced by note_revisions so Undo and Revision Restore never 404.
+	if _, err := store.GetAsset(ctx, workspace.ID, "note-image"); err != nil {
+		t.Fatalf("note image asset should survive edit while referenced by note_revisions: %v", err)
+	}
+	if err := store.TrashNote(ctx, created.Note.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteTrashedNote(ctx, created.Note.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.GetAsset(ctx, workspace.ID, "note-image"); !errors.Is(err, domain.ErrAssetNotFound) {
-		t.Fatalf("removed note image asset still exists: %v", err)
+		t.Fatalf("permanently deleted note image asset still exists: %v", err)
 	}
 }
 
@@ -94,7 +104,7 @@ func TestCanvasNoteImageSurvivesOriginWorkspaceTrashAndPermanentDelete(t *testin
 	if _, err := store.PutAsset(ctx, domain.StoredAsset{ID: "shared-img", WorkspaceID: origin.ID, MimeType: "image/png", Data: []byte("shared-png")}); err != nil {
 		t.Fatal(err)
 	}
-	document := json.RawMessage(`{"type":"markdown","text":"![shared](/api/workspaces/` + origin.ID + `/assets/shared-img)"}`)
+	document := mdDoc("![shared](/api/workspaces/" + origin.ID + "/assets/shared-img)")
 	originCanvas := json.RawMessage(`{"elements":[{"id":"el-origin","isDeleted":false,"customData":{"notespaceNote":{"noteId":"shared-note","instanceId":"inst-origin"}}}],"appState":{},"files":{}}`)
 	created, err := store.CreateNoteInstance(ctx, origin.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID: "req-origin", ClientNoteID: "shared-note", ClientInstanceID: "inst-origin", ElementID: "el-origin",
@@ -242,7 +252,7 @@ func TestPutNoteAssetResolvesWorkspaceForUnplacedAndPlacedNotes(t *testing.T) {
 
 	// Standalone unplaced note -> falls back to earliest surviving workspace (ws1).
 	unplaced, err := st.CreateNote(ctx, domain.CreateNoteRequest{
-		Document: json.RawMessage(`{"type":"markdown","text":"# Unplaced"}`),
+		Document: mdDoc("# Unplaced"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +281,7 @@ func TestPutNoteAssetResolvesWorkspaceForUnplacedAndPlacedNotes(t *testing.T) {
 		ClientInstanceID:      "inst-1",
 		ElementID:             "el-1",
 		ExpectedCanvasVersion: ws2.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"# Placed"}`),
+		Document:              mdDoc("# Placed"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: canvasData},
 		X:                     0,
 		Y:                     0,
@@ -302,5 +312,36 @@ func TestPutNoteAssetResolvesWorkspaceForUnplacedAndPlacedNotes(t *testing.T) {
 	}
 	if _, err := st.PutNoteAsset(ctx, unplaced.ID, domain.StoredAsset{ID: "img-trashed", MimeType: "image/png", Data: []byte("x")}); !errors.Is(err, domain.ErrNoteTrashed) {
 		t.Fatalf("trashed note error = %v, want ErrNoteTrashed", err)
+	}
+}
+
+func TestPutNoteAssetAutoCreatesDefaultWorkspaceWhenEmpty(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "empty-lib-note-asset.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	note, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: mdDoc("# Standalone Card"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.PutNoteAsset(ctx, note.ID, domain.StoredAsset{
+		ID:       "standalone-img",
+		MimeType: "image/png",
+		Data:     []byte("standalone-png"),
+	})
+	if err != nil {
+		t.Fatalf("PutNoteAsset on empty workspace library failed: %v", err)
+	}
+	if stored.WorkspaceID == "" {
+		t.Fatal("expected auto-created workspace ID")
+	}
+	got, err := st.GetAsset(ctx, stored.WorkspaceID, "standalone-img")
+	if err != nil || string(got.Data) != "standalone-png" {
+		t.Fatalf("GetAsset after auto-workspace = %+v, err=%v", got, err)
 	}
 }

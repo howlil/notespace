@@ -96,6 +96,15 @@ func TestValidateLibraryBackupRejectsMissingParentAndCycles(t *testing.T) {
 	}
 }
 
+func docV2(t *testing.T, md string) json.RawMessage {
+	t.Helper()
+	raw, err := domain.ConvertMarkdownToDocV2(md)
+	if err != nil {
+		t.Fatalf("ConvertMarkdownToDocV2(%q): %v", md, err)
+	}
+	return raw
+}
+
 func TestArchiveV6RoundTripWithTagsAndNoteTags(t *testing.T) {
 	now := "2026-11-26T00:00:00Z"
 	b := sampleBackup()
@@ -103,7 +112,7 @@ func TestArchiveV6RoundTripWithTagsAndNoteTags(t *testing.T) {
 		ID:            "note-1",
 		SchemaVersion: domain.NoteSchemaVersion,
 		Revision:      1,
-		Document:      json.RawMessage(`{"type":"markdown","text":"# Hello"}`),
+		Document:      docV2(t, "# Hello"),
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}}
@@ -177,7 +186,7 @@ func TestArchiveV7RoundTripWithMapCanvasNoteKindAndTrashGroup(t *testing.T) {
 		SchemaVersion: domain.NoteSchemaVersion,
 		Kind:          domain.NoteKindJournal,
 		Revision:      1,
-		Document:      json.RawMessage(`{"type":"markdown","text":"# Journal"}`),
+		Document:      docV2(t, "# Journal"),
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}}
@@ -235,7 +244,7 @@ func TestArchiveV6ImportNormalizesNoteKind(t *testing.T) {
 			ID:            "note-legacy-kind",
 			SchemaVersion: domain.NoteSchemaVersion,
 			Revision:      1,
-			Document:      json.RawMessage(`{"type":"markdown","text":"Plain"}`),
+			Document:      docV2(t, "Plain"),
 			CreatedAt:     now,
 			UpdatedAt:     now,
 		}},

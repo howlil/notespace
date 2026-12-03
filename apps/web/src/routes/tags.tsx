@@ -1,0 +1,68 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { TagsPage } from "../app/pages/TagsPage";
+import { emptyNoteDocument, generateBlockId, type NoteDocument } from "../entities/note";
+import { createNote } from "../platform/api/note-api";
+import {
+  assignNoteTag,
+  createTag,
+  createTagProperty,
+  createTagView,
+  deleteTag,
+  deleteTagProperty,
+  deleteTagView,
+  getTagDatabase,
+  listTags,
+  putCardPropertyValue,
+  renameTag,
+  updateTagProperty,
+  updateTagView,
+} from "../platform/api/tag-api";
+import { fetchAllWorkspaces } from "../platform/api/workspace-api";
+
+export const Route = createFileRoute("/tags")({
+  ssr: false,
+  validateSearch: (search: Record<string, unknown>): { tagId?: string } => ({
+    tagId: typeof search.tagId === "string" && search.tagId.trim() ? search.tagId : undefined,
+  }),
+  component: TagsRoute,
+});
+
+function TagsRoute() {
+  const { tagId } = Route.useSearch();
+  return (
+    <TagsPage
+      initialTagId={tagId}
+      listTags={listTags}
+      createTag={createTag}
+      renameTag={renameTag}
+      deleteTag={deleteTag}
+      getTagDatabase={getTagDatabase}
+      createTagProperty={createTagProperty}
+      updateTagProperty={updateTagProperty}
+      deleteTagProperty={deleteTagProperty}
+      createTagView={createTagView}
+      updateTagView={updateTagView}
+      deleteTagView={deleteTagView}
+      putCardPropertyValue={putCardPropertyValue}
+      createNoteWithTitle={(title) => {
+        const trimmed = title.trim();
+        const document: NoteDocument = trimmed
+          ? {
+              type: "doc",
+              version: 2,
+              content: [
+                {
+                  type: "heading",
+                  attrs: { blockId: generateBlockId(), level: 1 },
+                  content: [{ type: "text", text: trimmed }],
+                },
+              ],
+            }
+          : emptyNoteDocument();
+        return createNote(document, { kind: "note" });
+      }}
+      assignNoteTag={assignNoteTag}
+      loadWorkspaces={() => fetchAllWorkspaces()}
+    />
+  );
+}

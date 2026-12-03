@@ -1,8 +1,32 @@
 import type { Note } from "../../../platform/api/note-api";
-import type { NoteDocument } from "../../../entities/note";
+import {
+  areNoteDocumentsEqual,
+  emptyNoteDocument,
+  type NoteDocument,
+} from "../../../entities/note.ts";
+import { ensureNoteDocument } from "./note-markdown-codec.ts";
+
+export { areNoteDocumentsEqual };
 
 export type NoteSaveState = "saved" | "pending" | "saving" | "error" | "conflict";
 export type NoteSaveStatus = { state: NoteSaveState; message?: string; recover?: () => Promise<void> };
+
+export type NoteExternalUpdateReason =
+  | "queue"
+  | "seed"
+  | "refresh"
+  | "replace"
+  | "conflict-server"
+  | "restore";
+
+export type NoteExternalUpdateEvent = {
+  noteId: string;
+  note: Note;
+  document: NoteDocument;
+  revision: number;
+  reason: NoteExternalUpdateReason;
+  sourceId?: string;
+};
 
 export type CanvasNoteEntry =
   | { status: "loading" }
@@ -16,6 +40,8 @@ export type CanvasNoteStoreSnapshot = {
   entries: Readonly<Record<string, CanvasNoteEntry>>;
   /** Per-Note save state; Notes that are saved are absent. */
   saves: Readonly<Record<string, NoteSaveState>>;
+  /** Latest server Note fetched upon a 409 conflict so UI can present an explicit choice. */
+  conflicts: Readonly<Record<string, Note>>;
   save: NoteSaveStatus;
 };
 
@@ -24,6 +50,7 @@ export type CanvasNoteStoreDeps = {
   updateNote: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   trashNote?: (noteId: string) => Promise<void>;
   restoreNote?: (noteId: string) => Promise<void>;
+  onExternalUpdate?: (event: NoteExternalUpdateEvent) => void;
   debounceMs?: number;
   setTimer?: (callback: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -31,12 +58,20 @@ export type CanvasNoteStoreDeps = {
 
 export type CanvasNoteStore = {
   subscribe: (listener: () => void) => () => void;
+  /** Subscribes to external document updates (peer surfaces, server refresh/seed/restore) with sourceId for loop-free multi-surface sync. */
+  onExternalUpdate: (listener: (event: NoteExternalUpdateEvent) => void) => () => void;
   getSnapshot: () => CanvasNoteStoreSnapshot;
   getDocuments: () => Record<string, NoteDocument>;
   /** Ensures every id has an entry; missing/failed entries wait for an explicit retry. */
   ensure: (noteIds: Iterable<string>) => void;
   /** Seeds an already-fetched Note if it is absent, not ready/trashed, newer, or changed trash state. */
   seed: (note: Note) => void;
+  /** Cancels any pending local draft/timer and replaces the cached Note with authoritative server state (e.g. version restore). */
+  replaceFromServer: (note: Note) => void;
+  /** Resolves a 409 conflict by explicitly overwriting the server with the local draft on the latest server revision. */
+  resolveConflictKeepLocal: (noteId: string) => Promise<void>;
+  /** Resolves a 409 conflict by discarding the conflicting local draft and adopting the latest server version. */
+  resolveConflictKeepServer: (noteId: string) => Promise<void>;
   /** Silently re-fetches a Note without flashing loading for already-loaded entries. */
   refresh: (noteId: string) => void;
   retry: (noteId: string) => void;
@@ -48,7 +83,7 @@ export type CanvasNoteStore = {
   restore: (noteId: string) => Promise<void>;
   /** The document the store holds right now for a ready Note, including drafts not yet saved. */
   readDocument: (noteId: string) => NoteDocument | undefined;
-  queue: (noteId: string, document: NoteDocument) => void;
+  queue: (noteId: string, document: NoteDocument, options?: { sourceId?: string }) => void;
   flush: (noteId: string) => Promise<void>;
   flushAll: () => Promise<void>;
 };
@@ -66,8 +101,15 @@ export function aggregateSaveStatus(statuses: Iterable<NoteSaveStatus>): NoteSav
   return { state: "saved" };
 }
 
+function normalizeStoreNote(note: Note): Note {
+  const normalizedDoc = note.document ? ensureNoteDocument(note.document) : emptyNoteDocument();
+  if (normalizedDoc === note.document) return note;
+  return { ...note, document: normalizedDoc };
+}
+
 function entryForNote(note: Note): CanvasNoteEntry {
-  return note.deletedAt ? { status: "trashed", note } : { status: "ready", note };
+  const normalized = normalizeStoreNote(note);
+  return normalized.deletedAt ? { status: "trashed", note: normalized } : { status: "ready", note: normalized };
 }
 
 function errorStatus(error: unknown): number | undefined {
@@ -85,43 +127,89 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
   const setTimer = deps.setTimer ?? ((callback: () => void, ms: number) => globalThis.setTimeout(callback, ms));
   const clearTimer = deps.clearTimer ?? ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
   const listeners = new Set<() => void>();
+  const externalUpdateListeners = new Set<(event: NoteExternalUpdateEvent) => void>();
+  if (deps.onExternalUpdate) {
+    externalUpdateListeners.add(deps.onExternalUpdate);
+  }
   const loads = new Map<string, Promise<void>>();
   const loadTokens = new Map<string, number>();
   let nextLoadToken = 0;
   const pending = new Map<string, PendingSave>();
   const saveStates = new Map<string, NoteSaveStatus>();
   let entries: Record<string, CanvasNoteEntry> = {};
-  let snapshot: CanvasNoteStoreSnapshot = { entries, saves: {}, save: { state: "saved" } };
+  let conflicts: Record<string, Note> = {};
+  let snapshot: CanvasNoteStoreSnapshot = { entries, saves: {}, conflicts, save: { state: "saved" } };
 
   const publish = () => {
     const next = aggregateSaveStatus(saveStates.values());
     const previous = snapshot.save;
     const save = next.state === previous.state && next.message === previous.message && next.recover === previous.recover ? previous : next;
     const saves = Object.fromEntries([...saveStates].map(([noteId, status]) => [noteId, status.state]));
-    snapshot = { entries, saves, save };
+    snapshot = { entries, saves, conflicts, save };
     for (const listener of listeners) listener();
+  };
+  const emitExternalUpdate = (
+    note: Note,
+    reason: NoteExternalUpdateReason,
+    sourceId?: string,
+  ) => {
+    if (note.deletedAt || externalUpdateListeners.size === 0) return;
+    const event: NoteExternalUpdateEvent = {
+      noteId: note.id,
+      note,
+      document: note.document,
+      revision: note.revision,
+      reason,
+      ...(sourceId !== undefined ? { sourceId } : {}),
+    };
+    for (const listener of externalUpdateListeners) {
+      listener(event);
+    }
   };
   const setEntry = (noteId: string, entry: CanvasNoteEntry) => {
     entries = { ...entries, [noteId]: entry };
   };
+  const clearConflict = (noteId: string) => {
+    if (noteId in conflicts) {
+      const next = { ...conflicts };
+      delete next[noteId];
+      conflicts = next;
+    }
+  };
   const reportSave = (noteId: string, status: NoteSaveStatus) => {
-    if (status.state === "saved") saveStates.delete(noteId);
-    else saveStates.set(noteId, status);
+    if (status.state === "saved") {
+      saveStates.delete(noteId);
+      clearConflict(noteId);
+    } else {
+      saveStates.set(noteId, status);
+    }
   };
   const reportFailure = (noteId: string, error: unknown, fallback: string) => {
     const conflict = errorStatus(error) === 409;
-    // Conflicts rebase on the latest revision; other failures resend the retained draft as-is.
     reportSave(noteId, {
       state: conflict ? "conflict" : "error",
       message: errorMessage(error, fallback),
-      recover: conflict ? () => recover(noteId) : () => flush(noteId),
+      recover: conflict ? () => resolveConflictKeepLocal(noteId) : () => flush(noteId),
     });
     publish();
+    if (conflict) {
+      void deps.getNote(noteId).then((serverNote) => {
+        if (saveStates.get(noteId)?.state === "conflict") {
+          conflicts = { ...conflicts, [noteId]: normalizeStoreNote(serverNote) };
+          publish();
+        }
+      }).catch(() => undefined);
+    }
   };
   // A newer local draft stays authoritative over an older acknowledgement so the editor never rewinds.
-  const acknowledge = (noteId: string, saved: Note, newerDraft: NoteDocument | undefined) => {
-    setEntry(noteId, { status: "ready", note: newerDraft ? { ...saved, document: newerDraft } : saved });
+  const acknowledge = (noteId: string, saved: Note, newerDraft: NoteDocument | undefined, sentDocument: NoteDocument) => {
+    const normalizedSaved = normalizeStoreNote(saved);
+    const nextNote = newerDraft ? { ...normalizedSaved, document: newerDraft } : normalizedSaved;
+    setEntry(noteId, { status: "ready", note: nextNote });
     publish();
+    if (!newerDraft && !areNoteDocumentsEqual(normalizedSaved.document, sentDocument)) {
+      emitExternalUpdate(normalizedSaved, "replace");
+    }
   };
 
   const load = (noteId: string) => {
@@ -163,7 +251,7 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
         try {
           const saved = await deps.updateNote(noteId, document, entry.revision);
           entry.revision = saved.revision;
-          acknowledge(noteId, saved, entry.document);
+          acknowledge(noteId, saved, entry.document, document);
         } catch (error) {
           entry.document ??= document;
           throw error;
@@ -182,7 +270,7 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
     return entry.inFlight;
   };
 
-  async function recover(noteId: string): Promise<void> {
+  async function resolveConflictKeepLocal(noteId: string): Promise<void> {
     const entry = pending.get(noteId);
     const document = entry?.document;
     if (!entry || !document) return;
@@ -193,9 +281,10 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       const saved = await deps.updateNote(noteId, document, latest.revision);
       entry.revision = saved.revision;
       if (entry.document === document) entry.document = undefined;
-      acknowledge(noteId, saved, entry.document);
+      clearConflict(noteId);
+      acknowledge(noteId, saved, entry.document, document);
     } catch (error) {
-      reportFailure(noteId, error, "Could not recover this Note.");
+      reportFailure(noteId, error, "Could not save your local draft over the server version.");
       throw error;
     }
     if (entry.document) return flush(noteId);
@@ -204,10 +293,50 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
     publish();
   }
 
+  async function resolveConflictKeepServer(noteId: string): Promise<void> {
+    const entry = pending.get(noteId);
+    if (entry?.timer !== undefined) {
+      clearTimer(entry.timer);
+      entry.timer = undefined;
+    }
+    if (entry) {
+      entry.document = undefined;
+      pending.delete(noteId);
+    }
+    const latest = normalizeStoreNote(conflicts[noteId] ?? await deps.getNote(noteId));
+    clearConflict(noteId);
+    reportSave(noteId, { state: "saved" });
+    setEntry(noteId, entryForNote(latest));
+    publish();
+    emitExternalUpdate(latest, "conflict-server");
+  }
+
+  function replaceFromServer(note: Note) {
+    const normalized = normalizeStoreNote(note);
+    const entry = pending.get(normalized.id);
+    if (entry?.timer !== undefined) {
+      clearTimer(entry.timer);
+      entry.timer = undefined;
+    }
+    if (entry) {
+      entry.document = undefined;
+      pending.delete(normalized.id);
+    }
+    clearConflict(normalized.id);
+    reportSave(normalized.id, { state: "saved" });
+    setEntry(normalized.id, entryForNote(normalized));
+    publish();
+    emitExternalUpdate(normalized, "replace");
+  }
+
   return {
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    onExternalUpdate(listener) {
+      externalUpdateListeners.add(listener);
+      return () => { externalUpdateListeners.delete(listener); };
     },
     getSnapshot: () => snapshot,
     getDocuments() {
@@ -227,16 +356,28 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       }
     },
     seed(note) {
-      if (pending.has(note.id)) return;
-      const existing = entries[note.id];
+      const normalized = normalizeStoreNote(note);
+      if (pending.has(normalized.id)) return;
+      const existing = entries[normalized.id];
+      const existingLoaded = existing && (existing.status === "ready" || existing.status === "trashed");
+      const trashChanged = existingLoaded
+        ? Boolean(normalized.deletedAt) !== (existing.status === "trashed")
+        : true;
       const shouldUpdate = !existing
-        || (existing.status !== "ready" && existing.status !== "trashed")
-        || note.revision > existing.note.revision
-        || Boolean(note.deletedAt) !== (existing.status === "trashed");
+        || !existingLoaded
+        || normalized.revision > existing.note.revision
+        || trashChanged;
       if (!shouldUpdate) return;
-      setEntry(note.id, entryForNote(note));
+      const prevDoc = existing?.status === "ready" ? existing.note.document : undefined;
+      setEntry(normalized.id, entryForNote(normalized));
       publish();
+      if (!normalized.deletedAt && (!prevDoc || !areNoteDocumentsEqual(prevDoc, normalized.document))) {
+        emitExternalUpdate(normalized, "seed");
+      }
     },
+    replaceFromServer,
+    resolveConflictKeepLocal,
+    resolveConflictKeepServer,
     refresh(noteId) {
       if (!noteId || pending.has(noteId) || loads.has(noteId)) return;
       const token = ++nextLoadToken;
@@ -248,8 +389,25 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       }
       const request = deps.getNote(noteId).then((note) => {
         if (loadTokens.get(noteId) !== token || pending.has(noteId)) return;
-        setEntry(noteId, entryForNote(note));
+        const normalized = normalizeStoreNote(note);
+        const current = entries[noteId];
+        const currentLoaded = current && (current.status === "ready" || current.status === "trashed");
+        // Revision guard: never rewind a newer cached revision on a stale refresh response.
+        if (currentLoaded && normalized.revision < current.note.revision) return;
+        const trashChanged = currentLoaded
+          ? Boolean(normalized.deletedAt) !== (current.status === "trashed")
+          : true;
+        const docChanged = current?.status === "ready"
+          ? !areNoteDocumentsEqual(current.note.document, normalized.document)
+          : true;
+        if (currentLoaded && normalized.revision === current.note.revision && !trashChanged && !docChanged) {
+          return;
+        }
+        setEntry(noteId, entryForNote(normalized));
         publish();
+        if (!normalized.deletedAt && docChanged) {
+          emitExternalUpdate(normalized, "refresh");
+        }
       }, (error: unknown) => {
         if (loadTokens.get(noteId) !== token || pending.has(noteId)) return;
         if (errorStatus(error) === 404) {
@@ -319,14 +477,20 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       await deps.restoreNote(noteId);
       loadTokens.set(noteId, ++nextLoadToken);
       loads.delete(noteId);
-      setEntry(noteId, entryForNote(await deps.getNote(noteId)));
+      const restored = normalizeStoreNote(await deps.getNote(noteId));
+      setEntry(noteId, entryForNote(restored));
       publish();
+      emitExternalUpdate(restored, "restore");
     },
-    queue(noteId, document) {
+    queue(noteId, document, options) {
       const current = entries[noteId];
       if (current?.status !== "ready") return;
+      const normalized = ensureNoteDocument(document);
+      if (areNoteDocumentsEqual(current.note.document, normalized)) {
+        return;
+      }
       const entry = pending.get(noteId) ?? { revision: current.note.revision };
-      entry.document = document;
+      entry.document = normalized;
       if (entry.timer !== undefined) clearTimer(entry.timer);
       entry.timer = setTimer(() => {
         entry.timer = undefined;
@@ -334,9 +498,11 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
         void flush(noteId).catch(() => undefined);
       }, debounceMs);
       pending.set(noteId, entry);
-      setEntry(noteId, { status: "ready", note: { ...current.note, document } });
+      const nextNote: Note = { ...current.note, document: normalized };
+      setEntry(noteId, { status: "ready", note: nextNote });
       reportSave(noteId, { state: "pending" });
       publish();
+      emitExternalUpdate(nextNote, "queue", options?.sourceId);
     },
     flush,
     async flushAll() {

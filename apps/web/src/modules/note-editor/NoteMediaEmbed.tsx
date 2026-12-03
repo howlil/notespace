@@ -9,11 +9,24 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from "react";
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, Music } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, Film, Music, Upload } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { Button } from "../../shared/ui";
-import type { NoteMediaItem } from "./model/note-media";
+import { useRouter } from "@tanstack/react-router";
+import { emptyNoteDocument } from "../../entities/note";
+import { Button, Input } from "../../shared/ui";
+import { createNote, deleteNote, getNote, updateNote } from "../../platform/api/note-api";
+import { uploadNoteMediaAsset } from "../../platform/api/media-asset-api";
+import { fetchMediaMetadata } from "../../platform/api/note-transcript-api";
+import { AudioPlayerBar } from "./MediaPlayerControls";
+import { markdownToNoteDocument, noteDocumentToMarkdown } from "./model/note-markdown-codec";
+import {
+  formatSourceMediaMarkdown,
+  parseYouTubeVideoId,
+  withMediaWidth,
+  type NoteMediaItem,
+} from "./model/note-media";
 import { useNoteSurfaceActions } from "./note-surface-actions";
+import { useSharedNoteStore } from "./use-note-store";
 
 export type MediaSeekContextValue = {
   seekTo: (seconds: number) => void;
@@ -60,6 +73,45 @@ function stopCanvasPropagation(event: SyntheticEvent) {
   event.stopPropagation();
 }
 
+function isSameOriginUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+  if (typeof window === "undefined") return false;
+  try {
+    return new URL(trimmed, window.location.origin).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+const PDF_COVER_CACHE_MAX = 60;
+const pdfCoverCache = new Map<string, string>();
+const pdfCoverPagesCache = new Map<string, number>();
+
+function getCachedPdfCover(url: string): { dataUrl: string; numPages: number } | null {
+  const dataUrl = pdfCoverCache.get(url);
+  if (!dataUrl) return null;
+  pdfCoverCache.delete(url);
+  pdfCoverCache.set(url, dataUrl);
+  return { dataUrl, numPages: pdfCoverPagesCache.get(url) ?? 0 };
+}
+
+function setCachedPdfCover(url: string, dataUrl: string, numPages: number): void {
+  if (!url || !dataUrl) return;
+  if (pdfCoverCache.has(url)) {
+    pdfCoverCache.delete(url);
+  } else if (pdfCoverCache.size >= PDF_COVER_CACHE_MAX) {
+    const oldest = pdfCoverCache.keys().next().value;
+    if (oldest !== undefined) {
+      pdfCoverCache.delete(oldest);
+      pdfCoverPagesCache.delete(oldest);
+    }
+  }
+  pdfCoverCache.set(url, dataUrl);
+  pdfCoverPagesCache.set(url, numPages);
+}
+
 function PdfCoverTile({
   item,
   baseSrc,
@@ -73,15 +125,33 @@ function PdfCoverTile({
 }) {
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [numPages, setNumPages] = useState(0);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [tileState, setTileState] = useState<{
+    src: string;
+    dataUrl: string | null;
+    numPages: number;
+    status: "loading" | "ready" | "error";
+  }>(() => {
+    const hit = getCachedPdfCover(baseSrc);
+    return hit
+      ? { src: baseSrc, dataUrl: hit.dataUrl, numPages: hit.numPages, status: "ready" }
+      : { src: baseSrc, dataUrl: null, numPages: 0, status: "loading" };
+  });
 
   useEffect(() => {
+    const hit = getCachedPdfCover(baseSrc);
+    if (hit) {
+      setTileState((prev) => (
+        prev.src === baseSrc && prev.status === "ready" && prev.dataUrl === hit.dataUrl
+          ? prev
+          : { src: baseSrc, dataUrl: hit.dataUrl, numPages: hit.numPages, status: "ready" }
+      ));
+      return undefined;
+    }
+
     let cancelled = false;
     let loadingTask: ReturnType<typeof import("pdfjs-dist")["getDocument"]> | null = null;
     let renderTask: RenderTask | null = null;
-    setStatus("loading");
-    setNumPages(0);
+    setTileState({ src: baseSrc, dataUrl: null, numPages: 0, status: "loading" });
 
     void (async () => {
       try {
@@ -91,13 +161,14 @@ function PdfCoverTile({
         ]);
         pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
         if (cancelled) return;
-        loadingTask = pdfjs.getDocument({ url: baseSrc, withCredentials: true });
+        loadingTask = pdfjs.getDocument({ url: baseSrc, withCredentials: isSameOriginUrl(baseSrc) });
         const doc = await loadingTask.promise;
         if (cancelled) {
           await loadingTask.destroy();
           return;
         }
-        setNumPages(doc.numPages);
+        const totalPages = doc.numPages;
+        setTileState((prev) => (prev.src === baseSrc ? { ...prev, numPages: totalPages } : prev));
         const pdfPage = await doc.getPage(1);
         if (cancelled) {
           await loadingTask.destroy();
@@ -122,14 +193,23 @@ function PdfCoverTile({
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
         });
         await renderTask.promise;
+        let dataUrl: string | null = null;
+        try {
+          dataUrl = canvas.toDataURL("image/png");
+        } catch {
+          dataUrl = null;
+        }
+        if (dataUrl) {
+          setCachedPdfCover(baseSrc, dataUrl, totalPages);
+        }
         if (!cancelled) {
-          setStatus("ready");
+          setTileState({ src: baseSrc, dataUrl, numPages: totalPages, status: "ready" });
         }
         await loadingTask.destroy();
         loadingTask = null;
       } catch {
         if (!cancelled) {
-          setStatus("error");
+          setTileState({ src: baseSrc, dataUrl: null, numPages: 0, status: "error" });
         }
       }
     })();
@@ -140,6 +220,8 @@ function PdfCoverTile({
       if (loadingTask) void loadingTask.destroy();
     };
   }, [baseSrc]);
+
+  const { dataUrl, numPages, status } = tileState;
 
   return (
     <div
@@ -166,10 +248,19 @@ function PdfCoverTile({
           ref={thumbRef}
           className="flex h-full w-full items-start justify-center overflow-hidden"
         >
-          <canvas
-            ref={canvasRef}
-            className={status === "ready" ? "block h-auto w-full bg-surface" : "hidden"}
-          />
+          {dataUrl ? (
+            <img
+              src={dataUrl}
+              alt=""
+              draggable={false}
+              className={status === "ready" ? "block h-auto w-full bg-surface" : "hidden"}
+            />
+          ) : (
+            <canvas
+              ref={canvasRef}
+              className={status === "ready" ? "block h-auto w-full bg-surface" : "hidden"}
+            />
+          )}
         </div>
         {status !== "ready" && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-muted">
@@ -273,7 +364,7 @@ function InlinePdfPreview({ src, initialPage }: { src: string; initialPage: numb
         pdfjsRef.current = pdfjs;
         pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
         if (cancelled) return;
-        loadingTask = pdfjs.getDocument({ url: src, withCredentials: true });
+        loadingTask = pdfjs.getDocument({ url: src, withCredentials: isSameOriginUrl(src) });
         const doc = await loadingTask.promise;
         if (cancelled) {
           await loadingTask.destroy();
@@ -374,18 +465,200 @@ function InlinePdfPreview({ src, initialPage }: { src: string; initialPage: numb
   );
 }
 
+export function InlinePdfCardChip({
+  title,
+  targetNoteId,
+}: {
+  title: string;
+  targetNoteId: string;
+}) {
+  const router = useRouter({ warn: false });
+  const surfaceActions = useNoteSurfaceActions();
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <span
+      className="pointer-events-auto relative my-1 inline-flex items-center"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onPointerDown={stopCanvasPropagation}
+      onDoubleClick={stopCanvasPropagation}
+    >
+      <button
+        type="button"
+        title="Click to open PDF Card · Alt+Click to open in Side Panel"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.altKey && surfaceActions.openInSideCards) {
+            surfaceActions.openInSideCards(targetNoteId);
+            return;
+          }
+          void router?.navigate({ to: "/cards/$noteId", params: { noteId: targetNoteId } });
+        }}
+        className="inline-flex items-center gap-1.5 rounded-md border border-accent/35 bg-tint/60 px-2 py-0.5 text-xs font-medium text-accent transition-colors hover:bg-tint"
+      >
+        <FileText className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="max-w-[260px] truncate">{title}</span>
+      </button>
+      {hovered && (
+        <span className="pointer-events-none absolute bottom-full left-0 z-[var(--z-popover)] mb-1 whitespace-nowrap rounded-md border border-line bg-surface px-2 py-1 text-2xs text-muted">
+          PDF Card · Alt+Click for Side Panel
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function InlineMediaPlaceholderBlock({
+  mediaType,
+  noteId,
+}: {
+  mediaType: "video" | "audio";
+  noteId?: string;
+}) {
+  const store = useSharedNoteStore();
+  const [urlInput, setUrlInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const replacePlaceholderInNote = useCallback(async (markup: string) => {
+    if (!noteId) return;
+    let currentDoc = store.readDocument(noteId);
+    if (currentDoc === undefined) {
+      const loaded = await getNote(noteId);
+      store.seed(loaded);
+      currentDoc = loaded.document;
+    }
+    const current = noteDocumentToMarkdown(currentDoc);
+    const token = `[${mediaType}-placeholder]()`;
+    const nextText = current.includes(token)
+      ? current.replace(token, markup)
+      : `${current.trimEnd()}\n\n${markup}`;
+    store.queue(noteId, markdownToNoteDocument(nextText));
+    await store.flush(noteId);
+  }, [mediaType, noteId, store]);
+
+  const handleSubmitUrl = async () => {
+    const trimmed = urlInput.trim();
+    if (!trimmed || !noteId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let title = mediaType === "video" ? "Video" : "Audio";
+      if (mediaType === "video" && parseYouTubeVideoId(trimmed)) {
+        try {
+          const meta = await fetchMediaMetadata(trimmed);
+          if (meta.title) title = meta.title;
+        } catch {
+          // fallback title
+        }
+      }
+      await replacePlaceholderInNote(`[${mediaType}: ${title}](${trimmed})`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not embed media link.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUploadFile = async (file: File) => {
+    if (!noteId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const uploaded = await uploadNoteMediaAsset(noteId, file);
+      const title = file.name.replace(/\.[^.]+$/, "").trim() || (mediaType === "video" ? "Video" : "Audio");
+      await replacePlaceholderInNote(`[${mediaType}: ${title}](${uploaded.src})`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not upload media file.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="pointer-events-auto my-2 rounded-lg border border-dashed border-line bg-surface p-3"
+      onPointerDown={stopCanvasPropagation}
+      onDoubleClick={stopCanvasPropagation}
+    >
+      <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted">
+        {mediaType === "video" ? <Film className="size-3.5" aria-hidden="true" /> : <Music className="size-3.5" aria-hidden="true" />}
+        <span>{mediaType === "video" ? "Paste a link or upload a video" : "Paste a link or upload an audio"}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Input
+          inputSize="sm"
+          value={urlInput}
+          disabled={busy || !noteId}
+          placeholder={mediaType === "video" ? "https://youtube.com/watch?v=..." : "https://example.com/audio.mp3"}
+          onChange={(e) => setUrlInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void handleSubmitUrl();
+            }
+          }}
+          className="min-w-[160px] flex-1"
+        />
+        <Button type="button" size="xs" variant="secondary" disabled={busy || !urlInput.trim() || !noteId} onClick={() => void handleSubmitUrl()}>
+          Embed
+        </Button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept={mediaType === "video" ? "video/mp4,video/webm,video/ogg,video/quicktime" : "audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm,audio/flac,audio/aac"}
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void handleUploadFile(f);
+          }}
+        />
+        <Button type="button" size="xs" variant="ghost" disabled={busy || !noteId} onClick={() => fileRef.current?.click()}>
+          <Upload className="size-3" aria-hidden="true" />
+          <span>{busy ? "Uploading…" : "Upload"}</span>
+        </Button>
+      </div>
+      {error && <p className="mt-1.5 mb-0 text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
+
 export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?: string }) {
+  const router = useRouter({ warn: false });
+  const store = useSharedNoteStore();
   const { registerSeekHandler } = useMediaSeek();
   const surfaceActions = useNoteSurfaceActions();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
   const initialStart = item.startSeconds ?? 0;
   const [ytSeek, setYtSeek] = useState<{ start: number; key: number }>({ start: initialStart, key: 0 });
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [widthPx, setWidthPx] = useState<number | undefined>(item.widthPx);
+
+  useEffect(() => {
+    setWidthPx(item.widthPx);
+  }, [item.widthPx]);
 
   useEffect(() => {
     if (item.mediaType === "youtube") {
       return registerSeekHandler((seconds) => {
+        const win = ytIframeRef.current?.contentWindow;
+        if (win) {
+          win.postMessage(
+            JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }),
+            "https://www.youtube-nocookie.com",
+          );
+          win.postMessage(
+            JSON.stringify({ event: "command", func: "playVideo", args: [] }),
+            "https://www.youtube-nocookie.com",
+          );
+          return;
+        }
         setYtSeek((prev) => ({ start: seconds, key: prev.key + 1 }));
       });
     }
@@ -408,16 +681,67 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
     return undefined;
   }, [item.mediaType, registerSeekHandler]);
 
+  const handleVideoResizePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !noteId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const host = e.currentTarget.parentElement;
+    if (!host) return;
+    const startX = e.clientX;
+    const startWidth = host.getBoundingClientRect().width;
+    let latestWidth = startWidth;
+
+    const onMove = (moveEv: PointerEvent) => {
+      latestWidth = Math.max(200, Math.min(1000, Math.round(startWidth + (moveEv.clientX - startX))));
+      setWidthPx(latestWidth);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const currentDoc = store.readDocument(noteId);
+      if (!currentDoc) return;
+      const currentText = noteDocumentToMarkdown(currentDoc);
+      if (currentText.includes(item.src)) {
+        const nextHref = withMediaWidth(item.src, latestWidth);
+        store.queue(noteId, markdownToNoteDocument(currentText.replace(item.src, nextHref)));
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }, [item.src, noteId, store]);
+
+  const handlePromoteAudioToLibrary = useCallback(() => {
+    void (async () => {
+      try {
+        const created = await createNote(emptyNoteDocument(), { kind: "source" });
+        let updated;
+        try {
+          const md = formatSourceMediaMarkdown({ title: item.label || "Audio", mediaType: "audio", src: item.src });
+          updated = await updateNote(created.id, markdownToNoteDocument(md), created.revision);
+        } catch (err) {
+          await deleteNote(created.id).catch(() => undefined);
+          throw err;
+        }
+        store.seed(updated);
+        void router?.navigate({ to: "/cards/$noteId", params: { noteId: updated.id } });
+      } catch {
+        // ignore
+      }
+    })();
+  }, [item.label, item.src, router, store]);
+
   if (item.mediaType === "youtube" && item.youtubeId) {
-    const embedSrc = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.youtubeId)}?start=${ytSeek.start}`;
+    const embedSrc = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.youtubeId)}?start=${ytSeek.start}&enablejsapi=1`;
     return (
       <div
-        className="pointer-events-auto my-2 overflow-hidden rounded-lg border border-line bg-canvas"
+        className="pointer-events-auto relative my-2 overflow-hidden rounded-lg border border-line bg-canvas"
+        style={widthPx ? { width: widthPx, maxWidth: "100%" } : undefined}
         onPointerDown={stopCanvasPropagation}
         onDoubleClick={stopCanvasPropagation}
       >
         <div className="aspect-video w-full">
           <iframe
+            ref={ytIframeRef}
             key={ytSeek.key}
             src={embedSrc}
             title={item.label}
@@ -426,6 +750,15 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
             className="h-full w-full border-0"
           />
         </div>
+        {noteId && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize video"
+            onPointerDown={handleVideoResizePointerDown}
+            className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize hover:bg-accent/40"
+          />
+        )}
       </div>
     );
   }
@@ -433,7 +766,8 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
   if (item.mediaType === "video") {
     return (
       <div
-        className="pointer-events-auto my-2 overflow-hidden rounded-lg border border-line bg-canvas"
+        className="pointer-events-auto relative my-2 overflow-hidden rounded-lg border border-line bg-canvas"
+        style={widthPx ? { width: widthPx, maxWidth: "100%" } : undefined}
         onPointerDown={stopCanvasPropagation}
         onDoubleClick={stopCanvasPropagation}
       >
@@ -449,32 +783,35 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
           }}
           className="max-h-[340px] w-full rounded-lg bg-canvas"
         />
+        {noteId && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="Drag to resize video"
+            onPointerDown={handleVideoResizePointerDown}
+            className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize hover:bg-accent/40"
+          />
+        )}
       </div>
     );
   }
 
   if (item.mediaType === "audio") {
     return (
-      <div
-        className="pointer-events-auto my-2 rounded-lg border border-line bg-surface p-2.5"
-        onPointerDown={stopCanvasPropagation}
-        onDoubleClick={stopCanvasPropagation}
-      >
-        <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink">
+      <div className="my-2">
+        <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-ink">
           <Music className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
           <span className="truncate">{item.label}</span>
         </div>
-        <audio
-          ref={audioRef}
-          controls
-          preload="metadata"
+        <AudioPlayerBar
           src={item.src}
-          onLoadedMetadata={() => {
-            if (item.startSeconds && audioRef.current) {
-              audioRef.current.currentTime = item.startSeconds;
-            }
-          }}
-          className="w-full"
+          label={item.label}
+          initialSeconds={item.startSeconds ?? 0}
+          audioRef={audioRef}
+          onAddToLibrary={handlePromoteAudioToLibrary}
+          onGenerateTranscript={noteId ? () => {
+            void router?.navigate({ to: "/cards/$noteId", params: { noteId } });
+          } : undefined}
         />
       </div>
     );

@@ -1,5 +1,6 @@
 import { readCanvasNoteReference } from "../../../../entities/note.ts";
 import { readCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut.ts";
+import type { NativeMindmap } from "../../../mindmap";
 
 export type SectionBounds = {
   x: number;
@@ -26,14 +27,14 @@ export type WorkspaceOutlineChild = {
   elementId: string;
   noteId?: string;
   label: string;
-  kind: "note" | "shortcut" | "object";
+  kind: "note" | "shortcut" | "mindmap" | "object";
 };
 
 export type WorkspaceOutlineUngroupedItem = {
   elementId: string;
   noteId?: string;
   label: string;
-  kind: "note" | "shortcut";
+  kind: "note" | "shortcut" | "mindmap";
 };
 
 export type WorkspaceOutlineSection = {
@@ -186,6 +187,7 @@ export function buildWorkspaceOutlineTree(
   elements: readonly SectionElementLike[],
   readNoteLabel: (noteId: string) => string | undefined,
   readWorkspaceTitle: (workspaceId: string) => string | undefined,
+  mindmaps: readonly NativeMindmap[] = [],
 ): WorkspaceOutlineTree {
   const sections: WorkspaceOutlineSection[] = [];
   const sectionById = new Map<string, WorkspaceOutlineSection>();
@@ -241,6 +243,20 @@ export function buildWorkspaceOutlineTree(
         kind: child.kind,
       });
     }
+  }
+
+  for (const mm of mindmaps) {
+    const rootNode = mm.nodes.find((node) => node.id === mm.rootId);
+    const label =
+      rootNode?.text.trim()
+      || (rootNode?.noteId ? readNoteLabel(rootNode.noteId)?.trim() : "")
+      || "Mindmap";
+    ungrouped.push({
+      elementId: `mindmap:${mm.id}`,
+      ...(rootNode?.noteId ? { noteId: rootNode.noteId } : {}),
+      label,
+      kind: "mindmap",
+    });
   }
 
   return { sections, ungrouped };

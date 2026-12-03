@@ -22,7 +22,7 @@ test("critical: Welcome and Canvas expose one shell with optional Explorer", asy
   await expectCount(role("navigation", "Workspace context"), 0);
   await visible(role("button", "Open Notespace settings"));
 
-  await press("Control+K");
+  await press("Control+k");
   await expectFocused(placeholder("Search workspaces or notes…"));
   await press("Escape");
 
@@ -148,9 +148,9 @@ test("critical: Settings opens in the shared shell", async () => {
   const settings = role("dialog", "Settings", { exact: true });
   await visible(settings);
   await click(role("button", "Data & backup", { scope: settings }));
-  const exportLink = role("link", "Export ZIP", { scope: settings });
-  await visible(exportLink);
-  assert.equal(await (await visible(exportLink)).getAttribute("href"), "/api/backup");
+  const exportButton = role("button", "Export ZIP", { scope: settings });
+  await visible(exportButton);
+  await visible(role("button", "Restore library backup", { scope: settings }));
 });
 
 test("titlebar activation failure keeps one visible Home and Explorer toggle", async () => {
@@ -227,11 +227,12 @@ test("critical: Heptabase left sidebar parity (global Back/Forward, pinned prote
     // Tab Group options: Clear unpinned tabs removes wsB while preserving pinned wsA.
     await click(role("button", "Tab group options", { exact: true, scope: sidebar }));
     await click(role("button", "Clear unpinned tabs", { exact: true }));
+    await expectCount(role("dialog", "Tab group actions"), 0);
     await expectCount(`${sidebar} [data-tab-pinned="false"]`, 0);
     await visible(tabAButton);
 
     // Ctrl+O opens Global Search / Quick Open.
-    await press("Control+O");
+    await press("Control+o");
     await visible(role("dialog", "Quick Open"));
     await press("Escape");
 
@@ -308,8 +309,8 @@ test("Heptabase-clean creation points: Map creates workspaces, Cards creates car
     createdNoteIds.push(noteId);
     assert.equal((await api(`/api/notes/${noteId}`)).id, noteId);
 
-    // Quick Open (Ctrl+K) stays search-only without create buttons and finds/opens the created workspace.
-    await press("Control+K");
+    // Quick Open (Ctrl+O works even while focused in a card editor) stays search-only without create buttons and finds/opens the created workspace.
+    await press("Control+o");
     const quickOpen = role("dialog", "Quick Open");
     await visible(quickOpen);
     await expectCount(role("button", /Create workspace/, { scope: quickOpen }), 0);

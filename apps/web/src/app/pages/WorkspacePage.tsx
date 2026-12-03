@@ -12,12 +12,14 @@ import { TabHistoryControls } from "../shell/TabHistoryControls";
 import {
   consumePendingPlaceNote,
   registerActiveCanvasFocusHandlers,
+  registerActiveCanvasMindmapFromHighlights,
   registerActiveCanvasNotePlacer,
   registerActiveWorkspaceSession,
   requestPlaceNoteOnActiveCanvas,
   setActiveCanvasOutlineItems,
   updateActiveWorkspaceVersion,
 } from "../shell/active-workspace-store";
+import type { SideCardOpenOptions } from "../../modules/note-editor";
 import { useWorkspaceAuthoring } from "../../modules/workspace";
 
 type Props = {
@@ -30,7 +32,15 @@ type Props = {
   focusNonce?: string;
 };
 
-export function WorkspacePage({ workspace, workspaceTitles, workspaceParents, focusNoteId, focusBlockId, focusSectionId, focusNonce }: Props) {
+export function WorkspacePage({
+  workspace,
+  workspaceTitles,
+  workspaceParents,
+  focusNoteId,
+  focusBlockId,
+  focusSectionId,
+  focusNonce,
+}: Props) {
   return (
     <WorkspaceAuthoringSession
       key={workspace.id}
@@ -69,7 +79,7 @@ function CanvasBreadcrumb({
 
   return (
     <div
-      className="pointer-events-auto absolute top-0 z-10 flex h-10 max-w-[calc(100%-160px)] items-center gap-1 bg-transparent px-0.5 text-sm text-muted max-[760px]:left-11"
+      className="pointer-events-auto absolute top-0 z-[var(--z-base)] flex h-10 max-w-[calc(100%-160px)] items-center gap-1 bg-transparent px-0.5 text-sm text-muted max-[760px]:left-11"
       style={{ left: "calc(12px + var(--desktop-top-left-inset, 0px))" }}
     >
       <TabHistoryControls />
@@ -159,7 +169,15 @@ function CanvasBreadcrumb({
   );
 }
 
-function WorkspaceAuthoringSession({ workspace, workspaceTitles, workspaceParents, focusNoteId, focusBlockId, focusSectionId, focusNonce }: {
+function WorkspaceAuthoringSession({
+  workspace,
+  workspaceTitles,
+  workspaceParents,
+  focusNoteId,
+  focusBlockId,
+  focusSectionId,
+  focusNonce,
+}: {
   workspace: Workspace;
   workspaceTitles?: Record<string, string>;
   workspaceParents?: Record<string, string | null>;
@@ -177,14 +195,27 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, workspaceParent
     else openRightDockMode(snap.mode);
   }, []);
   const [createdWorkspaces, setCreatedWorkspaces] = useState<Array<{ id: string; title: string; parentId: string | null }>>([]);
+
+  useEffect(() => {
+    setCreatedWorkspaces([]);
+  }, [workspaceTitles, workspaceParents]);
+
+  useEffect(() => () => {
+    setActiveCanvasOutlineItems([]);
+  }, []);
+
   const titleMap = useMemo(() => {
     const next = new Map(Object.entries(workspaceTitles ?? {}));
-    for (const item of createdWorkspaces) next.set(item.id, item.title);
+    for (const item of createdWorkspaces) {
+      if (!next.has(item.id)) next.set(item.id, item.title);
+    }
     return next;
   }, [createdWorkspaces, workspaceTitles]);
   const parentMap = useMemo(() => {
     const next = new Map<string, string | null>(Object.entries(workspaceParents ?? {}));
-    for (const item of createdWorkspaces) next.set(item.id, item.parentId);
+    for (const item of createdWorkspaces) {
+      if (!next.has(item.id)) next.set(item.id, item.parentId);
+    }
     return next;
   }, [createdWorkspaces, workspaceParents]);
   const handleWorkspaceCreated = useCallback((created: { id: string; title: string; parentId: string | null }) => {
@@ -200,8 +231,8 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, workspaceParent
     }
     return cleanup;
   }, [workspace.id]);
-  const handleOpenInSideCards = useCallback((noteId: string) => {
-    openNoteInSideCards(noteId, { focusDock: true });
+  const handleOpenInSideCards = useCallback((noteId: string, options?: SideCardOpenOptions) => {
+    openNoteInSideCards(noteId, { focusDock: true, ...options });
   }, []);
   const handleOpenNoteInfo = useCallback((noteId: string) => {
     selectDockNote(noteId);
@@ -238,6 +269,7 @@ function WorkspaceAuthoringSession({ workspace, workspaceTitles, workspaceParent
     rightPanelOpen,
     onToggleRightPanel: handleToggleRightPanel,
     onRegisterNotePlacer: handleRegisterNotePlacer,
+    onRegisterMindmapFromHighlights: registerActiveCanvasMindmapFromHighlights,
     onRegisterFocusHandlers: registerActiveCanvasFocusHandlers,
     onSelectNoteId: selectDockNote,
     onOpenInSideCards: handleOpenInSideCards,

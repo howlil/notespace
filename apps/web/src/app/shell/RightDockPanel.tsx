@@ -15,6 +15,7 @@ import { useDesktopChrome } from "../../platform/desktop";
 import { useLibraryExplorer } from "../../modules/library";
 import { IconButton, cn } from "../../shared/ui";
 import {
+  requestCreateMindmapFromHighlightsOnActiveCanvas,
   requestFocusNoteOnActiveCanvas,
   requestPlaceNoteOnActiveCanvas,
 } from "./active-workspace-store";
@@ -24,6 +25,7 @@ import {
   clampRightDockWidth,
   closeRightDock,
   closeSideCard,
+  filterRightDockLibraryByTag,
   openNoteInSideCards,
   openRightDockMode,
   requestPlaceNoteDialog,
@@ -125,6 +127,29 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           return;
         }
       }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && !isTextInputTarget(event.target)) {
+        const lower = event.key.toLowerCase();
+        if (event.code === "Digit1" || event.key === "1" || event.key === "!") {
+          event.preventDefault();
+          toggleRightDockMode("sidecards");
+          return;
+        }
+        if (event.code === "Digit2" || event.key === "2" || event.key === "@") {
+          event.preventDefault();
+          toggleRightDockMode("library");
+          return;
+        }
+        if (event.code === "Digit3" || event.key === "3" || event.key === "#") {
+          event.preventDefault();
+          toggleRightDockMode("outline");
+          return;
+        }
+        if (lower === "i") {
+          event.preventDefault();
+          toggleRightDockMode("info");
+          return;
+        }
+      }
       if (event.key === "Escape" && dock.open && !isTextInputTarget(event.target)) {
         event.preventDefault();
         closeRightDock();
@@ -171,8 +196,17 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           drawerWidth={dock.width}
           activeWorkspaceId={activeWorkspace?.id}
           selectedNoteId={contextNoteId}
+          requestedTagFilterId={dock.libraryTagFilterId}
+          requestedTagFilterToken={dock.libraryTagFilterToken}
           onOpenInSideCards={(noteId) => openNoteInSideCards(noteId, { focusDock: true })}
           onPlaceNote={handlePlaceNote}
+          onOpenWorkspace={(wsId) => {
+            void navigate({
+              to: "/workspaces/$workspaceId",
+              params: { workspaceId: wsId },
+              search: { noteId: undefined },
+            });
+          }}
         />
       );
     }
@@ -192,10 +226,15 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           onOpenCardPage={openCardPage}
           onPlaceNote={activeWorkspace ? (noteId, options) => handlePlaceNote(noteId, options) : undefined}
           onPlaceNoteElsewhere={(noteId) => requestPlaceNoteDialog(noteId)}
+          onCreateMindmapFromHighlights={activeWorkspace
+            ? (input) => {
+                requestCreateMindmapFromHighlightsOnActiveCanvas(input);
+              }
+            : undefined}
           onFocusNote={activeWorkspace ? handleFocusNote : undefined}
           onOpenNoteInSideCards={(noteId, options) => openNoteInSideCards(noteId, { focusDock: true, ...options })}
-          onFilterByTag={() => {
-            openRightDockMode("library");
+          onFilterByTag={(tagId) => {
+            filterRightDockLibraryByTag(tagId);
           }}
         />
       );
@@ -213,8 +252,8 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
               onPlaceNote={activeWorkspace
                 ? (noteId) => handlePlaceNote(noteId)
                 : (noteId) => requestPlaceNoteDialog(noteId)}
-              onFilterByTag={() => {
-                openRightDockMode("library");
+              onFilterByTag={(tag) => {
+                filterRightDockLibraryByTag(typeof tag === "string" ? tag : tag.id);
               }}
             />
           </div>
@@ -225,16 +264,24 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
       <DockedOutlineView
         activeWorkspace={activeWorkspace}
         selectedNoteId={contextNoteId}
-        onSelectHeading={(noteId, blockId, headingIndex) => {
-          if (activeCard?.id === noteId) {
-            window.dispatchEvent(new CustomEvent("notespace:scroll-heading", {
-              detail: { noteId, blockId, headingIndex },
-            }));
+        onSelectHeading={(noteId, blockId, headingIndex, ancestorToggleIds) => {
+          const detail = {
+            noteId,
+            blockId,
+            index: headingIndex,
+            headingIndex,
+            ...(ancestorToggleIds?.length ? { ancestorToggleIds } : {}),
+          };
+          if (activeCard?.id === noteId || (!activeWorkspace && contextNoteId === noteId)) {
+            window.dispatchEvent(new CustomEvent("notespace:scroll-heading", { detail }));
             return;
           }
           setDockHighlightBlockId(blockId ?? null);
           openNoteInSideCards(noteId, { focusDock: true, blockId });
           openRightDockMode("sidecards");
+          window.requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent("notespace:scroll-heading", { detail }));
+          });
         }}
       />
     );

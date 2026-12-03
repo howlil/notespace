@@ -87,7 +87,7 @@ func TestBackupV7RoundTripPreservesMapCanvasNoteKindAndTrashGroup(t *testing.T) 
 	// Create a card with kind=source.
 	noteRes := call(t, api, http.MethodPost, "/api/notes", map[string]any{
 		"kind":     "source",
-		"document": map[string]any{"type": "markdown", "text": "# Paper"},
+		"document": mdDoc("# Paper"),
 	})
 	expect(t, noteRes, http.StatusCreated)
 	var createdNote domain.Note
@@ -101,7 +101,7 @@ func TestBackupV7RoundTripPreservesMapCanvasNoteKindAndTrashGroup(t *testing.T) 
 	// Reject invalid note kind.
 	expect(t, call(t, api, http.MethodPost, "/api/notes", map[string]any{
 		"kind":     "invalid-kind",
-		"document": map[string]any{"type": "markdown", "text": "Bad"},
+		"document": mdDoc("Bad"),
 	}), http.StatusBadRequest)
 
 	// Save map canvas.

@@ -4,12 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/infra/sqlite"
 )
+
+// noteSearchMetaStampSQL fingerprints active notes along with their transcripts,
+// tags, and active card property values so lazy FTS staleness detects every edit.
+const noteSearchMetaStampSQL = `(
+	n.updated_at
+	|| char(30) || COALESCE((SELECT tr.status || ':' || tr.updated_at || ':' || length(tr.segments_json) || ':' || substr(tr.segments_json, 1, 128) FROM note_transcripts tr WHERE tr.note_id=n.id), '')
+	|| char(30) || COALESCE((SELECT group_concat(t.id || ':' || t.updated_at || ':' || t.name, char(31) ORDER BY t.id ASC) FROM note_tags nt INNER JOIN tags t ON t.id=nt.tag_id WHERE nt.note_id=n.id), '')
+	|| char(30) || COALESCE((SELECT group_concat(cpv.property_id || ':' || tp.updated_at || ':' || cpv.updated_at || ':' || substr(cpv.value_json, 1, 128) || ':' || length(cpv.value_json), char(31) ORDER BY cpv.property_id ASC) FROM card_property_values cpv INNER JOIN tag_properties tp ON tp.id=cpv.property_id INNER JOIN note_tags nt ON nt.note_id=cpv.note_id AND nt.tag_id=tp.tag_id WHERE cpv.note_id=n.id), '')
+)`
 
 type staleSearchWorkspace struct {
 	id       string
@@ -73,7 +84,7 @@ func (s *Store) searchIndexIsStale(ctx context.Context) (bool, error) {
 		)
 		OR EXISTS(
 			SELECT 1 FROM canvas_notes n LEFT JOIN canvas_note_search_meta m ON m.note_id=n.id
-			WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>n.updated_at)
+			WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>`+noteSearchMetaStampSQL+`)
 		)
 		OR EXISTS(
 			SELECT 1 FROM canvas_note_search_meta m WHERE m.note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)
@@ -129,10 +140,11 @@ WHERE workspace_search MATCH ? ORDER BY bm25(workspace_search) LIMIT 100`, match
 	return results, rows.Err()
 }
 
+// advanceCanvasSearchRevisionTx marks workspace search metadata stale whenever
+// its canvas snapshot changes while still updating workspace_search_meta inside
+// the active canvas transaction.
 func advanceCanvasSearchRevisionTx(ctx context.Context, tx sqlite.DBTX, workspaceID string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE workspace_search_meta
-SET version=(SELECT version FROM projects WHERE id=?)
-WHERE workspace_id=?`, workspaceID, workspaceID)
+	_, err := tx.ExecContext(ctx, `UPDATE workspace_search_meta SET version=0 WHERE workspace_id=?`, workspaceID)
 	return err
 }
 
@@ -154,7 +166,12 @@ func replaceWorkspaceSearchTx(ctx context.Context, tx sqlite.DBTX, value staleSe
 	if err := invalidateNotesInWorkspaceSearchTx(ctx, tx, value.id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_search(type,parent_id,workspace_id,workspace_title,note_id,note_title,block_id,title,content) VALUES ('workspace',?,?,?,?,?,?,?,?)`, value.parentID, value.id, value.title, "", "", "", value.title, ""); err != nil {
+	var canvasState string
+	if err := tx.QueryRowContext(ctx, `SELECT canvas_state FROM workspace_canvas WHERE workspace_id=?`, value.id).Scan(&canvasState); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	canvasContent := extractCanvasSearchContent(canvasState)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_search(type,parent_id,workspace_id,workspace_title,note_id,note_title,block_id,title,content) VALUES ('workspace',?,?,?,?,?,?,?,?)`, value.parentID, value.id, value.title, "", "", "", value.title, canvasContent); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO workspace_search_meta(workspace_id,version,parent_id,title) VALUES (?,?,?,?)
@@ -169,7 +186,7 @@ FROM canvas_notes n
 LEFT JOIN canvas_note_search_meta m ON m.note_id=n.id
 LEFT JOIN canvas_note_instances i ON i.note_id=n.id
 LEFT JOIN projects p ON p.id=i.workspace_id
-WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>n.updated_at)
+WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>`+noteSearchMetaStampSQL+`)
 ORDER BY n.updated_at DESC,n.id,i.id`)
 	if err != nil {
 		return err
@@ -196,6 +213,19 @@ ORDER BY n.updated_at DESC,n.id,i.id`)
 		return err
 	}
 
+	transcriptTextByNote, err := loadTranscriptSearchTextByNoteIDsTx(ctx, tx, staleNoteIDs)
+	if err != nil {
+		return err
+	}
+	tagsByNote, err := loadTagsByNoteIDsTx(ctx, tx, staleNoteIDs)
+	if err != nil {
+		return err
+	}
+	propTextByNote, err := loadCardPropertySearchTextByNoteIDsTx(ctx, tx, staleNoteIDs)
+	if err != nil {
+		return err
+	}
+
 	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_search WHERE type='note' AND note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)`); err != nil {
 		return err
 	}
@@ -206,7 +236,8 @@ ORDER BY n.updated_at DESC,n.id,i.id`)
 	}
 	for _, item := range placements {
 		parsed := domain.SummarizeDocument(json.RawMessage(item.document))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_search(type,parent_id,workspace_id,workspace_title,note_id,note_title,block_id,title,content) VALUES ('note',?,?,?,?,?,?,?,?)`, item.parentID, item.workspaceID, item.workspaceTitle, item.noteID, parsed.Label, item.instanceID, parsed.Label, parsed.PlainText); err != nil {
+		content := buildNoteSearchContent(parsed.PlainText, transcriptTextByNote[item.noteID], tagsByNote[item.noteID], propTextByNote[item.noteID])
+		if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_search(type,parent_id,workspace_id,workspace_title,note_id,note_title,block_id,title,content) VALUES ('note',?,?,?,?,?,?,?,?)`, item.parentID, item.workspaceID, item.workspaceTitle, item.noteID, parsed.Label, item.instanceID, parsed.Label, content); err != nil {
 			return err
 		}
 	}
@@ -214,11 +245,278 @@ ORDER BY n.updated_at DESC,n.id,i.id`)
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO canvas_note_search_meta(note_id,revision,updated_at)
-SELECT n.id,n.revision,n.updated_at FROM canvas_notes n
+SELECT n.id,n.revision,`+noteSearchMetaStampSQL+` FROM canvas_notes n
 LEFT JOIN canvas_note_search_meta m ON m.note_id=n.id
-WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>n.updated_at)
+WHERE n.deleted_at IS NULL AND (m.note_id IS NULL OR m.revision<>n.revision OR m.updated_at<>`+noteSearchMetaStampSQL+`)
 ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision,updated_at=excluded.updated_at`)
 	return err
+}
+
+func buildNoteSearchContent(plainText, transcriptText string, tags []domain.Tag, propText string) string {
+	var parts []string
+	if plainText != "" {
+		parts = append(parts, plainText)
+	}
+	if transcriptText != "" {
+		parts = append(parts, transcriptText)
+	}
+	if len(tags) > 0 {
+		tagNames := make([]string, 0, len(tags))
+		for _, tag := range tags {
+			if name := strings.TrimSpace(tag.Name); name != "" {
+				tagNames = append(tagNames, name)
+			}
+		}
+		if len(tagNames) > 0 {
+			parts = append(parts, strings.Join(tagNames, " "))
+		}
+	}
+	if propText != "" {
+		parts = append(parts, propText)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func loadTranscriptSearchTextByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) (map[string]string, error) {
+	result := make(map[string]string, len(noteIDs))
+	if len(noteIDs) == 0 {
+		return result, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(noteIDs); start += chunkSize {
+		chunk := noteIDs[start:min(start+chunkSize, len(noteIDs))]
+		placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, `SELECT note_id, segments_json FROM note_transcripts WHERE note_id IN (`+placeholders+`)`, args...)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var noteID, segJSON string
+				if err := rows.Scan(&noteID, &segJSON); err != nil {
+					return err
+				}
+				var segs []domain.TranscriptSegment
+				if err := json.Unmarshal([]byte(segJSON), &segs); err != nil {
+					continue
+				}
+				var lines []string
+				for _, seg := range segs {
+					if trimmed := strings.TrimSpace(seg.Text); trimmed != "" {
+						lines = append(lines, trimmed)
+					}
+				}
+				if len(lines) > 0 {
+					result[noteID] = strings.Join(lines, "\n")
+				}
+			}
+			return rows.Err()
+		}(); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func loadCardPropertySearchTextByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) (map[string]string, error) {
+	result := make(map[string]string, len(noteIDs))
+	if len(noteIDs) == 0 {
+		return result, nil
+	}
+	termsByNote := make(map[string][]string, len(noteIDs))
+	const chunkSize = 200
+	for start := 0; start < len(noteIDs); start += chunkSize {
+		chunk := noteIDs[start:min(start+chunkSize, len(noteIDs))]
+		placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		if err := func() error {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT cpv.note_id, tp.name, tp.kind, tp.options_json, cpv.value_json
+				FROM card_property_values cpv
+				INNER JOIN tag_properties tp ON tp.id = cpv.property_id
+				INNER JOIN note_tags nt ON nt.note_id = cpv.note_id AND nt.tag_id = tp.tag_id
+				WHERE cpv.note_id IN (`+placeholders+`)
+				ORDER BY tp.tag_id ASC, tp.sort_order ASC, tp.created_at ASC, tp.id ASC
+			`, args...)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var noteID, propName, kind, optJSON, valJSON string
+				if err := rows.Scan(&noteID, &propName, &kind, &optJSON, &valJSON); err != nil {
+					return err
+				}
+				terms := extractCardPropertySearchTerms(propName, kind, optJSON, valJSON)
+				if len(terms) > 0 {
+					termsByNote[noteID] = append(termsByNote[noteID], terms...)
+				}
+			}
+			return rows.Err()
+		}(); err != nil {
+			return nil, err
+		}
+	}
+	for noteID, terms := range termsByNote {
+		result[noteID] = strings.Join(terms, " ")
+	}
+	return result, nil
+}
+
+func extractCardPropertySearchTerms(propName, kind, optJSON, valJSON string) []string {
+	var parsed any
+	if err := json.Unmarshal([]byte(valJSON), &parsed); err != nil || parsed == nil {
+		return nil
+	}
+	optLabels := map[string]string{}
+	if (kind == "select" || kind == "multi_select") && strings.TrimSpace(optJSON) != "" {
+		var opts []domain.TagPropertyOption
+		if json.Unmarshal([]byte(optJSON), &opts) == nil {
+			for _, opt := range opts {
+				if opt.ID != "" && strings.TrimSpace(opt.Label) != "" {
+					optLabels[opt.ID] = strings.TrimSpace(opt.Label)
+				}
+			}
+		}
+	}
+	var out []string
+	appendOptionOrRaw := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if label := optLabels[trimmed]; label != "" {
+			out = append(out, label)
+			return
+		}
+		out = append(out, trimmed)
+	}
+	switch v := parsed.(type) {
+	case string:
+		appendOptionOrRaw(v)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				appendOptionOrRaw(s)
+			}
+		}
+	case float64:
+		out = append(out, strconv.FormatFloat(v, 'f', -1, 64))
+	case bool:
+		if v {
+			if trimmedName := strings.TrimSpace(propName); trimmedName != "" {
+				out = append(out, trimmedName)
+			}
+			out = append(out, "true")
+		}
+	}
+	return out
+}
+
+func extractCanvasSearchContent(rawCanvasState string) string {
+	trimmedJSON := strings.TrimSpace(rawCanvasState)
+	if trimmedJSON == "" {
+		return ""
+	}
+	var outer struct {
+		Data struct {
+			Elements []json.RawMessage `json:"elements"`
+			Mindmaps json.RawMessage   `json:"notespaceMindmaps"`
+		} `json:"data"`
+		Elements []json.RawMessage `json:"elements"`
+		Mindmaps json.RawMessage   `json:"notespaceMindmaps"`
+	}
+	if err := json.Unmarshal([]byte(trimmedJSON), &outer); err != nil {
+		return ""
+	}
+	elements := outer.Data.Elements
+	if len(elements) == 0 {
+		elements = outer.Elements
+	}
+	var mindmaps []json.RawMessage
+	if len(outer.Data.Mindmaps) > 0 {
+		_ = json.Unmarshal(outer.Data.Mindmaps, &mindmaps)
+	}
+	if len(mindmaps) == 0 && len(outer.Mindmaps) > 0 {
+		_ = json.Unmarshal(outer.Mindmaps, &mindmaps)
+	}
+	if len(elements) == 0 && len(mindmaps) == 0 {
+		return ""
+	}
+	type canvasElem struct {
+		Type       string `json:"type"`
+		IsDeleted  bool   `json:"isDeleted"`
+		Text       string `json:"text"`
+		Name       string `json:"name"`
+		CustomData struct {
+			Mindmap struct {
+				Label string `json:"label"`
+			} `json:"notespaceMindmap"`
+			Connection struct {
+				Label string `json:"label"`
+			} `json:"notespaceConnection"`
+			ConnectionLabel string `json:"notespaceConnectionLabel"`
+			CodeBlock       struct {
+				Code string `json:"code"`
+			} `json:"notespaceCodeBlock"`
+		} `json:"customData"`
+	}
+	var chunks []string
+	for _, rawElem := range elements {
+		var el canvasElem
+		if err := json.Unmarshal(rawElem, &el); err != nil || el.IsDeleted {
+			continue
+		}
+		if el.Type == "text" {
+			if txt := strings.TrimSpace(el.Text); txt != "" {
+				chunks = append(chunks, txt)
+			}
+		}
+		if el.Type == "frame" || el.Type == "magicframe" {
+			if name := strings.TrimSpace(el.Name); name != "" {
+				chunks = append(chunks, name)
+			}
+		}
+		if label := strings.TrimSpace(el.CustomData.Mindmap.Label); label != "" {
+			chunks = append(chunks, label)
+		}
+		connLabel := strings.TrimSpace(el.CustomData.Connection.Label)
+		legacyConnLabel := strings.TrimSpace(el.CustomData.ConnectionLabel)
+		if connLabel != "" {
+			chunks = append(chunks, connLabel)
+		}
+		if legacyConnLabel != "" && legacyConnLabel != connLabel {
+			chunks = append(chunks, legacyConnLabel)
+		}
+		if code := strings.TrimSpace(el.CustomData.CodeBlock.Code); code != "" {
+			chunks = append(chunks, code)
+		}
+	}
+	type nativeMindmap struct {
+		Nodes []struct {
+			Text string `json:"text"`
+		} `json:"nodes"`
+	}
+	for _, rawMindmap := range mindmaps {
+		var mm nativeMindmap
+		if err := json.Unmarshal(rawMindmap, &mm); err != nil {
+			continue
+		}
+		for _, node := range mm.Nodes {
+			if txt := strings.TrimSpace(node.Text); txt != "" {
+				chunks = append(chunks, txt)
+			}
+		}
+	}
+	return strings.Join(chunks, "\n")
 }
 
 func syncSearchIndexTx(ctx context.Context, tx sqlite.DBTX) error {

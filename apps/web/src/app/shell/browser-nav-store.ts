@@ -13,6 +13,8 @@ export type NavDestination =
   | { kind: "map" }
   | { kind: "cards" }
   | { kind: "journal" }
+  | { kind: "highlights" }
+  | { kind: "tags" }
   | TabTarget;
 
 export type NavHistoryEntry = {
@@ -154,7 +156,9 @@ function isValidDestination(value: unknown): value is NavDestination {
     candidate.kind === "home" ||
     candidate.kind === "map" ||
     candidate.kind === "cards" ||
-    candidate.kind === "journal"
+    candidate.kind === "journal" ||
+    candidate.kind === "highlights" ||
+    candidate.kind === "tags"
   ) {
     return true;
   }

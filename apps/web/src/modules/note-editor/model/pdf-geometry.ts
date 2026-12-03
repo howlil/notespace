@@ -66,6 +66,18 @@ export const PDF_HIGHLIGHT_SWATCHES: Readonly<Record<NoteHighlightTone, PdfHighl
     border: "rgba(217, 169, 26, 0.85)",
     swatch: "#fae588",
   },
+  red: {
+    label: "Red",
+    fill: "rgba(248, 113, 113, 0.42)",
+    border: "rgba(220, 38, 38, 0.85)",
+    swatch: "#fca5a5",
+  },
+  orange: {
+    label: "Orange",
+    fill: "rgba(251, 210, 162, 0.46)",
+    border: "rgba(234, 128, 36, 0.85)",
+    swatch: "#fbd2a2",
+  },
   green: {
     label: "Green",
     fill: "rgba(180, 232, 188, 0.44)",
@@ -78,23 +90,17 @@ export const PDF_HIGHLIGHT_SWATCHES: Readonly<Record<NoteHighlightTone, PdfHighl
     border: "rgba(59, 130, 246, 0.85)",
     swatch: "#b5d8fc",
   },
-  pink: {
-    label: "Pink",
-    fill: "rgba(248, 196, 212, 0.46)",
-    border: "rgba(219, 79, 132, 0.85)",
-    swatch: "#f8c4d4",
-  },
   purple: {
     label: "Purple",
     fill: "rgba(224, 198, 250, 0.46)",
     border: "rgba(147, 83, 211, 0.85)",
     swatch: "#e0c6fa",
   },
-  orange: {
-    label: "Orange",
-    fill: "rgba(251, 210, 162, 0.46)",
-    border: "rgba(234, 128, 36, 0.85)",
-    swatch: "#fbd2a2",
+  pink: {
+    label: "Pink",
+    fill: "rgba(248, 196, 212, 0.46)",
+    border: "rgba(219, 79, 132, 0.85)",
+    swatch: "#f8c4d4",
   },
 };
 
@@ -174,15 +180,84 @@ export function mergeLineRects(rects: readonly NormalizedRect[]): NormalizedRect
   return merged;
 }
 
-/** Converts DOM client rects relative to a page box into merged [0, 1] normalized rects. */
+export type PdfRotation = 0 | 90 | 180 | 270;
+
+/** Normalizes any degree value into one of the four supported clockwise page rotations. */
+export function normalizeRotation(value: number): PdfRotation {
+  if (!Number.isFinite(value)) return 0;
+  const quarter = Math.round(value / 90);
+  const normalized = (((quarter % 4) + 4) % 4) * 90;
+  return normalized as PdfRotation;
+}
+
+/**
+ * Maps a rect from canonical (unrotated) page space into the displayed page
+ * space after rotating the page clockwise by `rotation` degrees.
+ */
+export function rotateNormalizedRect(rect: NormalizedRect, rotation: number): NormalizedRect {
+  const r = normalizeRotation(rotation);
+  const { x, y, width, height } = rect;
+  switch (r) {
+    case 90:
+      return clampRect01({ x: 1 - (y + height), y: x, width: height, height: width });
+    case 180:
+      return clampRect01({ x: 1 - (x + width), y: 1 - (y + height), width, height });
+    case 270:
+      return clampRect01({ x: y, y: 1 - (x + width), width: height, height: width });
+    default:
+      return clampRect01(rect);
+  }
+}
+
+/** Inverse of {@link rotateNormalizedRect}: maps a displayed-page rect back to canonical page space. */
+export function unrotateNormalizedRect(rect: NormalizedRect, rotation: number): NormalizedRect {
+  const r = normalizeRotation(rotation);
+  return rotateNormalizedRect(rect, ((360 - r) % 360) as PdfRotation);
+}
+
+/** Display (rotated) aspect ratio (height / width) for a canonical page aspect ratio. */
+export function rotatedAspectRatio(canonicalRatio: number, rotation: number): number {
+  if (!Number.isFinite(canonicalRatio) || canonicalRatio <= 0) return canonicalRatio;
+  return normalizeRotation(rotation) % 180 === 0 ? canonicalRatio : 1 / canonicalRatio;
+}
+
+function median(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+/**
+ * Drops container-box artifacts from a text selection: Range.getClientRects()
+ * also returns border boxes of fully-selected block elements (e.g. the PDF.js
+ * TextLayer `.endOfContent` box), whose thickness is far larger than a text line.
+ */
+function dropContainerRects(rects: readonly NormalizedRect[], pageBox: Pick<RectLike, "width" | "height">): NormalizedRect[] {
+  if (rects.length < 2) return [...rects];
+  const thickness = (rect: NormalizedRect) =>
+    Math.min(rect.width * pageBox.width, rect.height * pageBox.height);
+  const typical = median(rects.map(thickness));
+  if (typical <= 0) return [...rects];
+  const filtered = rects.filter((rect) => thickness(rect) <= typical * 3);
+  return filtered.length > 0 ? filtered : [...rects];
+}
+
+/**
+ * Converts DOM client rects relative to a (possibly rotated) page box into merged,
+ * canonical (unrotated) [0, 1] normalized rects. Tiny (<2px) and zero-area
+ * fragments plus block-container artifacts are discarded before merging.
+ */
 export function normalizeClientRectsToPage(
   rects: readonly RectLike[],
   pageBox: Pick<RectLike, "left" | "top" | "width" | "height">,
+  rotation: number = 0,
 ): NormalizedRect[] {
   if (pageBox.width <= 0 || pageBox.height <= 0) return [];
 
   const normalized: NormalizedRect[] = [];
   for (const rect of rects) {
+    if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height)) continue;
     if (rect.width < MIN_CLIENT_RECT_PX || rect.height < MIN_CLIENT_RECT_PX) continue;
     const raw: NormalizedRect = {
       x: (rect.left - pageBox.left) / pageBox.width,
@@ -197,7 +272,10 @@ export function normalizeClientRectsToPage(
     normalized.push(clamped);
   }
 
-  return mergeLineRects(normalized);
+  const cleaned = dropContainerRects(normalized, pageBox);
+  const r = normalizeRotation(rotation);
+  const canonical = r === 0 ? cleaned : cleaned.map((rect) => unrotateNormalizedRect(rect, r));
+  return mergeLineRects(canonical);
 }
 
 /** Converts a pointer drag box into a [0, 1] normalized rect, or null if smaller than 10x10px. */

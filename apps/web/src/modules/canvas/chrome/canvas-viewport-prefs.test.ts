@@ -74,6 +74,8 @@ test("loadCanvasDisplayPrefs falls back safely on corrupt JSON or invalid fields
         minimapOpen: false,
         fullFoldedTitles: true,
         dottedGrid: false,
+        showTagsAndProperties: true,
+        largeTextAtSmallZoom: false,
       });
     },
   );
@@ -86,6 +88,8 @@ test("saveCanvasDisplayPrefs persists and round-trips via loadCanvasDisplayPrefs
       minimapOpen: true,
       fullFoldedTitles: true,
       dottedGrid: true,
+      showTagsAndProperties: false,
+      largeTextAtSmallZoom: true,
     };
     saveCanvasDisplayPrefs(prefs);
     assert.deepEqual(loadCanvasDisplayPrefs(), prefs);

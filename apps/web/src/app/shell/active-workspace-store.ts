@@ -1,3 +1,4 @@
+import type { NoteHighlightTone } from "../../entities/note.ts";
 import { createStore } from "../../shared/lib/store.ts";
 
 export type CanvasNotePlacerOptions = {
@@ -7,11 +8,26 @@ export type CanvasNotePlacerOptions = {
 
 export type CanvasNotePlacer = (noteId: string, options?: CanvasNotePlacerOptions) => Promise<void> | void;
 
+export type CreateMindmapFromHighlightsInput = {
+  sourceNoteId: string;
+  sourceTitle: string;
+  highlights: Array<{
+    highlightNoteId: string;
+    quote: string;
+    annotation?: string;
+    page?: number;
+    color?: NoteHighlightTone;
+  }>;
+  groupBy?: "page" | "color" | "flat";
+};
+
+export type CanvasMindmapFromHighlightsHandler = (input: CreateMindmapFromHighlightsInput) => void;
+
 export type ActiveCanvasOutlineItem = {
   elementId: string;
   noteId?: string;
   label: string;
-  kind: "note" | "frame" | "shortcut" | "object";
+  kind: "note" | "frame" | "shortcut" | "mindmap" | "object";
 };
 
 export type ActiveCanvasOutlineTree = {
@@ -32,6 +48,7 @@ export interface ActiveWorkspaceSessionHandle {
 export interface ActiveWorkspaceState {
   session: ActiveWorkspaceSessionHandle | null;
   notePlacer: CanvasNotePlacer | null;
+  mindmapFromHighlightsHandler: CanvasMindmapFromHighlightsHandler | null;
   noteFocusHandler: ((noteId: string) => void) | null;
   elementFocusHandler: ((elementId: string) => void) | null;
   outlineItems: ActiveCanvasOutlineItem[];
@@ -42,6 +59,7 @@ export interface ActiveWorkspaceState {
 const initialActiveWorkspaceState: ActiveWorkspaceState = {
   session: null,
   notePlacer: null,
+  mindmapFromHighlightsHandler: null,
   noteFocusHandler: null,
   elementFocusHandler: null,
   outlineItems: [],
@@ -94,6 +112,31 @@ export function requestPlaceNoteOnActiveCanvas(noteId: string, options?: CanvasN
   const placer = activeWorkspaceStore.getSnapshot().notePlacer;
   if (!placer) return false;
   void placer(noteId, options);
+  return true;
+}
+
+export function registerActiveCanvasMindmapFromHighlights(
+  handler: CanvasMindmapFromHighlightsHandler,
+): () => void {
+  activeWorkspaceStore.setState((current) => ({
+    ...current,
+    mindmapFromHighlightsHandler: handler,
+  }));
+  return () => {
+    activeWorkspaceStore.setState((current) => (
+      current.mindmapFromHighlightsHandler === handler
+        ? { ...current, mindmapFromHighlightsHandler: null }
+        : current
+    ));
+  };
+}
+
+export function requestCreateMindmapFromHighlightsOnActiveCanvas(
+  input: CreateMindmapFromHighlightsInput,
+): boolean {
+  const handler = activeWorkspaceStore.getSnapshot().mindmapFromHighlightsHandler;
+  if (!handler) return false;
+  handler(input);
   return true;
 }
 

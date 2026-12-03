@@ -11,8 +11,8 @@ import {
   type NoteActivationPoint,
   type NoteSaveStatus,
 } from "../../../note-editor";
-import { CanvasNoteCard, type CanvasViewport } from "./CanvasNoteCard";
-import { useCanvasNoteTags } from "./use-canvas-note-tags";
+import { CanvasNoteCard, type CanvasNoteCardFloatingActions, type CanvasViewport } from "./CanvasNoteCard";
+import { useCanvasNoteProperties, useCanvasNoteTags } from "./use-canvas-note-tags";
 
 export type { NoteActivationPoint };
 
@@ -26,11 +26,13 @@ type CanvasNoteCardLayerProps = {
   selectedElementId: string | null;
   editingElementId: string | null;
   fullFoldedTitles?: boolean;
+  showTagsAndProperties?: boolean;
   historyNoteId?: string | null;
   trashNoteId?: string | null;
   activationPoint?: NoteActivationPoint | null;
   highlightNoteId?: string | null;
   highlightBlockId?: string | null;
+  getCardActions?: (element: OrderedExcalidrawElement, reference: ReturnType<typeof readCanvasNoteReference> & object) => CanvasNoteCardFloatingActions | undefined;
   onEditingChange: (elementId: string | null) => void;
   onHistoryNoteChange?: (noteId: string | null) => void;
   onTrashNoteChange?: (noteId: string | null) => void;
@@ -67,11 +69,13 @@ function CanvasNoteCardLayerInner({
   selectedElementId,
   editingElementId,
   fullFoldedTitles = false,
+  showTagsAndProperties = true,
   historyNoteId = null,
   trashNoteId = null,
   activationPoint,
   highlightNoteId = null,
   highlightBlockId = null,
+  getCardActions,
   onEditingChange,
   onHistoryNoteChange,
   onTrashNoteChange,
@@ -85,6 +89,7 @@ function CanvasNoteCardLayerInner({
 }: Omit<CanvasNoteCardLayerProps, "noteStore" | "onUpdateNote"> & { store: CanvasNoteStore }) {
   const snapshot = useCanvasNoteSnapshot(store);
   const tagsByNoteId = useCanvasNoteTags(workspaceId);
+  const propertiesByNoteId = useCanvasNoteProperties(workspaceId);
   const noteElements = useMemo(() => elements.flatMap((element) => {
     const reference = readCanvasNoteReference(element);
     return reference ? [{ element, reference }] : [];
@@ -118,7 +123,7 @@ function CanvasNoteCardLayerInner({
 
   return (
     <CanvasNoteStoreProvider value={store}>
-      <div className="pointer-events-none absolute inset-0 z-[5] overflow-visible" aria-label="Canvas notes">
+      <div className="pointer-events-none absolute inset-0 z-[var(--z-canvas-overlay)] overflow-visible" aria-label="Canvas notes">
         {noteElements.map(({ element, reference }) => (
           <CanvasNoteCard
             key={element.id}
@@ -133,7 +138,9 @@ function CanvasNoteCardLayerInner({
             fullFoldedTitle={fullFoldedTitles}
             activationPoint={editingElementId === element.id ? activationPoint : null}
             highlightBlockId={highlightNoteId === reference.noteId ? highlightBlockId : null}
-            tags={tagsByNoteId.get(reference.noteId)}
+            tags={showTagsAndProperties ? tagsByNoteId.get(reference.noteId) : undefined}
+            properties={showTagsAndProperties ? propertiesByNoteId.get(reference.noteId) : undefined}
+            cardActions={selectedElementId === element.id ? getCardActions?.(element, reference) : undefined}
             onEditingChange={onEditingChange}
             onDocumentChange={store.queue}
             readDocument={store.readDocument}

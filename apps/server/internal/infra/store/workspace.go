@@ -387,7 +387,7 @@ func (s *Store) TrashWorkspace(ctx context.Context, id string, expectedVersion i
 		return domain.ErrWorkspaceInvalid
 	}
 	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		rootEnvelope, err := snapshotWorkspaceEnvelopeTx(ctx, tx, id)
+		rootEnvelope, err := s.snapshotWorkspaceEnvelopeTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -427,7 +427,7 @@ func (s *Store) TrashWorkspace(ctx context.Context, id string, expectedVersion i
 				envelopes = append(envelopes, rootEnvelope)
 				continue
 			}
-			env, err := snapshotWorkspaceEnvelopeTx(ctx, tx, wsID)
+			env, err := s.snapshotWorkspaceEnvelopeTx(ctx, tx, wsID)
 			if err != nil {
 				return err
 			}
@@ -540,11 +540,11 @@ func (s *Store) RestoreTrashedWorkspace(ctx context.Context, id string) (domain.
 				restoredToRoot = true
 			}
 		}
-		if err := restoreWorkspaceEnvelopeTx(ctx, tx, subtree[0].Payload, rootParentID); err != nil {
+		if err := s.restoreWorkspaceEnvelopeTx(ctx, tx, subtree[0].Payload, rootParentID); err != nil {
 			return err
 		}
 		for _, child := range subtree[1:] {
-			if err := restoreWorkspaceEnvelopeTx(ctx, tx, child.Payload, child.ParentID); err != nil {
+			if err := s.restoreWorkspaceEnvelopeTx(ctx, tx, child.Payload, child.ParentID); err != nil {
 				return err
 			}
 		}
@@ -579,7 +579,7 @@ func (s *Store) DeleteTrashedWorkspace(ctx context.Context, id string) error {
 	if id == "" {
 		return domain.ErrWorkspaceInvalid
 	}
-	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		rootRecord, err := readTrashTx(ctx, tx, id)
 		if err != nil {
 			return err
@@ -608,6 +608,10 @@ func (s *Store) DeleteTrashedWorkspace(ctx context.Context, id string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		_ = s.GCUnreferencedAssetBlobs(ctx)
+	}
+	return err
 }
 
 // ResolveLegacyCategory maps a retired category ID to its converted root

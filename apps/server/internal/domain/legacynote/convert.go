@@ -51,12 +51,13 @@ func MarkdownDocument(text string) json.RawMessage {
 	return raw
 }
 
-// IsLegacy reports whether raw is a retired ProseMirror document.
+// IsLegacy reports whether raw is a retired ProseMirror v1 document (not Doc JSON v2).
 func IsLegacy(raw json.RawMessage) bool {
 	var head struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		Version int    `json:"version"`
 	}
-	return json.Unmarshal(raw, &head) == nil && head.Type == "doc"
+	return json.Unmarshal(raw, &head) == nil && head.Type == "doc" && head.Version != 2
 }
 
 // Upgrade returns raw unchanged when it is already Markdown (so existing

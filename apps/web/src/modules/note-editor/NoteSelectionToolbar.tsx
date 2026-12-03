@@ -1,15 +1,18 @@
 import {
   Bold,
+  Check,
+  ChevronDown,
   Code,
   FilePlus2,
   Highlighter,
   Italic,
   Link,
   Palette,
+  Sigma,
   Strikethrough,
   Underline,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   NOTE_HIGHLIGHT_TONES,
   NOTE_TEXT_COLOR_TONES,
@@ -17,6 +20,8 @@ import {
   type NoteTextColorTone,
 } from "../../entities/note";
 import { FloatingRectPortal, cn } from "../../shared/ui";
+import { HIGHLIGHT_SWATCH_COLORS } from "./InlineMarkPopover";
+import type { BlockTransformKind } from "./model/markdown-commands";
 import type { NoteMentionAnchorRect } from "./NoteMentionPopover";
 
 export type SelectionFormatAction =
@@ -27,37 +32,91 @@ export type SelectionFormatAction =
   | "code"
   | "link";
 
+export type SelectionMarkState = boolean | "mixed";
+
+export type SelectionFormatState = Partial<{
+  bold: SelectionMarkState;
+  italic: SelectionMarkState;
+  underline: SelectionMarkState;
+  strike: SelectionMarkState;
+  code: SelectionMarkState;
+  link: SelectionMarkState;
+  inlineMath: SelectionMarkState;
+}>;
+
+export type SelectionBlockType =
+  | BlockTransformKind
+  | "paragraph"
+  | "h4"
+  | "h5"
+  | "h6"
+  | "letter"
+  | "roman"
+  | "callout";
+
+export type SelectionTurnIntoOption = {
+  kind: SelectionBlockType;
+  legacyKind?: BlockTransformKind;
+  label: string;
+  shortLabel: string;
+};
+
+export const SELECTION_TURN_INTO_OPTIONS: readonly SelectionTurnIntoOption[] = [
+  { kind: "paragraph", legacyKind: "text", label: "Paragraph", shortLabel: "Text" },
+  { kind: "h1", legacyKind: "h1", label: "Heading 1", shortLabel: "H1" },
+  { kind: "h2", legacyKind: "h2", label: "Heading 2", shortLabel: "H2" },
+  { kind: "h3", legacyKind: "h3", label: "Heading 3", shortLabel: "H3" },
+  { kind: "h4", label: "Heading 4", shortLabel: "H4" },
+  { kind: "h5", label: "Heading 5", shortLabel: "H5" },
+  { kind: "h6", label: "Heading 6", shortLabel: "H6" },
+  { kind: "bullet", legacyKind: "bullet", label: "Bullet list", shortLabel: "Bullet" },
+  { kind: "numbered", legacyKind: "numbered", label: "Numbered list", shortLabel: "Number" },
+  { kind: "letter", label: "Letter list", shortLabel: "a. List" },
+  { kind: "roman", label: "Roman list", shortLabel: "i. List" },
+  { kind: "task", legacyKind: "task", label: "To-do list", shortLabel: "To-do" },
+  { kind: "toggle", legacyKind: "toggle", label: "Toggle", shortLabel: "Toggle" },
+  { kind: "toggle_h1", legacyKind: "toggle_h1", label: "Toggle H1", shortLabel: "Toggle H1" },
+  { kind: "toggle_h2", legacyKind: "toggle_h2", label: "Toggle H2", shortLabel: "Toggle H2" },
+  { kind: "toggle_h3", legacyKind: "toggle_h3", label: "Toggle H3", shortLabel: "Toggle H3" },
+  { kind: "quote", legacyKind: "quote", label: "Quote", shortLabel: "Quote" },
+  { kind: "callout", label: "Callout", shortLabel: "Callout" },
+  { kind: "code", legacyKind: "code", label: "Code block", shortLabel: "Code" },
+];
+
 export type NoteSelectionToolbarProps = {
   open: boolean;
   anchorRect: NoteMentionAnchorRect | null;
+  formatState?: SelectionFormatState;
+  activeBlockType?: SelectionBlockType | "mixed" | null;
+  lastHighlightTone?: NoteHighlightTone;
+  /** @deprecated Prefer `activeHighlight`. Kept for backwards compatibility. */
+  activeHighlightTone?: NoteHighlightTone | null;
+  activeHighlight?: NoteHighlightTone | "mixed" | null;
+  activeTextColor?: NoteTextColorTone | "mixed" | null;
   onFormat: (action: SelectionFormatAction) => void;
+  onOpenLink?: () => void;
   onHighlightTone: (tone: NoteHighlightTone | null) => void;
   onTextColorTone: (tone: NoteTextColorTone | null) => void;
+  onInlineMath?: () => void;
+  onTransformBlock?: (kind: BlockTransformKind) => void;
+  onTurnInto?: (kind: SelectionBlockType) => void;
   onExtractToCard?: () => void;
+  onCreateNoteFromSelection?: () => void;
   extracting?: boolean;
 };
 
-const ACTIONS: readonly {
-  id: SelectionFormatAction;
+const INLINE_MARK_ACTIONS: readonly {
+  id: Exclude<SelectionFormatAction, "link">;
   label: string;
+  shortcut: string;
   Icon: typeof Bold;
 }[] = [
-  { id: "bold", label: "Bold", Icon: Bold },
-  { id: "italic", label: "Italic", Icon: Italic },
-  { id: "underline", label: "Underline", Icon: Underline },
-  { id: "strike", label: "Strikethrough", Icon: Strikethrough },
-  { id: "code", label: "Inline code", Icon: Code },
-  { id: "link", label: "Link", Icon: Link },
+  { id: "bold", label: "Bold", shortcut: "Ctrl+B", Icon: Bold },
+  { id: "italic", label: "Italic", shortcut: "Ctrl+I", Icon: Italic },
+  { id: "underline", label: "Underline", shortcut: "Ctrl+U", Icon: Underline },
+  { id: "strike", label: "Strikethrough", shortcut: "Ctrl+Shift+S", Icon: Strikethrough },
+  { id: "code", label: "Inline code", shortcut: "Ctrl+E", Icon: Code },
 ];
-
-const HIGHLIGHT_SWATCH_COLORS: Readonly<Record<NoteHighlightTone, string>> = {
-  yellow: "#fae588",
-  green: "#b4e8bc",
-  blue: "#b5d8fc",
-  pink: "#f8c4d4",
-  purple: "#e0c6fa",
-  orange: "#fbd2a2",
-};
 
 const TEXT_COLOR_CSS_VARS: Readonly<Record<NoteTextColorTone, string>> = {
   muted: "var(--note-tone-muted)",
@@ -69,118 +128,337 @@ const TEXT_COLOR_CSS_VARS: Readonly<Record<NoteTextColorTone, string>> = {
   purple: "var(--note-tone-purple)",
 };
 
+function toAriaPressed(state: SelectionMarkState | undefined): boolean | "mixed" {
+  if (state === "mixed") return "mixed";
+  return Boolean(state);
+}
+
+function markButtonStateClass(state: SelectionMarkState | undefined): string {
+  if (state === true) return "bg-tint text-accent";
+  if (state === "mixed") return "bg-tint/60 text-ink";
+  return "text-ink hover:bg-tint";
+}
+
+function normalizeActiveBlockType(blockType: SelectionBlockType | "mixed" | null | undefined): SelectionBlockType | "mixed" | null {
+  if (!blockType) return null;
+  if (blockType === "text") return "paragraph";
+  return blockType;
+}
+
+function MixedIndicator() {
+  return (
+    <span
+      className="pointer-events-none absolute bottom-0.5 left-1/2 h-0.5 w-2.5 -translate-x-1/2 rounded-full bg-accent/75"
+      aria-hidden="true"
+    />
+  );
+}
+
 export function NoteSelectionToolbar({
   open,
   anchorRect,
+  formatState,
+  activeBlockType,
+  lastHighlightTone = "yellow",
+  activeHighlightTone = null,
+  activeHighlight,
+  activeTextColor = null,
   onFormat,
+  onOpenLink,
   onHighlightTone,
   onTextColorTone,
+  onInlineMath,
+  onTransformBlock,
+  onTurnInto,
   onExtractToCard,
+  onCreateNoteFromSelection,
   extracting = false,
 }: NoteSelectionToolbarProps) {
-  const [activePicker, setActivePicker] = useState<"highlight" | "textColor" | null>(null);
+  const [activePicker, setActivePicker] = useState<"highlight" | "textColor" | "turnInto" | null>(null);
+
+  useEffect(() => {
+    if (!open || !anchorRect) {
+      setActivePicker(null);
+    }
+  }, [open, anchorRect]);
 
   if (!open || !anchorRect) {
     return null;
   }
 
+  const resolvedHighlight: NoteHighlightTone | "mixed" | null =
+    activeHighlight !== undefined ? activeHighlight : activeHighlightTone;
+  const normalizedBlock = normalizeActiveBlockType(activeBlockType);
+  const canTurnInto = Boolean(onTurnInto || onTransformBlock);
+  const turnIntoOptions = onTurnInto
+    ? SELECTION_TURN_INTO_OPTIONS
+    : SELECTION_TURN_INTO_OPTIONS.filter((opt) => opt.legacyKind !== undefined);
+
+  const activeBlockOption =
+    normalizedBlock && normalizedBlock !== "mixed"
+      ? turnIntoOptions.find((opt) => opt.kind === normalizedBlock || opt.legacyKind === normalizedBlock)
+      : undefined;
+  const turnIntoLabel =
+    normalizedBlock === "mixed"
+      ? "Mixed"
+      : activeBlockOption?.shortLabel ?? "Turn into";
+
+  const createNoteHandler = onCreateNoteFromSelection ?? onExtractToCard;
+  const linkState = formatState?.link;
+  const inlineMathState = formatState?.inlineMath;
+
+  const highlightBarColor =
+    resolvedHighlight && resolvedHighlight !== "mixed"
+      ? HIGHLIGHT_SWATCH_COLORS[resolvedHighlight]
+      : HIGHLIGHT_SWATCH_COLORS[lastHighlightTone];
+
+  const textColorIndicator =
+    activeTextColor && activeTextColor !== "mixed"
+      ? TEXT_COLOR_CSS_VARS[activeTextColor]
+      : undefined;
+
+  const handleSelectTurnInto = (option: SelectionTurnIntoOption) => {
+    if (onTurnInto) {
+      onTurnInto(option.kind);
+    } else if (onTransformBlock && option.legacyKind) {
+      onTransformBlock(option.legacyKind);
+    }
+    setActivePicker(null);
+  };
+
   return (
     <FloatingRectPortal
       rect={anchorRect}
-      width={276}
-      height={activePicker ? 68 : 34}
+      width={canTurnInto ? 404 : 332}
+      height={activePicker === "turnInto" ? 216 : activePicker ? 68 : 34}
       gap={6}
       placement="above"
       role="toolbar"
       ariaLabel="Format selection"
+      onMouseDown={(event) => event.preventDefault()}
       dataAttr={{ "data-note-selection-toolbar": "" }}
       className="flex flex-col gap-1"
     >
       <div className="flex items-center gap-0.5">
-        {ACTIONS.slice(0, 5).map(({ id, label, Icon }) => (
+        {canTurnInto && (
+          <>
+            <button
+              type="button"
+              aria-label="Turn into"
+              aria-expanded={activePicker === "turnInto"}
+              data-state={normalizedBlock === "mixed" ? "mixed" : undefined}
+              title="Turn into block type"
+              className={cn(
+                "flex h-6 max-w-[84px] items-center gap-0.5 rounded-md px-1.5 text-xs font-medium text-ink transition-colors duration-75",
+                "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+                activePicker === "turnInto" && "bg-tint text-accent",
+              )}
+              onClick={() => setActivePicker((prev) => (prev === "turnInto" ? null : "turnInto"))}
+            >
+              <span className="truncate">{turnIntoLabel}</span>
+              <ChevronDown size={11} className="shrink-0 text-muted" aria-hidden="true" />
+            </button>
+            <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+          </>
+        )}
+
+        {INLINE_MARK_ACTIONS.map(({ id, label, shortcut, Icon }) => {
+          const state = formatState?.[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-label={label}
+              aria-pressed={toAriaPressed(state)}
+              data-state={state === "mixed" ? "mixed" : state ? "active" : "inactive"}
+              title={`${label} (${shortcut})`}
+              className={cn(
+                "relative flex h-6 w-7 items-center justify-center rounded-md transition-colors duration-75",
+                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+                markButtonStateClass(state),
+              )}
+              onClick={() => {
+                setActivePicker(null);
+                onFormat(id);
+              }}
+            >
+              <Icon size={13} aria-hidden="true" />
+              {state === "mixed" && <MixedIndicator />}
+            </button>
+          );
+        })}
+
+        {onInlineMath && (
           <button
-            key={id}
             type="button"
-            aria-label={label}
-            title={label}
+            aria-label="Inline math"
+            aria-pressed={toAriaPressed(inlineMathState)}
+            data-state={inlineMathState === "mixed" ? "mixed" : inlineMathState ? "active" : "inactive"}
+            title="Inline math ($)"
             className={cn(
-              "flex h-6 w-7 items-center justify-center rounded-md text-ink transition-colors duration-75",
-              "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+              "relative flex h-6 w-7 items-center justify-center rounded-md transition-colors duration-75",
+              "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+              markButtonStateClass(inlineMathState),
             )}
             onClick={() => {
               setActivePicker(null);
-              onFormat(id);
+              onInlineMath();
             }}
           >
-            <Icon size={13} aria-hidden="true" />
+            <Sigma size={13} aria-hidden="true" />
+            {inlineMathState === "mixed" && <MixedIndicator />}
           </button>
-        ))}
+        )}
 
         <button
           type="button"
-          aria-label="Highlight color"
-          aria-expanded={activePicker === "highlight"}
-          title="Highlight color"
+          aria-label="Link"
+          aria-pressed={toAriaPressed(linkState)}
+          data-state={linkState === "mixed" ? "mixed" : linkState ? "active" : "inactive"}
+          title="Link (Ctrl+K)"
           className={cn(
-            "flex h-6 w-7 items-center justify-center rounded-md text-ink transition-colors duration-75",
-            "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-            activePicker === "highlight" && "bg-tint",
+            "relative flex h-6 w-7 items-center justify-center rounded-md transition-colors duration-75",
+            "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+            markButtonStateClass(linkState),
           )}
-          onClick={() => setActivePicker((prev) => (prev === "highlight" ? null : "highlight"))}
+          onClick={() => {
+            setActivePicker(null);
+            if (onOpenLink) {
+              onOpenLink();
+            } else {
+              onFormat("link");
+            }
+          }}
         >
-          <Highlighter size={13} aria-hidden="true" />
+          <Link size={13} aria-hidden="true" />
+          {linkState === "mixed" && <MixedIndicator />}
         </button>
+
+        <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+
+        <div className="flex items-center rounded-md">
+          <button
+            type="button"
+            aria-label="Highlight (Ctrl+Shift+H)"
+            aria-pressed={resolvedHighlight === "mixed" ? "mixed" : Boolean(resolvedHighlight)}
+            data-state={resolvedHighlight === "mixed" ? "mixed" : resolvedHighlight ? "active" : "inactive"}
+            title="Highlight (Ctrl+Shift+H)"
+            className={cn(
+              "relative flex h-6 w-6 flex-col items-center justify-center gap-0.5 rounded-l-md text-ink transition-colors duration-75",
+              "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+              resolvedHighlight === "mixed" ? "bg-tint/60" : resolvedHighlight && "bg-tint text-accent",
+            )}
+            onClick={() => {
+              setActivePicker(null);
+              onHighlightTone(resolvedHighlight === lastHighlightTone ? null : lastHighlightTone);
+            }}
+          >
+            <Highlighter size={12} aria-hidden="true" />
+            <span
+              className={cn(
+                "h-0.5 w-3.5 rounded-full",
+                resolvedHighlight === "mixed" && "opacity-70",
+              )}
+              style={{ backgroundColor: highlightBarColor }}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            aria-label="Choose highlight color"
+            aria-expanded={activePicker === "highlight"}
+            title="Choose highlight color"
+            className={cn(
+              "flex h-6 w-3.5 items-center justify-center rounded-r-md text-muted transition-colors duration-75",
+              "hover:bg-tint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+              activePicker === "highlight" && "bg-tint text-ink",
+            )}
+            onClick={() => setActivePicker((prev) => (prev === "highlight" ? null : "highlight"))}
+          >
+            <ChevronDown size={10} aria-hidden="true" />
+          </button>
+        </div>
 
         <button
           type="button"
           aria-label="Text color"
           aria-expanded={activePicker === "textColor"}
+          aria-pressed={activeTextColor === "mixed" ? "mixed" : Boolean(activeTextColor)}
+          data-state={activeTextColor === "mixed" ? "mixed" : activeTextColor ? "active" : "inactive"}
           title="Text color"
           className={cn(
-            "flex h-6 w-7 items-center justify-center rounded-md text-ink transition-colors duration-75",
+            "relative flex h-6 w-7 flex-col items-center justify-center gap-0.5 rounded-md text-ink transition-colors duration-75",
             "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-            activePicker === "textColor" && "bg-tint",
+            (activePicker === "textColor" || (activeTextColor && activeTextColor !== "mixed")) && "bg-tint",
+            activeTextColor === "mixed" && "bg-tint/60",
           )}
           onClick={() => setActivePicker((prev) => (prev === "textColor" ? null : "textColor"))}
         >
-          <Palette size={13} aria-hidden="true" />
+          <Palette size={12} aria-hidden="true" />
+          {textColorIndicator ? (
+            <span
+              className="h-0.5 w-3.5 rounded-full"
+              style={{ backgroundColor: textColorIndicator }}
+              aria-hidden="true"
+            />
+          ) : activeTextColor === "mixed" ? (
+            <MixedIndicator />
+          ) : null}
         </button>
 
-        <button
-          type="button"
-          aria-label="Link"
-          title="Link"
-          className={cn(
-            "flex h-6 w-7 items-center justify-center rounded-md text-ink transition-colors duration-75",
-            "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-          )}
-          onClick={() => {
-            setActivePicker(null);
-            onFormat("link");
-          }}
-        >
-          <Link size={13} aria-hidden="true" />
-        </button>
-
-        {onExtractToCard && (
-          <button
-            type="button"
-            aria-label="Extract to new card"
-            title="Extract selection to new card"
-            disabled={extracting}
-            className={cn(
-              "flex h-6 w-7 items-center justify-center rounded-md text-ink transition-colors duration-75 disabled:opacity-50",
-              "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-            )}
-            onClick={() => {
-              setActivePicker(null);
-              onExtractToCard();
-            }}
-          >
-            <FilePlus2 size={13} aria-hidden="true" />
-          </button>
+        {createNoteHandler && (
+          <>
+            <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+            <button
+              type="button"
+              aria-label="Create note from selection"
+              title="Create note from selection"
+              disabled={extracting}
+              className={cn(
+                "flex h-6 w-7 items-center justify-center rounded-md text-ink transition-colors duration-75 disabled:opacity-50",
+                "hover:bg-tint focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+              )}
+              onClick={() => {
+                setActivePicker(null);
+                createNoteHandler();
+              }}
+            >
+              <FilePlus2 size={13} aria-hidden="true" />
+            </button>
+          </>
         )}
       </div>
+
+      {activePicker === "turnInto" && canTurnInto && (
+        <div
+          role="menu"
+          aria-label="Turn block into"
+          className="grid max-h-[172px] grid-cols-3 gap-0.5 overflow-y-auto overscroll-contain border-t border-line pt-1 no-scrollbar"
+        >
+          {turnIntoOptions.map((opt) => {
+            const isActive =
+              normalizedBlock !== null &&
+              normalizedBlock !== "mixed" &&
+              (opt.kind === normalizedBlock || opt.legacyKind === normalizedBlock);
+            return (
+              <button
+                key={opt.kind}
+                type="button"
+                role="menuitem"
+                aria-checked={isActive}
+                className={cn(
+                  "flex items-center justify-between gap-1 rounded px-1.5 py-1 text-left text-2xs font-medium transition-colors",
+                  isActive ? "bg-tint text-accent" : "text-ink hover:bg-tint",
+                )}
+                onClick={() => handleSelectTurnInto(opt)}
+              >
+                <span className="truncate">{opt.label}</span>
+                {isActive && <Check size={10} className="shrink-0 text-accent" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {activePicker === "highlight" && (
         <div
@@ -189,20 +467,27 @@ export function NoteSelectionToolbar({
           className="flex items-center justify-between gap-1 border-t border-line pt-1"
         >
           <div className="flex items-center gap-1">
-            {NOTE_HIGHLIGHT_TONES.map((tone) => (
-              <button
-                key={tone}
-                type="button"
-                aria-label={`Highlight ${tone}`}
-                title={`Highlight ${tone}`}
-                className="h-4 w-4 rounded-full border border-line transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                style={{ backgroundColor: HIGHLIGHT_SWATCH_COLORS[tone] }}
-                onClick={() => {
-                  onHighlightTone(tone);
-                  setActivePicker(null);
-                }}
-              />
-            ))}
+            {NOTE_HIGHLIGHT_TONES.map((tone) => {
+              const isActive = resolvedHighlight === tone;
+              return (
+                <button
+                  key={tone}
+                  type="button"
+                  aria-label={`Highlight ${tone}`}
+                  aria-pressed={isActive}
+                  title={`Highlight ${tone}`}
+                  className={cn(
+                    "h-4 w-4 rounded-full border border-line transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+                    isActive && "ring-2 ring-accent",
+                  )}
+                  style={{ backgroundColor: HIGHLIGHT_SWATCH_COLORS[tone] }}
+                  onClick={() => {
+                    onHighlightTone(tone);
+                    setActivePicker(null);
+                  }}
+                />
+              );
+            })}
           </div>
           <button
             type="button"
@@ -225,22 +510,29 @@ export function NoteSelectionToolbar({
           className="flex items-center justify-between gap-1 border-t border-line pt-1"
         >
           <div className="flex items-center gap-1">
-            {NOTE_TEXT_COLOR_TONES.map((tone) => (
-              <button
-                key={tone}
-                type="button"
-                aria-label={`Text color ${tone}`}
-                title={`Text color ${tone}`}
-                className="flex h-5 w-5 items-center justify-center rounded border border-line bg-canvas text-xs font-semibold transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                style={{ color: TEXT_COLOR_CSS_VARS[tone] }}
-                onClick={() => {
-                  onTextColorTone(tone);
-                  setActivePicker(null);
-                }}
-              >
-                A
-              </button>
-            ))}
+            {NOTE_TEXT_COLOR_TONES.map((tone) => {
+              const isActive = activeTextColor === tone;
+              return (
+                <button
+                  key={tone}
+                  type="button"
+                  aria-label={`Text color ${tone}`}
+                  aria-pressed={isActive}
+                  title={`Text color ${tone}`}
+                  className={cn(
+                    "flex h-5 w-5 items-center justify-center rounded border border-line bg-canvas text-xs font-semibold transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+                    isActive && "ring-2 ring-accent",
+                  )}
+                  style={{ color: TEXT_COLOR_CSS_VARS[tone] }}
+                  onClick={() => {
+                    onTextColorTone(tone);
+                    setActivePicker(null);
+                  }}
+                >
+                  A
+                </button>
+              );
+            })}
           </div>
           <button
             type="button"

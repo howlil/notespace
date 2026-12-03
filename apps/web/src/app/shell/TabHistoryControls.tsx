@@ -36,6 +36,10 @@ export function TabHistoryControls() {
       void navigate({ to: "/cards" });
     } else if (dest.kind === "journal") {
       void navigate({ to: "/journal" });
+    } else if (dest.kind === "highlights") {
+      void navigate({ to: "/highlights" as "/" });
+    } else if (dest.kind === "tags") {
+      void navigate({ to: "/tags" as "/" });
     } else if (dest.kind === "card") {
       void navigate({ to: "/cards/$noteId", params: { noteId: dest.noteId } });
     } else {

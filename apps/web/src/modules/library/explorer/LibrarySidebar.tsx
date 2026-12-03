@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { CardsAppIcon, JournalAppIcon, WorkspaceMapAppIcon } from "../../../shared/ui";
+import { Highlighter, Tags } from "lucide-react";
+import { CardsAppIcon, JournalAppIcon, WorkspaceMapAppIcon, cn } from "../../../shared/ui";
 import { SidebarNavRow } from "./SidebarNavRow";
 
 type Props = {
-  activeRoute?: "home" | "map" | "cards" | "journal" | "workspace";
+  activeRoute?: "home" | "map" | "cards" | "journal" | "highlights" | "tags" | "workspace";
   browserTabs?: ReactNode;
 };
 
@@ -46,6 +47,47 @@ export function LibrarySidebar({
           >
             <JournalAppIcon active={activeRoute === "journal"} />
             <span className="truncate">Journal</span>
+          </Link>
+        </SidebarNavRow>
+
+        <SidebarNavRow active={activeRoute === "highlights"} className="px-0">
+          <Link
+            to={"/highlights" as "/"}
+            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 font-medium focus-visible:outline-2 focus-visible:outline-accent"
+            aria-current={activeRoute === "highlights" ? "page" : undefined}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "grid size-[22px] shrink-0 place-items-center rounded-md border",
+                activeRoute === "highlights"
+                  ? "border-accent/40 bg-tint text-accent"
+                  : "border-line bg-surface text-muted",
+              )}
+            >
+              <Highlighter size={13} strokeWidth={1.75} />
+            </span>
+            <span className="truncate">Highlights</span>
+          </Link>
+        </SidebarNavRow>
+        <SidebarNavRow active={activeRoute === "tags"} className="px-0">
+          <Link
+            to={"/tags" as "/"}
+            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 font-medium focus-visible:outline-2 focus-visible:outline-accent"
+            aria-current={activeRoute === "tags" ? "page" : undefined}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "grid size-[22px] shrink-0 place-items-center rounded-md border",
+                activeRoute === "tags"
+                  ? "border-accent/40 bg-tint text-accent"
+                  : "border-line bg-surface text-muted",
+              )}
+            >
+              <Tags size={13} strokeWidth={1.75} />
+            </span>
+            <span className="truncate">Tags</span>
           </Link>
         </SidebarNavRow>
       </nav>

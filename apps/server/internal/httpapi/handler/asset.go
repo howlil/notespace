@@ -1,7 +1,7 @@
 package handler
 
 import (
-	"bytes"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -12,7 +12,7 @@ import (
 
 const (
 	maxAssetBytes          = 8 << 20
-	maxNoteMediaAssetBytes = 32 << 20
+	maxNoteMediaAssetBytes = 512 << 20
 )
 
 func (h *Handler) PutAsset(w http.ResponseWriter, r *http.Request) {
@@ -26,15 +26,17 @@ func (h *Handler) PutAsset(w http.ResponseWriter, r *http.Request) {
 		transport.Fail(w, err)
 		return
 	}
-	data, ok := transport.ReadBoundedBody(w, r, maxAssetBytes, "Image exceeds the 8 MiB asset limit")
-	if !ok {
-		return
+	limit := int64(maxAssetBytes)
+	if domain.IsMediaMimeType(mediaType) {
+		limit = maxNoteMediaAssetBytes
 	}
-	if len(data) == 0 {
-		transport.Fail(w, domain.ErrAssetInvalid)
-		return
-	}
-	if _, err := h.deps.Library.PutAsset(r.Context(), domain.StoredAsset{ID: assetID, WorkspaceID: workspaceID, MimeType: mediaType, Data: data}); err != nil {
+	limited := http.MaxBytesReader(w, r.Body, limit)
+	if _, err := h.deps.Library.PutAssetStream(r.Context(), workspaceID, assetID, mediaType, limited); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			transport.SendJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Asset exceeds size limit"})
+			return
+		}
 		transport.Fail(w, err)
 		return
 	}
@@ -52,16 +54,14 @@ func (h *Handler) PutNoteAsset(w http.ResponseWriter, r *http.Request) {
 		transport.Fail(w, err)
 		return
 	}
-	data, ok := transport.ReadBoundedBody(w, r, maxNoteMediaAssetBytes, "Asset exceeds the 32 MiB asset limit")
-	if !ok {
-		return
-	}
-	if len(data) == 0 {
-		transport.Fail(w, domain.ErrAssetInvalid)
-		return
-	}
-	stored, err := h.deps.Library.PutNoteAsset(r.Context(), noteID, domain.StoredAsset{ID: assetID, MimeType: mediaType, Data: data})
+	limited := http.MaxBytesReader(w, r.Body, maxNoteMediaAssetBytes)
+	stored, err := h.deps.Library.PutNoteAssetStream(r.Context(), noteID, assetID, mediaType, limited)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			transport.SendJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "Asset exceeds the 512 MiB asset limit"})
+			return
+		}
 		transport.Fail(w, err)
 		return
 	}
@@ -71,22 +71,25 @@ func (h *Handler) PutNoteAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetAsset(w http.ResponseWriter, r *http.Request) {
-	value, err := h.deps.Library.GetAsset(r.Context(), r.PathValue("id"), r.PathValue("assetId"))
+	stream, err := h.deps.Library.OpenAsset(r.Context(), r.PathValue("id"), r.PathValue("assetId"))
 	if err != nil {
 		transport.Fail(w, err)
 		return
 	}
-	if _, err := domain.NormalizeAssetMimeType(value.MimeType); err != nil {
+	defer func() { _ = stream.Reader.Close() }()
+
+	if _, err := domain.NormalizeAssetMimeType(stream.MimeType); err != nil {
 		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.Header().Set("Content-Disposition", "attachment")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", value.MimeType)
-	w.Header().Set("X-Notespace-Created-At", value.CreatedAt)
+	w.Header().Set("Content-Type", stream.MimeType)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("X-Notespace-Created-At", stream.CreatedAt)
 	w.Header().Set("Cache-Control", "private,max-age=31536000,immutable")
 	var modTime time.Time
-	if parsed, err := time.Parse(time.RFC3339, value.CreatedAt); err == nil {
+	if parsed, err := time.Parse(time.RFC3339, stream.CreatedAt); err == nil {
 		modTime = parsed
 	}
-	http.ServeContent(w, r, value.ID, modTime, bytes.NewReader(value.Data))
+	http.ServeContent(w, r, stream.ID, modTime, stream.Reader)
 }

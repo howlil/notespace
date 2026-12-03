@@ -1,11 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 
 	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/domain/archive"
@@ -14,13 +17,27 @@ import (
 )
 
 // ExportBackupArchive snapshots the entire library atomically and encodes it as
-// a content-addressed portable ZIP archive.
+// a content-addressed portable ZIP archive in memory.
 func (s *Store) ExportBackupArchive(ctx context.Context) ([]byte, error) {
-	snapshot, err := s.SnapshotLibrary(ctx)
+	snapshot, err := s.snapshotLibrary(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	return archive.Encode(snapshot)
+	var buf bytes.Buffer
+	if err := archive.EncodeToWriter(&buf, snapshot, s.openAssetBlobForBackup); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ExportBackupArchiveTo streams the portable ZIP backup directly to w without
+// loading externalized disk media blobs into memory.
+func (s *Store) ExportBackupArchiveTo(ctx context.Context, w io.Writer) error {
+	snapshot, err := s.snapshotLibrary(ctx, false)
+	if err != nil {
+		return err
+	}
+	return archive.EncodeToWriter(w, snapshot, s.openAssetBlobForBackup)
 }
 
 // RestoreBackupArchive decodes, validates once, and atomically replaces the
@@ -33,12 +50,35 @@ func (s *Store) RestoreBackupArchive(ctx context.Context, data []byte) error {
 	return s.restoreLibrary(ctx, decoded)
 }
 
+// RestoreBackupArchiveFromFile streams a ZIP backup from f (of exact byte size)
+// directly into managed disk storage for large blobs and atomically replaces the library.
+func (s *Store) RestoreBackupArchiveFromFile(ctx context.Context, f *os.File, size int64) error {
+	decoded, err := archive.DecodeFromReaderAt(f, size, s.streamRestoreBlobToAssetDir)
+	if err != nil {
+		_ = s.GCUnreferencedAssetBlobs(ctx)
+		return err
+	}
+	if err := s.restoreLibrary(ctx, decoded); err != nil {
+		_ = s.GCUnreferencedAssetBlobs(ctx)
+		return err
+	}
+	return nil
+}
+
 // SnapshotLibrary reads the entire library inside a single WAL read transaction
 // using batch queries (no N+1 per-workspace queries).
 func (s *Store) SnapshotLibrary(ctx context.Context) (domain.LibraryBackup, error) {
+	return s.snapshotLibrary(ctx, true)
+}
+
+func (s *Store) snapshotLibrary(ctx context.Context, hydrateAssets bool) (domain.LibraryBackup, error) {
 	var out domain.LibraryBackup
 	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
 		notes, err := snapshotNotesTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		noteRevisions, err := snapshotNoteRevisionsTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -50,13 +90,36 @@ func (s *Store) SnapshotLibrary(ctx context.Context) (domain.LibraryBackup, erro
 		if err != nil {
 			return err
 		}
-		workspaces, err := snapshotAllWorkspacesTx(ctx, tx)
+		noteHighlights, err := snapshotNoteHighlightsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		noteTranscripts, err := snapshotNoteTranscriptsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		tagProps, cardPropVals, tagViews, err := snapshotTagDatabaseTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		workspaces, err := s.snapshotAllWorkspacesTx(ctx, tx, hydrateAssets)
 		if err != nil {
 			return err
 		}
 		trash, err := listTrashRecordsTx(ctx, tx)
 		if err != nil {
 			return err
+		}
+		if hydrateAssets {
+			for i := range trash {
+				for j := range trash[i].Payload.Assets {
+					hydrated, err := s.hydrateAssetData(trash[i].Payload.Assets[j])
+					if err != nil {
+						return err
+					}
+					trash[i].Payload.Assets[j] = hydrated
+				}
+			}
 		}
 		redirects, err := listCategoryRedirectsTx(ctx, tx)
 		if err != nil {
@@ -94,16 +157,22 @@ func (s *Store) SnapshotLibrary(ctx context.Context) (domain.LibraryBackup, erro
 			}
 		}
 		out = domain.LibraryBackup{
-			Format:      domain.LibraryBackupFormat,
-			Version:     domain.LibraryBackupVersion,
-			GeneratedAt: sqlite.NowUTC(),
-			Notes:       notes,
-			Tags:        tags,
-			NoteTags:    noteTags,
-			Workspaces:  workspaces,
-			Trash:       trash,
-			Redirects:   redirects,
-			MapCanvas:   mapCanvas,
+			Format:             domain.LibraryBackupFormat,
+			Version:            domain.LibraryBackupVersion,
+			GeneratedAt:        sqlite.NowUTC(),
+			Notes:              notes,
+			NoteRevisions:      noteRevisions,
+			Tags:               tags,
+			NoteTags:           noteTags,
+			NoteHighlights:     noteHighlights,
+			NoteTranscripts:    noteTranscripts,
+			TagProperties:      tagProps,
+			CardPropertyValues: cardPropVals,
+			TagViews:           tagViews,
+			Workspaces:         workspaces,
+			Trash:              trash,
+			Redirects:          redirects,
+			MapCanvas:          mapCanvas,
 		}
 		return nil
 	})
@@ -132,12 +201,17 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 			`DELETE FROM workspace_search_meta`,
 			`DELETE FROM canvas_note_search_meta`,
 			`DELETE FROM note_references`,
+			`DELETE FROM tag_views`,
+			`DELETE FROM card_property_values`,
+			`DELETE FROM tag_properties`,
 			`DELETE FROM note_tags`,
 			`DELETE FROM tags`,
 			`DELETE FROM canvas_note_create_requests`,
 			`DELETE FROM canvas_note_instances`,
+			`DELETE FROM note_transcripts`,
 			`DELETE FROM note_highlights`,
 			`DELETE FROM note_revisions`,
+			`DELETE FROM journal_entries`,
 			`DELETE FROM canvas_notes`,
 			`DELETE FROM workspace_asset_tombstones`,
 			`DELETE FROM workspace_assets`,
@@ -153,17 +227,32 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 		if err := restoreNotesTx(ctx, tx, value.Notes); err != nil {
 			return err
 		}
+		if err := restoreNoteRevisionsTx(ctx, tx, value.NoteRevisions); err != nil {
+			return err
+		}
 		if err := restoreTagsTx(ctx, tx, value.Tags); err != nil {
 			return err
 		}
 		if err := restoreNoteTagsTx(ctx, tx, value.NoteTags); err != nil {
 			return err
 		}
+		if err := restoreNoteHighlightsTx(ctx, tx, value.NoteHighlights); err != nil {
+			return err
+		}
+		if err := restoreNoteTranscriptsTx(ctx, tx, value.NoteTranscripts); err != nil {
+			return err
+		}
+		if err := restoreTagDatabaseTx(ctx, tx, value.TagProperties, value.CardPropertyValues, value.TagViews); err != nil {
+			return err
+		}
 		if err := rebuildAllNoteReferencesTx(ctx, tx); err != nil {
 			return err
 		}
+		if err := syncAllJournalEntriesTx(ctx, tx); err != nil {
+			return err
+		}
 		for _, envelope := range orderedWorkspaces {
-			if err := restoreWorkspaceEnvelopeTx(ctx, tx, envelope, envelope.Project.ParentID); err != nil {
+			if err := s.restoreWorkspaceEnvelopeTx(ctx, tx, envelope, envelope.Project.ParentID); err != nil {
 				return err
 			}
 		}
@@ -203,6 +292,7 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 		return err
 	}
 	s.pagination.Invalidate()
+	_ = s.GCUnreferencedAssetBlobs(ctx)
 	return nil
 }
 
@@ -262,7 +352,7 @@ func listCategoryRedirectsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.Cate
 	return redirects, rows.Err()
 }
 
-func snapshotAllWorkspacesTx(ctx context.Context, tx sqlite.DBTX) ([]domain.WorkspaceEnvelope, error) {
+func (s *Store) snapshotAllWorkspacesTx(ctx context.Context, tx sqlite.DBTX, hydrateAssets bool) ([]domain.WorkspaceEnvelope, error) {
 	wsRows, err := tx.QueryContext(ctx, `
 		SELECT p.id,p.parent_id,p.title,p.created_at,p.updated_at,p.version,c.canvas_state,c.version
 		FROM projects p
@@ -305,15 +395,22 @@ func snapshotAllWorkspacesTx(ctx context.Context, tx sqlite.DBTX) ([]domain.Work
 		return envelopes, nil
 	}
 
-	assetRows, err := tx.QueryContext(ctx, `SELECT id,workspace_id,mime_type,data,created_at FROM workspace_assets ORDER BY created_at,id`)
+	assetRows, err := tx.QueryContext(ctx, `SELECT id,workspace_id,mime_type,data,blob_sha256,byte_size,created_at FROM workspace_assets ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = assetRows.Close() }()
 	for assetRows.Next() {
 		var a domain.StoredAsset
-		if err := assetRows.Scan(&a.ID, &a.WorkspaceID, &a.MimeType, &a.Data, &a.CreatedAt); err != nil {
+		if err := assetRows.Scan(&a.ID, &a.WorkspaceID, &a.MimeType, &a.Data, &a.BlobSHA256, &a.ByteSize, &a.CreatedAt); err != nil {
 			return nil, err
+		}
+		if hydrateAssets {
+			hydrated, err := s.hydrateAssetData(a)
+			if err != nil {
+				return nil, err
+			}
+			a = hydrated
 		}
 		if idx, ok := indexByID[a.WorkspaceID]; ok {
 			envelopes[idx].Assets = append(envelopes[idx].Assets, a)
@@ -351,12 +448,12 @@ func snapshotAllWorkspacesTx(ctx context.Context, tx sqlite.DBTX) ([]domain.Work
 	return envelopes, nil
 }
 
-func snapshotWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, id string) (domain.WorkspaceEnvelope, error) {
+func (s *Store) snapshotWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, id string) (domain.WorkspaceEnvelope, error) {
 	ws, err := snapshotWorkspaceRecordTx(ctx, tx, id)
 	if err != nil {
 		return domain.WorkspaceEnvelope{}, err
 	}
-	assetRows, err := tx.QueryContext(ctx, `SELECT id,workspace_id,mime_type,data,created_at FROM workspace_assets WHERE workspace_id=? ORDER BY created_at,id`, id)
+	assetRows, err := tx.QueryContext(ctx, `SELECT id,workspace_id,mime_type,data,blob_sha256,byte_size,created_at FROM workspace_assets WHERE workspace_id=? ORDER BY created_at,id`, id)
 	if err != nil {
 		return domain.WorkspaceEnvelope{}, err
 	}
@@ -364,7 +461,7 @@ func snapshotWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, id string)
 	assets := []domain.StoredAsset{}
 	for assetRows.Next() {
 		var a domain.StoredAsset
-		if err := assetRows.Scan(&a.ID, &a.WorkspaceID, &a.MimeType, &a.Data, &a.CreatedAt); err != nil {
+		if err := assetRows.Scan(&a.ID, &a.WorkspaceID, &a.MimeType, &a.Data, &a.BlobSHA256, &a.ByteSize, &a.CreatedAt); err != nil {
 			return domain.WorkspaceEnvelope{}, err
 		}
 		assets = append(assets, a)
@@ -400,7 +497,7 @@ func snapshotWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, id string)
 	return domain.WorkspaceEnvelope{Project: ws, Assets: assets, NoteInstances: instances}, nil
 }
 
-func restoreWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, envelope domain.WorkspaceEnvelope, parentID *string) error {
+func (s *Store) restoreWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, envelope domain.WorkspaceEnvelope, parentID *string) error {
 	scene, err := domain.ParseScene(envelope.Project.Canvas)
 	if err != nil {
 		return domain.ErrWorkspaceInvalid
@@ -410,7 +507,7 @@ func restoreWorkspaceEnvelopeTx(ctx context.Context, tx sqlite.DBTX, envelope do
 	if err := insertWorkspaceTx(ctx, tx, ws, scene.ActiveElementCount()); err != nil {
 		return err
 	}
-	if err := restoreAssetsTx(ctx, tx, ws.ID, envelope.Assets); err != nil {
+	if err := s.restoreAssetsTx(ctx, tx, ws.ID, envelope.Assets); err != nil {
 		return err
 	}
 	return restoreNoteInstancesTx(ctx, tx, ws.ID, envelope.NoteInstances)
@@ -442,6 +539,40 @@ func restoreNotesTx(ctx context.Context, tx sqlite.DBTX, values []domain.Note) e
 		kind := domain.NormalizeNoteKind(value.Kind)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?,?,?,?)`,
 			value.ID, value.SchemaVersion, kind, string(value.Document), value.Revision, value.CreatedAt, value.UpdatedAt, deletedAt,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func snapshotNoteRevisionsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.NoteRevision, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,note_id,revision,document_state,created_at FROM note_revisions ORDER BY note_id ASC, revision ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	values := []domain.NoteRevision{}
+	for rows.Next() {
+		var r domain.NoteRevision
+		var docStr string
+		if err := rows.Scan(&r.ID, &r.NoteID, &r.Revision, &docStr, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		r.Document = json.RawMessage(docStr)
+		summary := domain.SummarizeDocument(r.Document)
+		r.Label = summary.Label
+		r.Excerpt = summary.Excerpt
+		values = append(values, r)
+	}
+	return values, rows.Err()
+}
+
+func restoreNoteRevisionsTx(ctx context.Context, tx sqlite.DBTX, values []domain.NoteRevision) error {
+	for _, value := range values {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO note_revisions(note_id,revision,document_state,created_at) VALUES (?,?,?,?)`,
+			value.NoteID, value.Revision, string(value.Document), value.CreatedAt,
 		); err != nil {
 			return err
 		}
@@ -607,7 +738,9 @@ func scrubRetiredNoteArtifactsTx(ctx context.Context, tx *sql.Tx, name string) e
 	case migrations.WorkspaceHierarchyMigration:
 		return verifyAndUpgradeWorkspaceHierarchyTx(ctx, tx)
 	case migrations.NoteReferencesAndTagsMigration:
-		return rebuildAllNoteReferencesTx(ctx, tx)
+		return rebuildAllNoteReferencesLegacy0036Tx(ctx, tx)
+	case migrations.BlockDocumentV2Migration:
+		return convertNotesToBlockDocV2Tx(ctx, tx)
 	default:
 		return nil
 	}

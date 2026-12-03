@@ -23,9 +23,17 @@ export type SlashCommand = {
   keywords: readonly string[];
   insert: string;
   cursorOffset?: number;
+  inline?: boolean;
 };
 
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
+  {
+    id: "text",
+    label: "Text",
+    description: "Plain paragraph",
+    keywords: ["text", "paragraph", "plain", "p"],
+    insert: "",
+  },
   {
     id: "h1",
     label: "Heading 1",
@@ -48,10 +56,50 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
     insert: "### ",
   },
   {
+    id: "card",
+    label: "Card",
+    description: "Link or embed a card",
+    keywords: ["card", "note", "mention", "link"],
+    insert: "",
+    inline: true,
+  },
+  {
+    id: "whiteboard",
+    label: "Whiteboard",
+    description: "Link to a whiteboard",
+    keywords: ["whiteboard", "board", "workspace", "canvas"],
+    insert: "",
+    inline: true,
+  },
+  {
+    id: "highlight",
+    label: "Highlight",
+    description: "Insert a PDF/media highlight",
+    keywords: ["highlight", "quote", "excerpt", "pdf"],
+    insert: "",
+    inline: true,
+  },
+  {
+    id: "date",
+    label: "Date",
+    description: "Insert a journal date chip",
+    keywords: ["date", "day", "calendar", "journal"],
+    insert: "",
+    inline: true,
+  },
+  {
+    id: "now",
+    label: "Now",
+    description: "Insert current date and time",
+    keywords: ["now", "time", "today", "timestamp"],
+    insert: "",
+    inline: true,
+  },
+  {
     id: "task",
-    label: "Task list",
+    label: "Todo list",
     description: "Trackable checklist item",
-    keywords: ["todo", "task", "checkbox", "checklist"],
+    keywords: ["todo", "task", "task list", "checkbox", "checklist"],
     insert: "- [ ] ",
   },
   {
@@ -63,31 +111,81 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   },
   {
     id: "numbered",
-    label: "Numbered list",
+    label: "Number list",
     description: "Ordered list item",
-    keywords: ["ol", "numbered", "ordered", "list"],
+    keywords: ["ol", "number", "numbered", "ordered", "list"],
     insert: "1. ",
   },
   {
-    id: "callout",
-    label: "Callout",
-    description: "Highlighted info block",
-    keywords: ["callout", "note", "info", "admonition"],
-    insert: "> [!info]\n> ",
-  },
-  {
     id: "toggle",
-    label: "Toggle",
-    description: "Collapsible details section",
+    label: "Toggle list",
+    description: "Collapsible toggle block",
     keywords: ["toggle", "details", "collapse", "accordion"],
     insert: "<details open><summary>Toggle</summary>\n\n</details>",
     cursorOffset: "<details open><summary>Toggle</summary>\n".length,
   },
   {
+    id: "table",
+    label: "Table",
+    description: "2x2 grid table",
+    keywords: ["table", "grid", "columns"],
+    insert: "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |",
+    cursorOffset: 2,
+  },
+  {
+    id: "image",
+    label: "Image",
+    description: "Upload an image",
+    keywords: ["image", "picture", "photo", "png", "jpg"],
+    insert: "",
+  },
+  {
+    id: "video",
+    label: "Video",
+    description: "Paste a link or upload a video",
+    keywords: ["video", "youtube", "mp4", "webm", "movie"],
+    insert: "[video-placeholder]()\n",
+  },
+  {
+    id: "audio",
+    label: "Audio",
+    description: "Paste a link or upload an audio",
+    keywords: ["audio", "mp3", "wav", "podcast", "voice"],
+    insert: "[audio-placeholder]()\n",
+  },
+  {
+    id: "file",
+    label: "File",
+    description: "Upload a file attachment",
+    keywords: ["file", "attachment", "upload"],
+    insert: "",
+  },
+  {
+    id: "pdf",
+    label: "PDF",
+    description: "Upload PDF as a linked PDF Card",
+    keywords: ["pdf", "document", "paper"],
+    insert: "",
+  },
+  {
+    id: "divider",
+    label: "Divider",
+    description: "Horizontal rule separator",
+    keywords: ["divider", "hr", "rule", "separator"],
+    insert: "---\n",
+  },
+  {
+    id: "quote",
+    label: "Quote",
+    description: "Blockquote",
+    keywords: ["quote", "blockquote", "citation"],
+    insert: "> ",
+  },
+  {
     id: "code",
     label: "Code block",
-    description: "Fenced code snippet",
-    keywords: ["code", "fence", "pre", "snippet"],
+    description: "Fenced code or Mermaid diagram",
+    keywords: ["code", "fence", "pre", "snippet", "mermaid"],
     insert: "```\n\n```",
     cursorOffset: 4,
   },
@@ -100,28 +198,84 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
     cursorOffset: 3,
   },
   {
-    id: "table",
-    label: "Table",
-    description: "Two-column Markdown table",
-    keywords: ["table", "grid", "columns"],
-    insert: "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |",
-    cursorOffset: 2,
+    id: "inline_math",
+    label: "Inline math",
+    description: "Inline KaTeX formula",
+    keywords: ["inline", "math", "latex", "formula"],
+    insert: "$$",
+    cursorOffset: 1,
+    inline: true,
   },
   {
-    id: "divider",
-    label: "Divider",
-    description: "Horizontal rule separator",
-    keywords: ["divider", "hr", "rule", "separator"],
-    insert: "---\n",
+    id: "toggle_h1",
+    label: "Toggle heading 1",
+    description: "Collapsible H1 section",
+    keywords: ["toggle", "h1", "heading"],
+    insert: "<details open><summary># Heading 1</summary>\n\n</details>",
+    cursorOffset: "<details open><summary># Heading 1</summary>\n".length,
+  },
+  {
+    id: "toggle_h2",
+    label: "Toggle heading 2",
+    description: "Collapsible H2 section",
+    keywords: ["toggle", "h2", "heading"],
+    insert: "<details open><summary>## Heading 2</summary>\n\n</details>",
+    cursorOffset: "<details open><summary>## Heading 2</summary>\n".length,
+  },
+  {
+    id: "toggle_h3",
+    label: "Toggle heading 3",
+    description: "Collapsible H3 section",
+    keywords: ["toggle", "h3", "heading"],
+    insert: "<details open><summary>### Heading 3</summary>\n\n</details>",
+    cursorOffset: "<details open><summary>### Heading 3</summary>\n".length,
   },
   {
     id: "template",
     label: "Template",
-    description: "Insert a reusable card template",
+    description: "Insert from #template cards",
     keywords: ["template", "snippet", "literature", "meeting"],
     insert: "",
   },
 ];
+
+/**
+ * Applies a `/` slash insertion: inline commands replace `[trigger.from, trigger.to]` in place;
+ * block commands convert an empty paragraph in place or insert on a new line below non-empty text.
+ */
+export function applySlashInsertion(
+  docText: string,
+  trigger: SlashTrigger,
+  insert: string,
+  options?: { cursorOffset?: number; inline?: boolean },
+): TextSelectionResult {
+  const from = Math.max(0, Math.min(trigger.from, docText.length));
+  const to = Math.max(from, Math.min(trigger.to, docText.length));
+  if (options?.inline) {
+    const nextText = docText.slice(0, from) + insert + docText.slice(to);
+    const cursor = from + (options.cursorOffset ?? insert.length);
+    return { text: nextText, from: cursor, to: cursor };
+  }
+
+  const lineStart = docText.lastIndexOf("\n", from - 1) + 1;
+  const lineEndIdx = docText.indexOf("\n", to);
+  const lineEnd = lineEndIdx === -1 ? docText.length : lineEndIdx;
+  const beforeTrigger = docText.slice(lineStart, from);
+
+  if (beforeTrigger.trim() === "") {
+    const nextText = docText.slice(0, lineStart) + insert + docText.slice(to);
+    const cursor = lineStart + (options?.cursorOffset ?? insert.length);
+    return { text: nextText, from: cursor, to: cursor };
+  }
+
+  const trimBefore = beforeTrigger.endsWith(" ") ? from - 1 : from;
+  const cleanedLine = docText.slice(lineStart, trimBefore) + docText.slice(to, lineEnd);
+  const prefix = docText.slice(0, lineStart) + cleanedLine;
+  const suffix = docText.slice(lineEnd);
+  const nextText = `${prefix}\n${insert}${suffix}`;
+  const cursor = prefix.length + 1 + (options?.cursorOffset ?? insert.length);
+  return { text: nextText, from: cursor, to: cursor };
+}
 
 function isStrongNotItalic(before: string, after: string, prefix: string, suffix: string): boolean {
   if (prefix !== "*" || suffix !== "*") return false;
@@ -411,7 +565,167 @@ export function filterSlashCommands(query: string): readonly SlashCommand[] {
   );
 }
 
-export type BlockTransformKind = "text" | "h1" | "h2" | "h3" | "task" | "bullet" | "numbered";
+export type BlockTransformKind =
+  | "text"
+  | "h1"
+  | "h2"
+  | "h3"
+  | "task"
+  | "bullet"
+  | "numbered"
+  | "toggle"
+  | "quote"
+  | "code"
+  | "math"
+  | "toggle_h1"
+  | "toggle_h2"
+  | "toggle_h3";
+
+type HtmlAttributeSpan = {
+  fullFrom: number;
+  fullTo: number;
+  contentFrom: number;
+  contentTo: number;
+  attrValue: string;
+  innerText: string;
+};
+
+export type InlineHighlightSpan = {
+  fullFrom: number;
+  fullTo: number;
+  contentFrom: number;
+  contentTo: number;
+  tone: string;
+  innerText: string;
+};
+
+function findFencedCodeRanges(text: string): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+  let fenceStart = 0;
+  let pos = 0;
+
+  while (pos <= text.length) {
+    const nlIdx = text.indexOf("\n", pos);
+    const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+    const rawLine = text.slice(pos, lineEnd).replace(/\r$/, "");
+    const trimmed = rawLine.trimStart();
+    const match = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+
+    if (match) {
+      const marker = match[1];
+      const char = marker[0] as "`" | "~";
+      const len = marker.length;
+      if (fenceChar === null) {
+        fenceChar = char;
+        fenceLength = len;
+        fenceStart = pos;
+      } else if (char === fenceChar && len >= fenceLength && match[2].trim() === "") {
+        ranges.push({ from: fenceStart, to: lineEnd });
+        fenceChar = null;
+        fenceLength = 0;
+      }
+    }
+
+    if (nlIdx === -1) break;
+    pos = nlIdx + 1;
+  }
+
+  if (fenceChar !== null) {
+    ranges.push({ from: fenceStart, to: text.length });
+  }
+  return ranges;
+}
+
+function isOffsetInInlineCodeSpan(text: string, offset: number): boolean {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+  const nlIdx = text.indexOf("\n", offset);
+  const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+  const line = text.slice(lineStart, lineEnd);
+  const target = offset - lineStart;
+
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    let openLen = 0;
+    while (i + openLen < line.length && line[i + openLen] === "`") {
+      openLen += 1;
+    }
+    let j = i + openLen;
+    let closedAt = -1;
+    while (j < line.length) {
+      if (line[j] !== "`") {
+        j += 1;
+        continue;
+      }
+      let runLen = 0;
+      while (j + runLen < line.length && line[j + runLen] === "`") {
+        runLen += 1;
+      }
+      if (runLen === openLen) {
+        closedAt = j + runLen;
+        break;
+      }
+      j += runLen;
+    }
+    if (closedAt !== -1) {
+      if (target >= i && target < closedAt) {
+        return true;
+      }
+      i = closedAt;
+    } else {
+      i += openLen;
+    }
+  }
+  return false;
+}
+
+function findHtmlAttributeSpans(
+  text: string,
+  tagName: "mark" | "span",
+  attrName: "data-tone" | "data-color",
+  options?: { skipCode?: boolean },
+): HtmlAttributeSpan[] {
+  const skipCode = options?.skipCode ?? false;
+  const fencedRanges = skipCode ? findFencedCodeRanges(text) : [];
+  const isInsideFenced = (offset: number) =>
+    fencedRanges.some((range) => offset >= range.from && offset < range.to);
+
+  const tagRe = tagName === "mark"
+    ? /<mark(?:\s+data-tone="([^"<>]{0,32})")?>([\s\S]*?)<\/mark>/gi
+    : new RegExp(`<${tagName}\\s+${attrName}="([^"<>]{0,32})">([\\s\\S]*?)<\\/${tagName}>`, "gi");
+
+  const closeTagLen = tagName.length + 3;
+  const spans: HtmlAttributeSpan[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(text)) !== null) {
+    const fullFrom = match.index;
+    if (skipCode && (isInsideFenced(fullFrom) || isOffsetInInlineCodeSpan(text, fullFrom))) {
+      continue;
+    }
+    const raw = match[0];
+    const fullTo = fullFrom + raw.length;
+    const openLen = raw.indexOf(">") + 1;
+    const contentFrom = fullFrom + openLen;
+    const contentTo = fullTo - closeTagLen;
+    const attrValue = tagName === "mark"
+      ? (match[1]?.trim() || "yellow")
+      : (match[1] ?? "");
+    spans.push({
+      fullFrom,
+      fullTo,
+      contentFrom,
+      contentTo,
+      attrValue,
+      innerText: match[2],
+    });
+  }
+  return spans;
+}
 
 function wrapHtmlAttributeTag(
   text: string,
@@ -423,60 +737,206 @@ function wrapHtmlAttributeTag(
 ): TextSelectionResult {
   const start = Math.max(0, Math.min(from, to, text.length));
   const end = Math.max(start, Math.min(Math.max(from, to), text.length));
-  const before = text.slice(0, start);
-  const selected = text.slice(start, end);
-  const after = text.slice(end);
   const closeTag = `</${tagName}>`;
+  const makeOpen = (attrVal: string) => `<${tagName} ${attrName}="${attrVal}">`;
+  const spans = findHtmlAttributeSpans(text, tagName, attrName);
 
-  const surroundingOpenRe = new RegExp(`<${tagName}\\s+${attrName}="[^"]*">$`);
-  const surroundingOpen = surroundingOpenRe.exec(before);
-  if (surroundingOpen && after.startsWith(closeTag)) {
-    const oldOpenLen = surroundingOpen[0].length;
-    const prefixStart = start - oldOpenLen;
-    if (value === null) {
-      return {
-        text: text.slice(0, prefixStart) + selected + after.slice(closeTag.length),
-        from: prefixStart,
-        to: prefixStart + selected.length,
-      };
+  if (start === end) {
+    const containing = spans.find((span) => start >= span.contentFrom && start <= span.contentTo);
+    if (containing) {
+      const innerOffset = start - containing.contentFrom;
+      if (value === null) {
+        const nextText = text.slice(0, containing.fullFrom) + containing.innerText + text.slice(containing.fullTo);
+        const cursor = containing.fullFrom + innerOffset;
+        return { text: nextText, from: cursor, to: cursor };
+      }
+      const newOpen = makeOpen(value);
+      const nextText = text.slice(0, containing.fullFrom) + newOpen + containing.innerText + closeTag + text.slice(containing.fullTo);
+      const cursor = containing.fullFrom + newOpen.length + innerOffset;
+      return { text: nextText, from: cursor, to: cursor };
     }
-    const newOpen = `<${tagName} ${attrName}="${value}">`;
+    if (value === null) {
+      return { text, from: start, to: end };
+    }
+    const openTag = makeOpen(value);
     return {
-      text: text.slice(0, prefixStart) + newOpen + selected + after,
-      from: prefixStart + newOpen.length,
-      to: prefixStart + newOpen.length + selected.length,
+      text: text.slice(0, start) + openTag + closeTag + text.slice(end),
+      from: start + openTag.length,
+      to: start + openTag.length,
     };
   }
 
-  const innerRe = new RegExp(`^<${tagName}\\s+${attrName}="[^"]*">([\\s\\S]*)</${tagName}>$`);
-  const innerMatch = innerRe.exec(selected);
-  if (innerMatch) {
-    const inner = innerMatch[1];
+  const overlapping = spans.filter((span) => span.fullFrom < end && span.fullTo > start);
+
+  if (overlapping.length === 0) {
     if (value === null) {
-      return {
-        text: before + inner + after,
-        from: start,
-        to: start + inner.length,
-      };
+      return { text, from: start, to: end };
     }
-    const newOpen = `<${tagName} ${attrName}="${value}">`;
+    const selected = text.slice(start, end);
+    const openTag = makeOpen(value);
     return {
-      text: before + newOpen + inner + closeTag + after,
-      from: start + newOpen.length,
-      to: start + newOpen.length + inner.length,
+      text: text.slice(0, start) + openTag + selected + closeTag + text.slice(end),
+      from: start + openTag.length,
+      to: end + openTag.length,
     };
   }
 
-  if (value === null) {
+  const first = overlapping[0];
+  const last = overlapping[overlapping.length - 1];
+  const regionFrom = Math.min(start, first.fullFrom);
+  const regionTo = Math.max(end, last.fullTo);
+
+  const leftContent = start > first.contentFrom
+    ? text.slice(first.contentFrom, Math.min(start, first.contentTo))
+    : "";
+  const rightContent = end < last.contentTo
+    ? text.slice(Math.max(end, last.contentFrom), last.contentTo)
+    : "";
+
+  let selectedPlain = "";
+  let cursor = start;
+  for (const span of overlapping) {
+    const tagIntervals: Array<[number, number]> = [
+      [span.fullFrom, span.contentFrom],
+      [span.contentTo, span.fullTo],
+    ];
+    for (const [tagStart, tagEnd] of tagIntervals) {
+      if (tagEnd <= cursor) continue;
+      if (tagStart >= end) break;
+      if (tagStart > cursor) {
+        selectedPlain += text.slice(cursor, Math.min(tagStart, end));
+      }
+      cursor = Math.max(cursor, Math.min(tagEnd, end));
+    }
+  }
+  if (cursor < end) {
+    selectedPlain += text.slice(cursor, end);
+  }
+  if (tagName === "mark") {
+    selectedPlain = selectedPlain.replace(/<\/?mark(?:\s+data-tone="[^"<>]{0,32}")?>/gi, "");
+  }
+
+  if (selectedPlain.length === 0) {
     return { text, from: start, to: end };
   }
 
-  const openTag = `<${tagName} ${attrName}="${value}">`;
+  const beforeRegion = text.slice(0, regionFrom);
+  const afterRegion = text.slice(regionTo);
+
+  if (value === null) {
+    const leftPart = leftContent ? `${makeOpen(first.attrValue)}${leftContent}${closeTag}` : "";
+    const rightPart = rightContent ? `${makeOpen(last.attrValue)}${rightContent}${closeTag}` : "";
+    const replacement = leftPart + selectedPlain + rightPart;
+    const nextFrom = regionFrom + leftPart.length;
+    return {
+      text: beforeRegion + replacement + afterRegion,
+      from: nextFrom,
+      to: nextFrom + selectedPlain.length,
+    };
+  }
+
+  const mergeLeft = leftContent.length > 0 && first.attrValue === value;
+  const mergeRight = rightContent.length > 0 && last.attrValue === value;
+  const openTag = makeOpen(value);
+
+  const leftPart = !mergeLeft && leftContent ? `${makeOpen(first.attrValue)}${leftContent}${closeTag}` : "";
+  const rightPart = !mergeRight && rightContent ? `${makeOpen(last.attrValue)}${rightContent}${closeTag}` : "";
+  const mergedLeftText = mergeLeft ? leftContent : "";
+  const mergedRightText = mergeRight ? rightContent : "";
+
+  const replacement = `${leftPart}${openTag}${mergedLeftText}${selectedPlain}${mergedRightText}${closeTag}${rightPart}`;
+  const nextFrom = regionFrom + leftPart.length + openTag.length + mergedLeftText.length;
+
   return {
-    text: before + openTag + selected + closeTag + after,
-    from: start + openTag.length,
-    to: end + openTag.length,
+    text: beforeRegion + replacement + afterRegion,
+    from: nextFrom,
+    to: nextFrom + selectedPlain.length,
   };
+}
+
+/**
+ * Finds all inline `<mark>` highlight spans in source order, skipping fenced and inline code.
+ */
+export function findInlineHighlightSpans(text: string): InlineHighlightSpan[] {
+  return findHtmlAttributeSpans(text, "mark", "data-tone", { skipCode: true }).map((span) => ({
+    fullFrom: span.fullFrom,
+    fullTo: span.fullTo,
+    contentFrom: span.contentFrom,
+    contentTo: span.contentTo,
+    tone: span.attrValue,
+    innerText: span.innerText,
+  }));
+}
+
+/**
+ * Finds the inline `<mark>` highlight span strictly containing offset `pos` (inside its tags/content,
+ * excluding positions immediately before `<mark` or after `</mark>`).
+ */
+export function findInlineHighlightAt(text: string, pos: number): InlineHighlightSpan | null {
+  if (pos < 0 || pos > text.length) return null;
+  const spans = findInlineHighlightSpans(text);
+  return spans.find((span) => pos > span.fullFrom && pos < span.fullTo) ?? null;
+}
+
+/**
+ * Recolors or removes an existing inline `<mark>` span, returning the updated text and content range.
+ */
+export function updateInlineHighlightSpan(
+  text: string,
+  span: InlineHighlightSpan,
+  nextTone: NoteHighlightValue | null,
+): TextSelectionResult {
+  const fullFrom = Math.max(0, Math.min(span.fullFrom, text.length));
+  const fullTo = Math.max(fullFrom, Math.min(span.fullTo, text.length));
+  const contentFrom = Math.max(fullFrom, Math.min(span.contentFrom, fullTo));
+  const contentTo = Math.max(contentFrom, Math.min(span.contentTo, fullTo));
+  const inner = text.slice(contentFrom, contentTo);
+  if (nextTone === null) {
+    const nextText = text.slice(0, fullFrom) + inner + text.slice(fullTo);
+    return {
+      text: nextText,
+      from: fullFrom,
+      to: fullFrom + inner.length,
+    };
+  }
+  const openTag = `<mark data-tone="${nextTone}">`;
+  const nextText = text.slice(0, fullFrom) + openTag + inner + "</mark>" + text.slice(fullTo);
+  const nextFrom = fullFrom + openTag.length;
+  return {
+    text: nextText,
+    from: nextFrom,
+    to: nextFrom + inner.length,
+  };
+}
+
+/**
+ * Recolors or unwraps the nth inline `<mark>` highlight (0-based in source order, skipping code).
+ */
+export function updateInlineHighlightByOccurrence(
+  text: string,
+  occurrenceIndex: number,
+  nextTone: NoteHighlightValue | null,
+): string {
+  if (!Number.isInteger(occurrenceIndex) || occurrenceIndex < 0) return text;
+  const spans = findInlineHighlightSpans(text);
+  const target = spans[occurrenceIndex];
+  if (!target) return text;
+  return updateInlineHighlightSpan(text, target, nextTone).text;
+}
+
+/**
+ * Replaces the nth inline `<mark>` highlight (including its tags) with `replacement`.
+ */
+export function replaceInlineHighlightByOccurrence(
+  text: string,
+  occurrenceIndex: number,
+  replacement: string,
+): string {
+  if (!Number.isInteger(occurrenceIndex) || occurrenceIndex < 0) return text;
+  const spans = findInlineHighlightSpans(text);
+  const target = spans[occurrenceIndex];
+  if (!target) return text;
+  return text.slice(0, target.fullFrom) + replacement + text.slice(target.fullTo);
 }
 
 /**
@@ -505,7 +965,7 @@ export function wrapTextColor(
   return wrapHtmlAttributeTag(text, from, to, "span", "data-color", tone);
 }
 
-const BLOCK_PREFIX_RE = /^([ \t]*)(?:#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+)?/;
+const BLOCK_PREFIX_RE = /^([ \t]*)(?:#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+|>\s+)?/;
 
 function blockPrefixForKind(kind: BlockTransformKind, lineIndex: number): string {
   switch (kind) {
@@ -523,12 +983,16 @@ function blockPrefixForKind(kind: BlockTransformKind, lineIndex: number): string
       return "- ";
     case "numbered":
       return `${lineIndex + 1}. `;
+    case "quote":
+      return "> ";
+    default:
+      return "";
   }
 }
 
 /**
- * Strips any existing block prefix (`#..###### `, `- [ ] `, `- [x] `, `- `, `1. `)
- * and applies the target block prefix per selected line.
+ * Strips any existing block prefix (`#..###### `, `- [ ] `, `- [x] `, `- `, `1. `, `> `)
+ * and applies the target block prefix or wrapper (`toggle`, `code`, `math`, `toggle_h1..3`).
  */
 export function transformBlockType(
   text: string,
@@ -543,7 +1007,43 @@ export function transformBlockType(
   const nextNewline = text.indexOf("\n", effectiveEnd);
   const blockEnd = nextNewline === -1 ? text.length : nextNewline;
 
-  const lines = text.slice(blockStart, blockEnd).split("\n");
+  const selectedSlice = text.slice(blockStart, blockEnd);
+
+  if (kind === "code" || kind === "math" || kind === "toggle" || kind === "toggle_h1" || kind === "toggle_h2" || kind === "toggle_h3") {
+    const cleanBody = selectedSlice
+      .split("\n")
+      .map((line) => {
+        const m = BLOCK_PREFIX_RE.exec(line);
+        return line.slice(m?.[0].length ?? 0);
+      })
+      .join("\n")
+      .trim();
+    let wrapped: string;
+    if (kind === "code") {
+      wrapped = `\`\`\`\n${cleanBody}\n\`\`\``;
+    } else if (kind === "math") {
+      wrapped = `$$\n${cleanBody}\n$$`;
+    } else {
+      const firstLine = cleanBody.split("\n")[0] || "Toggle";
+      const rest = cleanBody.split("\n").slice(1).join("\n");
+      const summary = kind === "toggle_h1"
+        ? `# ${firstLine}`
+        : kind === "toggle_h2"
+          ? `## ${firstLine}`
+          : kind === "toggle_h3"
+            ? `### ${firstLine}`
+            : firstLine;
+      wrapped = `<details open><summary>${summary}</summary>\n${rest}\n</details>`;
+    }
+    const nextText = text.slice(0, blockStart) + wrapped + text.slice(blockEnd);
+    return {
+      text: nextText,
+      from: blockStart,
+      to: blockStart + wrapped.length,
+    };
+  }
+
+  const lines = selectedSlice.split("\n");
   let cursor = blockStart;
   let deltaForFrom = 0;
   let deltaForTo = 0;
@@ -575,6 +1075,127 @@ export function transformBlockType(
     from: from <= to ? nextFrom : nextTo,
     to: from <= to ? nextTo : nextFrom,
   };
+}
+
+export type MarkdownBlockRange = {
+  from: number;
+  to: number;
+  text: string;
+  startLine: number;
+  endLine: number;
+};
+
+/**
+ * Resolves the logical Markdown block containing `lineNumber1Based` (grouping fenced code,
+ * `$$` math blocks, `<details>...</details>`, and contiguous GFM tables).
+ */
+export function resolveMarkdownBlockAtLine(docText: string, lineNumber1Based: number): MarkdownBlockRange | null {
+  const lines = docText.split("\n");
+  if (lines.length === 0 || lineNumber1Based < 1 || lineNumber1Based > lines.length) return null;
+
+  const lineOffsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    lineOffsets.push(offset);
+    offset += line.length + 1;
+  }
+
+  const makeRange = (startIdx: number, endIdx: number): MarkdownBlockRange => {
+    const from = lineOffsets[startIdx];
+    const to = lineOffsets[endIdx] + lines[endIdx].length;
+    return {
+      from,
+      to,
+      text: docText.slice(from, to),
+      startLine: startIdx + 1,
+      endLine: endIdx + 1,
+    };
+  };
+
+  let idx = 0;
+  while (idx < lines.length) {
+    const trimmed = lines[idx].trim();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      let endIdx = idx;
+      while (endIdx + 1 < lines.length) {
+        endIdx += 1;
+        const closeMatch = /^(`{3,}|~{3,})\s*$/.exec(lines[endIdx].trim());
+        if (closeMatch && closeMatch[1][0] === marker[0] && closeMatch[1].length >= marker.length) {
+          break;
+        }
+      }
+      if (lineNumber1Based >= idx + 1 && lineNumber1Based <= endIdx + 1) {
+        return makeRange(idx, endIdx);
+      }
+      idx = endIdx + 1;
+      continue;
+    }
+
+    if (trimmed === "$$") {
+      let endIdx = idx;
+      while (endIdx + 1 < lines.length) {
+        endIdx += 1;
+        if (lines[endIdx].trim() === "$$") break;
+      }
+      if (lineNumber1Based >= idx + 1 && lineNumber1Based <= endIdx + 1) {
+        return makeRange(idx, endIdx);
+      }
+      idx = endIdx + 1;
+      continue;
+    }
+
+    if (/^<details(?:\s+open)?>/i.test(trimmed) && !/<\/details>\s*$/i.test(trimmed)) {
+      let endIdx = idx;
+      while (endIdx + 1 < lines.length) {
+        endIdx += 1;
+        if (/<\/details>\s*$/i.test(lines[endIdx].trim())) break;
+      }
+      if (lineNumber1Based >= idx + 1 && lineNumber1Based <= endIdx + 1) {
+        return makeRange(idx, endIdx);
+      }
+      idx = endIdx + 1;
+      continue;
+    }
+
+    if (trimmed.startsWith("|") && idx + 1 < lines.length && /^\|?\s*:?-{3,}:?\s*\|/.test(lines[idx + 1].trim())) {
+      let endIdx = idx + 1;
+      while (endIdx + 1 < lines.length && lines[endIdx + 1].trim().startsWith("|")) {
+        endIdx += 1;
+      }
+      if (lineNumber1Based >= idx + 1 && lineNumber1Based <= endIdx + 1) {
+        return makeRange(idx, endIdx);
+      }
+      idx = endIdx + 1;
+      continue;
+    }
+
+    if (lineNumber1Based === idx + 1) {
+      return makeRange(idx, idx);
+    }
+    idx += 1;
+  }
+
+  return null;
+}
+
+export function deleteMarkdownBlock(docText: string, from: number, to: number): string {
+  const safeFrom = Math.max(0, Math.min(from, docText.length));
+  const safeTo = Math.max(safeFrom, Math.min(to, docText.length));
+  if (safeTo < docText.length && docText[safeTo] === "\n") {
+    return docText.slice(0, safeFrom) + docText.slice(safeTo + 1);
+  }
+  if (safeFrom > 0 && docText[safeFrom - 1] === "\n") {
+    return docText.slice(0, safeFrom - 1) + docText.slice(safeTo);
+  }
+  return docText.slice(0, safeFrom) + docText.slice(safeTo);
+}
+
+export function replaceMarkdownBlock(docText: string, from: number, to: number, replacement: string): string {
+  const safeFrom = Math.max(0, Math.min(from, docText.length));
+  const safeTo = Math.max(safeFrom, Math.min(to, docText.length));
+  return docText.slice(0, safeFrom) + replacement + docText.slice(safeTo);
 }
 
 /**

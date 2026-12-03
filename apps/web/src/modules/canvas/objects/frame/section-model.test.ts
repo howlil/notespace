@@ -161,3 +161,49 @@ test("buildWorkspaceOutlineTree groups children under live frames and surfaces u
     ],
   });
 });
+
+test("buildWorkspaceOutlineTree includes native mindmaps in ungrouped with mindmap: prefix", () => {
+  const tree = buildWorkspaceOutlineTree(
+    [],
+    (noteId) => (noteId === "note-src" ? "Research Paper" : undefined),
+    () => undefined,
+    [
+      {
+        id: "mm-1",
+        version: 1,
+        rootId: "r1",
+        x: 0,
+        y: 0,
+        layout: "right",
+        edgeStyle: "bezier",
+        nodes: [{ id: "r1", parentId: null, text: "Architecture Map", order: 0 }],
+      },
+      {
+        id: "mm-2",
+        version: 1,
+        rootId: "r2",
+        x: 200,
+        y: 0,
+        layout: "balanced",
+        edgeStyle: "elbow",
+        nodes: [{ id: "r2", parentId: null, text: "", order: 0 }],
+      },
+      {
+        id: "mm-3",
+        version: 1,
+        rootId: "r3",
+        x: 400,
+        y: 0,
+        layout: "right",
+        edgeStyle: "bezier",
+        nodes: [{ id: "r3", parentId: null, text: "", order: 0, noteId: "note-src" }],
+      },
+    ],
+  );
+
+  assert.deepEqual(tree.ungrouped, [
+    { elementId: "mindmap:mm-1", label: "Architecture Map", kind: "mindmap" },
+    { elementId: "mindmap:mm-2", label: "Mindmap", kind: "mindmap" },
+    { elementId: "mindmap:mm-3", noteId: "note-src", label: "Research Paper", kind: "mindmap" },
+  ]);
+});

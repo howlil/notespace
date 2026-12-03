@@ -14,7 +14,10 @@ import (
 // --- merged from canvas_note_test.go ---
 
 func mdDoc(text string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]string{"type": "markdown", "text": text})
+	raw, err := domain.ConvertMarkdownToDocV2(text)
+	if err != nil {
+		panic(err)
+	}
 	return raw
 }
 
@@ -36,7 +39,7 @@ func TestCanvasNoteCompactModeFollowsCanonicalScene(t *testing.T) {
 		ClientInstanceID:      "compact-instance",
 		ElementID:             "compact-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: compactNoteScene(false)},
 		X:                     40,
 		Y:                     64,
@@ -306,7 +309,7 @@ func TestDeleteEmptyNoteRefusesPlacedOrContentfulNotesAndClearsUndoneOrphans(t *
 		ClientInstanceID:      "empty-instance",
 		ElementID:             "empty-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: noteDeleteScene("empty-element", "empty-note", "empty-instance", false)},
 		X:                     40, Y: 64, Width: 320, Height: 180,
 	})
@@ -349,7 +352,7 @@ func TestDeleteEmptyNoteRefusesPlacedOrContentfulNotesAndClearsUndoneOrphans(t *
 		ClientInstanceID:      "contentful-instance",
 		ElementID:             "contentful-element",
 		ExpectedCanvasVersion: undone.Version,
-		Document:              json.RawMessage(`{"type":"markdown","text":"kept"}`),
+		Document:              mdDoc("kept"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: noteDeleteScene("contentful-element", "contentful-note", "contentful-instance", true)},
 		X:                     40, Y: 64, Width: 320, Height: 180,
 	})
@@ -392,7 +395,7 @@ func TestCanvasNoteTrashLifecycle(t *testing.T) {
 	created, err := store.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID: "trash-request", ClientNoteID: "trash-note", ClientInstanceID: "trash-instance",
 		ElementID: "trash-element", ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document: json.RawMessage(`{"type":"markdown","text":"zebrafinch research"}`),
+		Document: mdDoc("zebrafinch research"),
 		Canvas:   domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: noteDeleteScene("trash-element", "trash-note", "trash-instance", false)},
 		X:        40, Y: 64, Width: 320, Height: 180,
 	})
@@ -668,9 +671,12 @@ func TestNoteHighlightsCRUDAndCascade(t *testing.T) {
 	if textRes.Note.Kind != domain.NoteKindHighlight || textRes.Note.Revision != 1 {
 		t.Fatalf("highlight note = %+v, want kind=highlight revision=1", textRes.Note)
 	}
-	if !strings.Contains(string(textRes.Note.Document), "> Important claim") ||
+	if !domain.IsDocV2(textRes.Note.Document) ||
+		!strings.Contains(string(textRes.Note.Document), `"type":"blockquote"`) ||
+		!strings.Contains(string(textRes.Note.Document), "Important claim") ||
 		!strings.Contains(string(textRes.Note.Document), "Check methodology") ||
-		!strings.Contains(string(textRes.Note.Document), "Source: [Paper Title · p. 3](/cards/"+source.ID+"?page=3&highlightId="+textRes.Highlight.ID+")") {
+		!strings.Contains(string(textRes.Note.Document), `"Paper Title · p. 3"`) ||
+		!strings.Contains(string(textRes.Note.Document), "/cards/"+source.ID+"?page=3&highlightId="+textRes.Highlight.ID) {
 		t.Fatalf("unexpected text highlight document: %s", textRes.Note.Document)
 	}
 
@@ -685,8 +691,11 @@ func TestNoteHighlightsCRUDAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNoteHighlight area: %v", err)
 	}
-	if !strings.Contains(string(areaRes.Note.Document), "![Area highlight](/api/notes/src/assets/crop.png)") ||
-		!strings.Contains(string(areaRes.Note.Document), "Source: [Paper Title · p. 1](/cards/"+source.ID+"?page=1&highlightId="+areaRes.Highlight.ID+")") {
+	if !domain.IsDocV2(areaRes.Note.Document) ||
+		!strings.Contains(string(areaRes.Note.Document), `"type":"imageBlock"`) ||
+		!strings.Contains(string(areaRes.Note.Document), `"/api/notes/src/assets/crop.png"`) ||
+		!strings.Contains(string(areaRes.Note.Document), `"Paper Title · p. 1"`) ||
+		!strings.Contains(string(areaRes.Note.Document), "/cards/"+source.ID+"?page=1&highlightId="+areaRes.Highlight.ID) {
 		t.Fatalf("unexpected area highlight document: %s", areaRes.Note.Document)
 	}
 
@@ -700,7 +709,8 @@ func TestNoteHighlightsCRUDAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNoteHighlight timestamp: %v", err)
 	}
-	if !strings.Contains(string(tsRes.Note.Document), "Source: [Paper Title](/cards/"+source.ID+"?t=42.5&highlightId="+tsRes.Highlight.ID+")") {
+	if !domain.IsDocV2(tsRes.Note.Document) ||
+		!strings.Contains(string(tsRes.Note.Document), "/cards/"+source.ID+"?t=42.5&highlightId="+tsRes.Highlight.ID) {
 		t.Fatalf("unexpected timestamp highlight document: %s", tsRes.Note.Document)
 	}
 
@@ -708,7 +718,7 @@ func TestNoteHighlightsCRUDAndCascade(t *testing.T) {
 	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{Kind: "bogus"}); !errors.Is(err, domain.ErrNoteInvalid) {
 		t.Fatalf("invalid kind err = %v, want ErrNoteInvalid", err)
 	}
-	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{Kind: "text", Color: "red"}); !errors.Is(err, domain.ErrNoteInvalid) {
+	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{Kind: "text", Color: "crimson"}); !errors.Is(err, domain.ErrNoteInvalid) {
 		t.Fatalf("invalid color err = %v, want ErrNoteInvalid", err)
 	}
 	if _, err := store.CreateNoteHighlight(ctx, source.ID, domain.CreateNoteHighlightRequest{
@@ -799,7 +809,7 @@ func TestUpdateNoteHighlight(t *testing.T) {
 		t.Fatalf("CreateNoteHighlight: %v", err)
 	}
 	wantLink := "/cards/" + source.ID + "?page=4&highlightId=" + created.Highlight.ID
-	if !strings.Contains(string(created.Note.Document), "Source: [PDF Manual · p. 4]("+wantLink+")") {
+	if !strings.Contains(string(created.Note.Document), `"PDF Manual · p. 4"`) || !strings.Contains(string(created.Note.Document), wantLink) {
 		t.Fatalf("highlight document missing deep link %q: %s", wantLink, created.Note.Document)
 	}
 
@@ -811,8 +821,8 @@ func TestUpdateNoteHighlight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateNoteHighlight page 0: %v", err)
 	}
-	wantZeroLink := "Source: [PDF Manual](/cards/" + source.ID + "?page=0&highlightId=" + pageZero.Highlight.ID + ")"
-	if !strings.Contains(string(pageZero.Note.Document), wantZeroLink) {
+	wantZeroLink := "/cards/" + source.ID + "?page=0&highlightId=" + pageZero.Highlight.ID
+	if !strings.Contains(string(pageZero.Note.Document), `"PDF Manual"`) || strings.Contains(string(pageZero.Note.Document), "p. 0") || !strings.Contains(string(pageZero.Note.Document), wantZeroLink) {
 		t.Fatalf("page 0 highlight document missing %q: %s", wantZeroLink, pageZero.Note.Document)
 	}
 
@@ -854,7 +864,7 @@ func TestUpdateNoteHighlight(t *testing.T) {
 	}
 
 	// Invalid color
-	if _, err := store.UpdateNoteHighlight(ctx, source.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: "red"}); !errors.Is(err, domain.ErrNoteInvalid) {
+	if _, err := store.UpdateNoteHighlight(ctx, source.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: "crimson"}); !errors.Is(err, domain.ErrNoteInvalid) {
 		t.Fatalf("invalid color err = %v, want ErrNoteInvalid", err)
 	}
 	if _, err := store.UpdateNoteHighlight(ctx, source.ID, created.Highlight.ID, domain.UpdateNoteHighlightRequest{Color: ""}); !errors.Is(err, domain.ErrNoteInvalid) {

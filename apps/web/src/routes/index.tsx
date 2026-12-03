@@ -1,4 +1,4 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, isRedirect, redirect } from "@tanstack/react-router";
 import { UNCATEGORIZED_CATEGORY_ID } from "../entities/workspace";
 import { notifyLibraryChanged } from "../platform/api/library-invalidation";
 import { createWorkspace, resolveLegacyCategory } from "../platform/api/workspace-api";
@@ -31,7 +31,7 @@ export const Route = createFileRoute("/")({
           });
         }
       } catch (err) {
-        if (err && typeof err === "object" && "to" in err) throw err;
+        if (isRedirect(err)) throw err;
       }
       throw redirect({ to: "/", search: {}, replace: true });
     }

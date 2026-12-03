@@ -29,7 +29,13 @@ test("critical: latest Library scope selection wins over stale responses", async
         clientInstanceId: `inst-p-${suffix}`,
         elementId: `el-p-${suffix}`,
         expectedCanvasVersion: ws.canvasVersion,
-        document: { type: "markdown", text: `# ${placedTitle}` },
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            { type: "heading", attrs: { blockId: `hp-${suffix}`, level: 1 }, content: [{ type: "text", text: placedTitle }] },
+          ],
+        },
         canvas: {
           format: "excalidraw",
           version: 1,
@@ -84,7 +90,13 @@ test("critical: latest Library scope selection wins over stale responses", async
         clientInstanceId: `inst-u-${suffix}`,
         elementId: `el-u-${suffix}`,
         expectedCanvasVersion: tempWs.canvasVersion,
-        document: { type: "markdown", text: `# ${unplacedTitle}` },
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            { type: "heading", attrs: { blockId: `hu-${suffix}`, level: 1 }, content: [{ type: "text", text: unplacedTitle }] },
+          ],
+        },
         canvas: {
           format: "excalidraw",
           version: 1,

@@ -1,6 +1,7 @@
 import {
   CaptureUpdateAction,
   getCommonBounds,
+  newElementWith,
   reconcileElements,
   sceneCoordsToViewportCoords,
 } from "@excalidraw/excalidraw";
@@ -13,6 +14,12 @@ import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/ty
 import { useCallback, useEffect, type MutableRefObject, type RefObject } from "react";
 import type { Snapshot } from "../../../entities/workspace";
 import { duplicatedNoteInstanceIds } from "../../../entities/note";
+import {
+  NATIVE_MINDMAP_STORAGE_KEY,
+  migrateLegacyExcalidrawMindmaps,
+  parseNativeMindmaps,
+  type NativeMindmap,
+} from "../../mindmap";
 import type { CanvasContextualAnchor } from "../chrome/CanvasBottomChrome";
 import {
   DIAGRAM_DATA_KEY,
@@ -24,6 +31,7 @@ import {
   type StructuredDiagram,
 } from "../objects/diagram/model/diagram";
 import { isDiagramNodeRenderGroupId } from "../objects/diagram/palette/eraser-icons";
+import { pruneBoundElements, releaseArrowBindings } from "../objects/note-card/model/note-connectors";
 import type { CanvasController } from "./canvas-controller";
 import { CANVAS_RESIZE_ADAPTERS } from "./canvas-object-registry";
 import {
@@ -36,6 +44,49 @@ import {
 } from "./canvas-scene-state";
 import { mergeDiagramHistory, mergeDiagramSets } from "./canvas-state";
 import { useCanvasPeerChannel } from "./sync/use-canvas-peer-channel";
+
+export function stripMigratedMindmapElements(
+  elements: readonly OrderedExcalidrawElement[],
+  migratedElementIds: ReadonlySet<string>,
+): OrderedExcalidrawElement[] {
+  if (migratedElementIds.size === 0) return [...elements];
+  let surviving = elements.filter((element) => !migratedElementIds.has(element.id));
+  for (const removedId of migratedElementIds) {
+    surviving = releaseArrowBindings(
+      surviving,
+      removedId,
+      (element, patch) => ("startBinding" in element ? newElementWith(element, patch) : element),
+    ) as OrderedExcalidrawElement[];
+  }
+  return pruneBoundElements(
+    surviving,
+    migratedElementIds,
+    (element, patch) => newElementWith(element, patch),
+  ) as OrderedExcalidrawElement[];
+}
+
+function mergeNativeMindmaps(
+  local: readonly NativeMindmap[],
+  remote: readonly NativeMindmap[],
+): NativeMindmap[] {
+  const merged = new Map<string, NativeMindmap>();
+  for (const mindmap of local) {
+    merged.set(mindmap.id, mindmap);
+  }
+  for (const mindmap of remote) {
+    const existing = merged.get(mindmap.id);
+    if (!existing) {
+      merged.set(mindmap.id, mindmap);
+      continue;
+    }
+    const existingUpdatedAt = existing.updatedAt ?? 0;
+    const remoteUpdatedAt = mindmap.updatedAt ?? 0;
+    if (remoteUpdatedAt >= existingUpdatedAt) {
+      merged.set(mindmap.id, mindmap);
+    }
+  }
+  return Array.from(merged.values());
+}
 
 type CanvasInteractionState = AppState & {
   selectedElementsAreBeingDragged?: boolean;
@@ -90,9 +141,12 @@ export function useCanvasExcalidrawBridge({
   lastExternalSceneRef,
   diagramsRef,
   diagramHistoryRef,
+  mindmapsRef,
+  pendingInitialMigrationRef,
   nativeNoteCopiesRef,
   updateDiagramState,
   updateDiagramSelection,
+  updateMindmapState,
   setLastDiagramId,
   syncFlowchartSelection,
   restoreLocalFiles,
@@ -114,9 +168,12 @@ export function useCanvasExcalidrawBridge({
   lastExternalSceneRef: MutableRefObject<string>;
   diagramsRef: MutableRefObject<StructuredDiagram[]>;
   diagramHistoryRef: MutableRefObject<StructuredDiagram[]>;
+  mindmapsRef: MutableRefObject<NativeMindmap[]>;
+  pendingInitialMigrationRef?: MutableRefObject<boolean>;
   nativeNoteCopiesRef: MutableRefObject<((elements: readonly OrderedExcalidrawElement[], state: AppState, copyIds: string[]) => void) | null>;
   updateDiagramState: (next: StructuredDiagram[]) => void;
   updateDiagramSelection: (next: DiagramSelection) => void;
+  updateMindmapState: (next: NativeMindmap[]) => void;
   setLastDiagramId: (id: string | null) => void;
   syncFlowchartSelection: (elements: readonly OrderedExcalidrawElement[], state: AppState, selectedIds: readonly string[], singleNodeId: string | null) => void;
   restoreLocalFiles: (api: ExcalidrawImperativeAPI) => Promise<void>;
@@ -176,11 +233,22 @@ export function useCanvasExcalidrawBridge({
       ? snapshot.data.elements as OrderedExcalidrawElement[]
       : [];
     const localElements = value.getSceneElementsIncludingDeleted();
-    const mergedElements = reconcileElements(
+    const reconciledElements = reconcileElements(
       localElements,
       remoteElements as Parameters<typeof reconcileElements>[1],
       value.getAppState(),
     );
+
+    const remoteMindmaps = parseNativeMindmaps(snapshot.data[NATIVE_MINDMAP_STORAGE_KEY]);
+    const mergedMindmaps = mergeNativeMindmaps(mindmapsRef.current, remoteMindmaps);
+    const migration = migrateLegacyExcalidrawMindmaps(
+      reconciledElements as unknown as readonly Record<string, unknown>[],
+      mergedMindmaps,
+    );
+    const mergedElements = migration.migratedElementIds.size > 0
+      ? stripMigratedMindmapElements(reconciledElements, migration.migratedElementIds)
+      : reconciledElements;
+    const nextMindmaps = migration.mindmaps;
 
     const localAppState = persistedAppState(value.getAppState());
     const seedDiagrams = mergeDiagramSets(diagramsRef.current, readStructuredDiagrams(snapshot.data));
@@ -191,6 +259,7 @@ export function useCanvasExcalidrawBridge({
       appState: localAppState,
       files: {},
       [DIAGRAM_DATA_KEY]: nextDiagrams,
+      [NATIVE_MINDMAP_STORAGE_KEY]: nextMindmaps,
     };
     const serialized = JSON.stringify(data);
     if (serialized === lastRef.current) return;
@@ -198,11 +267,13 @@ export function useCanvasExcalidrawBridge({
     lastRef.current = serialized;
     lastExternalSceneRef.current = serialized;
     updateDiagramState(nextDiagrams);
+    mindmapsRef.current = nextMindmaps;
+    updateMindmapState(nextMindmaps);
     setLastDiagramId(nextDiagrams.at(-1)?.id ?? null);
     codeGeometryRef.current = captureObjectGeometryMap(mergedElements, CANVAS_RESIZE_ADAPTERS);
     expectedAutoFitHeightRef.current.clear();
     controller.setScene({
-      hasElements: mergedElements.some((element) => !element.isDeleted),
+      hasElements: mergedElements.some((element) => !element.isDeleted) || nextMindmaps.length > 0,
       overlayElements: codeOverlayElements(mergedElements, CANVAS_RESIZE_ADAPTERS),
     });
 
@@ -217,19 +288,28 @@ export function useCanvasExcalidrawBridge({
     expectedAutoFitHeightRef,
     lastExternalSceneRef,
     lastRef,
+    mindmapsRef,
     onChange,
     setLastDiagramId,
     updateDiagramState,
+    updateMindmapState,
   ]);
 
   const publishPeerSnapshot = useCanvasPeerChannel(workspaceId, handlePeerSnapshot);
 
-  const emitSnapshot = useCallback((elements: readonly OrderedExcalidrawElement[], state: AppState, nextDiagrams: readonly StructuredDiagram[]) => {
+  const emitSnapshot = useCallback((
+    elements: readonly OrderedExcalidrawElement[],
+    state: AppState,
+    nextDiagrams: readonly StructuredDiagram[],
+    nextMindmaps?: readonly NativeMindmap[],
+  ) => {
+    const effectiveMindmaps = nextMindmaps ?? mindmapsRef.current;
     const data = {
       elements,
       appState: persistedAppState(state),
       files: {},
       [DIAGRAM_DATA_KEY]: nextDiagrams,
+      [NATIVE_MINDMAP_STORAGE_KEY]: effectiveMindmaps,
     };
     const snapshot: Snapshot = { format: "excalidraw", version: 1, data };
     const serialized = JSON.stringify(data);
@@ -237,26 +317,45 @@ export function useCanvasExcalidrawBridge({
     lastExternalSceneRef.current = serialized;
     onChange(snapshot);
     publishPeerSnapshot(snapshot);
-  }, [lastExternalSceneRef, lastRef, onChange, publishPeerSnapshot]);
+  }, [lastExternalSceneRef, lastRef, mindmapsRef, onChange, publishPeerSnapshot]);
 
   useEffect(() => {
     if (!apiRef.current) return;
     const signature = sceneSignature(initial.data);
     if (signature === lastExternalSceneRef.current) return;
-    const elements = Array.isArray(initial.data.elements) ? initial.data.elements as OrderedExcalidrawElement[] : [];
+    const rawElements = Array.isArray(initial.data.elements)
+      ? initial.data.elements as OrderedExcalidrawElement[]
+      : [];
+    const parsedMindmaps = parseNativeMindmaps(initial.data[NATIVE_MINDMAP_STORAGE_KEY]);
+    const migration = migrateLegacyExcalidrawMindmaps(
+      rawElements as unknown as readonly Record<string, unknown>[],
+      parsedMindmaps,
+    );
+    const didMigrate = migration.migratedCount > 0 || migration.migratedElementIds.size > 0;
+    const elements = didMigrate
+      ? stripMigratedMindmapElements(rawElements, migration.migratedElementIds)
+      : rawElements;
+    const nextMindmaps = migration.mindmaps;
     const nextDiagrams = readStructuredDiagrams(initial.data);
+
     diagramHistoryRef.current = nextDiagrams;
     updateDiagramState(nextDiagrams);
+    mindmapsRef.current = nextMindmaps;
+    updateMindmapState(nextMindmaps);
     setLastDiagramId(nextDiagrams.at(-1)?.id ?? null);
     codeGeometryRef.current = captureObjectGeometryMap(elements, CANVAS_RESIZE_ADAPTERS);
     expectedAutoFitHeightRef.current.clear();
     controller.setScene({
       elements,
       overlayElements: codeOverlayElements(elements, CANVAS_RESIZE_ADAPTERS),
-      hasElements: elements.length > 0,
+      hasElements: elements.some((element) => !element.isDeleted) || nextMindmaps.length > 0,
     });
     apiRef.current.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
-    lastExternalSceneRef.current = signature;
+    if (didMigrate) {
+      emitSnapshot(elements, apiRef.current.getAppState(), nextDiagrams, nextMindmaps);
+    } else {
+      lastExternalSceneRef.current = signature;
+    }
     void restoreLocalFiles(apiRef.current).catch((error: unknown) => {
       reportCanvasAssetError(error instanceof Error ? error.message : "Could not load Canvas images.");
     });
@@ -265,13 +364,16 @@ export function useCanvasExcalidrawBridge({
     codeGeometryRef,
     controller,
     diagramHistoryRef,
+    emitSnapshot,
     expectedAutoFitHeightRef,
     initial,
     lastExternalSceneRef,
+    mindmapsRef,
     reportCanvasAssetError,
     restoreLocalFiles,
     setLastDiagramId,
     updateDiagramState,
+    updateMindmapState,
   ]);
 
   const changed = useCallback((elements: readonly OrderedExcalidrawElement[], state: AppState, files: BinaryFiles) => {
@@ -333,7 +435,7 @@ export function useCanvasExcalidrawBridge({
     controller.setScene({
       elements: sameElementVersions(currentScene.elements, authoredElements) ? currentScene.elements : authoredElements,
       overlayElements: sameElementVersions(currentScene.overlayElements, nextCodeElements) ? currentScene.overlayElements : nextCodeElements,
-      hasElements: hasLiveElements,
+      hasElements: hasLiveElements || mindmapsRef.current.length > 0,
       activeTool: state.activeTool.type,
       gridModeEnabled: state.gridModeEnabled,
       objectsSnapModeEnabled: state.objectsSnapModeEnabled,
@@ -371,6 +473,7 @@ export function useCanvasExcalidrawBridge({
       appState: persistedAppState(state),
       files: {},
       [DIAGRAM_DATA_KEY]: nextDiagrams,
+      [NATIVE_MINDMAP_STORAGE_KEY]: mindmapsRef.current,
     };
     const referencedFileIds = authoredElements.flatMap((element) =>
       !element.isDeleted && "fileId" in element && element.fileId ? [String(element.fileId)] : []);
@@ -393,6 +496,7 @@ export function useCanvasExcalidrawBridge({
     expectedAutoFitHeightRef,
     lastExternalSceneRef,
     lastRef,
+    mindmapsRef,
     nativeNoteCopiesRef,
     onChange,
     persistCanvasFiles,
@@ -408,16 +512,46 @@ export function useCanvasExcalidrawBridge({
     setCanvasApi(value);
     const state = value.getAppState();
     controller.setViewport({ zoom: state.zoom.value, scrollX: state.scrollX, scrollY: state.scrollY });
-    const initializedElements = value.getSceneElementsIncludingDeleted();
+    const rawElements = value.getSceneElementsIncludingDeleted();
+    const migration = migrateLegacyExcalidrawMindmaps(
+      rawElements as unknown as readonly Record<string, unknown>[],
+      mindmapsRef.current,
+    );
+    const didMigrateOnInit = migration.migratedCount > 0 || migration.migratedElementIds.size > 0;
+    const initializedElements = didMigrateOnInit
+      ? stripMigratedMindmapElements(rawElements, migration.migratedElementIds)
+      : rawElements;
+    if (didMigrateOnInit) {
+      mindmapsRef.current = migration.mindmaps;
+      updateMindmapState(migration.mindmaps);
+      value.updateScene({ elements: initializedElements, captureUpdate: CaptureUpdateAction.NEVER });
+    }
     codeGeometryRef.current = captureObjectGeometryMap(initializedElements, CANVAS_RESIZE_ADAPTERS);
     controller.setScene({
       elements: initializedElements,
       overlayElements: codeOverlayElements(initializedElements, CANVAS_RESIZE_ADAPTERS),
+      hasElements: initializedElements.some((element) => !element.isDeleted) || mindmapsRef.current.length > 0,
       gridModeEnabled: state.gridModeEnabled,
       objectsSnapModeEnabled: state.objectsSnapModeEnabled,
     });
+    const hadPendingInitialMigration = Boolean(pendingInitialMigrationRef?.current);
+    if (pendingInitialMigrationRef) pendingInitialMigrationRef.current = false;
+    if (didMigrateOnInit || hadPendingInitialMigration) {
+      emitSnapshot(initializedElements, state, diagramsRef.current, mindmapsRef.current);
+    }
     void restoreLocalFiles(value);
-  }, [apiRef, codeGeometryRef, controller, restoreLocalFiles, setCanvasApi]);
+  }, [
+    apiRef,
+    codeGeometryRef,
+    controller,
+    diagramsRef,
+    emitSnapshot,
+    mindmapsRef,
+    pendingInitialMigrationRef,
+    restoreLocalFiles,
+    setCanvasApi,
+    updateMindmapState,
+  ]);
 
   return { onInitialize, changed, emitSnapshot, publishPeerSnapshot };
 }

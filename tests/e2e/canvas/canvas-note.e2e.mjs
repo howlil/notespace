@@ -25,6 +25,15 @@ async function waitSaved() {
   }
 }
 
+function findBlocksByType(blocks, type) {
+  const out = [];
+  for (const block of blocks ?? []) {
+    if (block?.type === type) out.push(block);
+    if (Array.isArray(block?.content)) out.push(...findBlocksByType(block.content, type));
+  }
+  return out;
+}
+
 before(start);
 after(stop);
 
@@ -37,7 +46,7 @@ test("critical: blank Canvas Note stays blank after exiting edit", { timeout: 18
     await click(noteTool);
 
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await visible(card);
     await visible(editor);
     await expectFocused(editor);
@@ -58,14 +67,13 @@ test("critical: Note creates one focused pure card and survives reload", { timeo
     await click(noteTool);
 
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await visible(card);
     await visible(editor);
     await expectFocused(editor);
     const heading = "Canvas-native Markdown";
-    const authoredText = `# ${heading}\n\n- [x] Source survives reload`;
     await typeText(`# ${heading}`);
-    await visible(`${editor} .note-md-heading-1`);
+    await visible(`${editor} h1`);
     await press("Enter");
     await press("Enter");
     await typeText("- [x] Source survives reload");
@@ -76,7 +84,13 @@ test("critical: Note creates one focused pure card and survives reload", { timeo
     assert.ok(noteElement, "Canvas stores exactly one live Note reference");
     const noteId = noteElement.customData.notespaceNote.noteId;
     const current = await api(`/api/notes/${noteId}`);
-    assert.deepEqual(current.document, { type: "markdown", text: authoredText });
+    assert.equal(current.document.type, "doc");
+    assert.equal(current.document.version, 2);
+    assert.match(JSON.stringify(current.document), new RegExp(heading));
+    assert.ok(
+      findBlocksByType(current.document.content, "taskItem").some((item) => item.attrs?.checked === true),
+      "Checked task item is persisted in Canonical Doc JSON v2",
+    );
 
     await press("Escape");
     await expectCount(editor, 0);
@@ -90,7 +104,7 @@ test("critical: Note creates one focused pure card and survives reload", { timeo
     await containsText(`${card} h1`, heading);
     await visible(`${card} [data-type="taskItem"][data-checked="true"]`);
     const preview = await api(`/api/notes/${noteId}`);
-    assert.deepEqual(preview.document, { type: "markdown", text: authoredText });
+    assert.deepEqual(preview.document, current.document);
     const cardBounds = await visualBox(card);
     assert.ok(cardBounds.width >= 160 && cardBounds.height >= 48, "Note remains a valid visible Canvas instance");
   } finally {
@@ -136,7 +150,7 @@ async function createNoteOnCanvas(workspaceId) {
   const noteTool = '[role="toolbar"][aria-label="Canvas tools"] button[aria-label="Note"]';
   await visible(noteTool);
   await click(noteTool);
-  await visible('[data-note-editing="true"] .cm-content');
+  await visible('[data-note-editing="true"] .ProseMirror');
   await waitSaved();
   const elementId = await execute(() => document.querySelector('[data-note-editing="true"]').getAttribute("data-note-element"));
   const stored = await api(`/api/workspaces/${workspaceId}`);
@@ -151,7 +165,7 @@ test("critical: failed Note save keeps the draft and the retry persists it", { t
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const draft = "draft kept through a failed save";
     fault = await injectFault({ method: "PUT", path: `/api/notes/${noteId}`, times: 1,
       respond: () => ({ status: 503, body: JSON.stringify({ error: "Note save failure" }) }) });
@@ -176,7 +190,7 @@ test("critical: undo removes a just-created Note instance and keeps no orphan re
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     await press("Control+z");
     await expectCount("[data-note-element]", 0);
     await waitSaved();
@@ -196,7 +210,7 @@ test("critical: undo reverts a typed Note edit and the saved Note follows", { ti
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     await expectFocused(editor);
     const typed = "undo target text";
     await fill(editor, typed);
@@ -216,9 +230,9 @@ test("critical: checklist state persists after reload", { timeout: 180_000 }, as
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await expectFocused(editor);
-    await fill(editor, "- [ ] buy milk");
+    await typeText("- [ ] buy milk");
     await waitSaved();
     await press("Escape");
     await expectCount(editor, 0);
@@ -228,7 +242,13 @@ test("critical: checklist state persists after reload", { timeout: 180_000 }, as
     await openWorkspace(workspace.id);
     await visible(card);
     await expectCount(`${card} [data-type="taskItem"][data-checked="true"]`, 1);
-    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, { type: "markdown", text: "- [x] buy milk" }, "checked state is saved in the Markdown source");
+    const savedDoc = (await api(`/api/notes/${noteId}`)).document;
+    assert.equal(savedDoc.type, "doc");
+    assert.equal(savedDoc.version, 2);
+    const tasks = findBlocksByType(savedDoc.content, "taskItem");
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].attrs?.checked, true, "checked state is saved in the Canonical Doc JSON v2 document");
+    assert.match(JSON.stringify(tasks[0]), /buy milk/);
   } finally {
     await cleanupWorkspace(workspace.id);
   }
@@ -239,7 +259,7 @@ test("critical: Note edits flush before leaving the Canvas", { timeout: 180_000 
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const typed = "typed right before leaving the canvas";
     await fill(editor, typed);
     await click(role("link", "Notespace home", { exact: true }));
@@ -256,7 +276,7 @@ test("critical: Note 409 conflict surfaces Recover and rebases the local draft o
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const draft = "draft that hit a revision conflict";
     fault = await injectFault({ method: "PUT", path: `/api/notes/${noteId}`, times: 1,
       respond: () => ({ status: 409, body: JSON.stringify({ error: "Note revision conflict" }) }) });
@@ -279,7 +299,7 @@ test("critical: Note rate-limited save (429) is a recoverable failure with Retry
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     fault = await injectFault({ method: "PUT", path: `/api/notes/${noteId}`, times: 1,
       respond: () => ({ status: 429, body: JSON.stringify({ error: "Too many Note writes" }) }) });
     await fill(editor, "rate limited draft");
@@ -302,10 +322,10 @@ test("critical: Note moves and resizes at a non-default zoom and keeps its conte
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
     const text = "zoomed note keeps its text";
-    await fill(`${card} .cm-content`, text);
+    await fill(`${card} .ProseMirror`, text);
     await waitSaved();
     await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
     await zoomInCanvas(2);
     const storedGeometry = async () => {
       const stored = await api(`/api/workspaces/${workspace.id}`);
@@ -346,7 +366,7 @@ test("critical: multi-selected Notes stay intact and removing instances keeps ca
   const workspace = await createWorkspace(`Canvas Note ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const texts = ["first multi-select note", "second multi-select note"];
     const noteTool = '[role="toolbar"][aria-label="Canvas tools"] button[aria-label="Note"]';
     for (const text of texts) {
@@ -392,14 +412,37 @@ test("Note read view renders Markdown semantics and scales as one surface with z
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
     await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
     const stored = await api(`/api/workspaces/${workspace.id}`);
     const carrier = (stored.canvas.data.elements ?? []).find((candidate) => !candidate.isDeleted && candidate.customData?.notespaceNote);
     assert.equal(carrier.opacity, 0, "The scene carrier is invisible; the card surface is drawn with theme tokens");
 
     const current = await api(`/api/notes/${noteId}`);
-    const text = "## Rich heading\n\n- first item\n- second item\n\n**bold** [external](https://example.com/docs)";
-    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    const richDoc = {
+      type: "doc",
+      version: 2,
+      content: [
+        { type: "heading", attrs: { blockId: "h-rich", level: 2 }, content: [{ type: "text", text: "Rich heading" }] },
+        {
+          type: "bulletList",
+          attrs: { blockId: "ul-rich" },
+          content: [
+            { type: "listItem", attrs: { blockId: "li-1" }, content: [{ type: "paragraph", attrs: { blockId: "p-li1" }, content: [{ type: "text", text: "first item" }] }] },
+            { type: "listItem", attrs: { blockId: "li-2" }, content: [{ type: "paragraph", attrs: { blockId: "p-li2" }, content: [{ type: "text", text: "second item" }] }] },
+          ],
+        },
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-rich" },
+          content: [
+            { type: "text", text: "bold", marks: [{ type: "bold" }] },
+            { type: "text", text: " " },
+            { type: "text", text: "external", marks: [{ type: "link", attrs: { href: "https://example.com/docs" } }] },
+          ],
+        },
+      ],
+    };
+    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: richDoc, expectedRevision: current.revision } });
 
     await openWorkspace(workspace.id);
     await visible(`${card} [data-note-read-view] h2`);
@@ -407,7 +450,7 @@ test("Note read view renders Markdown semantics and scales as one surface with z
     await expectCount(`${card} ul li`, 2);
     await expectCount(`${card} strong`, 1);
     await expectCount(`${card} a[href="https://example.com/docs"][target="_blank"][rel~="noopener"]`, 1);
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
 
     const proportions = () => execute((selector) => {
       const surface = document.querySelector(selector);
@@ -425,25 +468,37 @@ test("Note read view renders Markdown semantics and scales as one surface with z
   }
 });
 
-test("critical: typed Markdown source survives save and reload exactly", { timeout: 180_000 }, async () => {
+test("critical: typed block document survives save and reload intact", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Note ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
-    const source = "## Plan\n- first\n- second\n\nclosing paragraph\n\n```js\nconst small = 1 < 2;\n```";
+    const editor = `${card} .ProseMirror`;
     await expectFocused(editor);
-    await fill(editor, source);
+    await typeText("## Plan");
+    await press("Enter");
+    await typeText("- first");
+    await press("Enter");
+    await typeText("second");
+    await press("Enter");
+    await press("Enter");
+    await typeText("closing paragraph");
+    await press("Enter");
+    await typeText("```js ");
+    await typeText("const small = 1 < 2;");
     await waitSaved();
-    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, { type: "markdown", text: source }, "Saved text equals what was typed");
+    const saved = await api(`/api/notes/${noteId}`);
+    assert.equal(saved.document.type, "doc");
+    assert.equal(saved.document.version, 2);
+    assert.match(JSON.stringify(saved.document), /const small = 1 < 2;/);
 
     await press("Escape");
     await openWorkspace(workspace.id);
     await visible(`${card} [data-note-read-view] h2`);
     await expectCount(`${card} ul li`, 2);
     await containsText(`${card} pre code`, "const small = 1 < 2;");
-    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, { type: "markdown", text: source }, "Reload does not rewrite the source");
+    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, saved.document, "Reload does not rewrite the Canonical Doc JSON v2 document");
   } finally {
     await cleanupWorkspace(workspace.id);
   }
@@ -455,15 +510,15 @@ test("critical: duplicating a Note creates a new Note with the same content", { 
     await openWorkspace(workspace.id);
     const sourceId = await createNoteOnCanvas(workspace.id);
     const text = "duplicate source keeps its text";
-    await fill("[data-note-element] .cm-content", text);
+    await fill("[data-note-element] .ProseMirror", text);
     await waitSaved();
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     await press("Enter");
-    await visible("[data-note-element] .cm-content");
+    await visible("[data-note-element] .ProseMirror");
     await expectCount(role("menu", "Object context menu"), 0);
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     const menu = await openNoteMenu();
     await expectCount(role("button", "AI writing"), 0);
     await expectCount(role("button", "Import .md"), 0);
@@ -477,7 +532,7 @@ test("critical: duplicating a Note creates a new Note with the same content", { 
     const source = await api(`/api/notes/${sourceId}`);
     assert.match(JSON.stringify(source.document), new RegExp(text), "Editing the copy later must not change the source; the source still has its text");
 
-    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu() }));
+    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu('[data-note-selected="true"]') }));
     await waitFor(async () => (await canvasNoteIds(workspace.id)).length === 1, "Remove instance removes the selected card from Canvas");
     await containsText('[aria-label="Notifications"]', "Note removed from Canvas. The Note itself remains.");
     await click(role("button", "Undo", { scope: role("region", "Notifications") }));
@@ -493,10 +548,10 @@ test("critical: native Ctrl+D copy of a Note card gets its own Note and never sh
     await openWorkspace(workspace.id);
     const sourceId = await createNoteOnCanvas(workspace.id);
     const text = "native copy keeps the same text";
-    await fill("[data-note-element] .cm-content", text);
+    await fill("[data-note-element] .ProseMirror", text);
     await waitSaved();
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     const point = await execute(() => {
       const rect = document.querySelector("[data-note-element]").getBoundingClientRect();
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -523,7 +578,7 @@ test("cross-workspace linked Note instances share canonical content and keep ins
   try {
     await openWorkspace(workspaceA.id);
     const noteId = await createNoteOnCanvas(workspaceA.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const initialHeadline = `${token} alpha headline`;
     await fill(editor, initialHeadline);
     await waitSaved();
@@ -555,7 +610,7 @@ test("cross-workspace linked Note instances share canonical content and keep ins
     await visible(editor);
     await press("Escape");
     await expectCount(editor, 0);
-    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu() }));
+    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu('[data-note-selected="true"]') }));
     await waitFor(async () => (await canvasNoteIds(workspaceB.id)).length === 0, "Workspace B removes only its linked instance");
 
     const note = await api(`/api/notes/${noteId}`);
@@ -571,10 +626,23 @@ test("embedded Note opens its target through SPA navigation and renders missing 
   const token = `Embed${Date.now()}`;
   const workspaceA = await createWorkspace(`Embed Target ${token}`);
   const workspaceB = await createWorkspace(`Embed Host ${token}`);
-  const editor = "[data-note-element] .cm-content";
-  const putHost = async (hostId, text) => {
+  const editor = "[data-note-element] .ProseMirror";
+  const putHost = async (hostId, targetNoteId, label) => {
     const current = await api(`/api/notes/${hostId}`);
-    await api(`/api/notes/${hostId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    await api(`/api/notes/${hostId}`, {
+      method: "PUT",
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            { type: "paragraph", attrs: { blockId: "p-host" }, content: [{ type: "text", text: "Host note" }] },
+            { type: "embedBlock", attrs: { blockId: "emb-1", targetType: "note", targetNoteId, label } },
+          ],
+        },
+        expectedRevision: current.revision,
+      },
+    });
   };
   try {
     await openWorkspace(workspaceA.id);
@@ -591,34 +659,34 @@ test("embedded Note opens its target through SPA navigation and renders missing 
     await waitSaved();
     await press("Escape");
     await expectCount(editor, 0);
-    await putHost(hostId, `Host note\n\n![Embedded](/workspaces/${workspaceA.id}?noteId=${targetId})`);
+    await putHost(hostId, targetId, "Embedded");
 
     await openWorkspace(workspaceB.id);
     const embedLink = `[data-note-element] [data-note-read-view] [data-note-embed="${targetId}"] a`;
     await visible(embedLink);
     await containsText(`[data-note-embed="${targetId}"]`, targetTitle);
     await click(embedLink);
-    await waitUrl(new RegExp(`/workspaces/${workspaceA.id}\\?noteId=${targetId}$`));
-    await visible("[data-note-element]");
+    await waitUrl(new RegExp(`/cards/${targetId}$`));
+    await containsText("main", targetTitle);
 
     const missingId = `missing-note-${Date.now()}`;
-    await putHost(hostId, `Host note\n\n![Missing reference](/workspaces/${workspaceA.id}?noteId=${missingId})`);
+    await putHost(hostId, missingId, "Missing reference");
     await openWorkspace(workspaceB.id);
-    await containsText(`[data-note-embed="${missingId}"]`, `Missing Note: ${missingId}`);
+    await containsText(`[data-note-embed="${missingId}"][data-unresolved-reference="true"]`, "Unresolved reference — target card not found.");
   } finally {
     await cleanupWorkspace(workspaceA.id);
     await cleanupWorkspace(workspaceB.id);
   }
 });
 
-test("advanced Markdown supports image paste, math validation recovery, tables, and callouts", { timeout: 180_000 }, async () => {
+test("advanced block editor supports image paste, math validation recovery, tables, and callouts", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Note Rich ${Date.now()}`);
   const tinyPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     const readView = `${card} [data-note-read-view]`;
     await expectFocused(editor);
 
@@ -628,23 +696,71 @@ test("advanced Markdown supports image paste, math validation recovery, tables, 
       data.items.add(new File([bytes], "diagram.png", { type: "image/png" }));
       document.querySelector(selector).dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     }, editor, tinyPng.toString("base64"));
-    await waitFor(async () => /!\[diagram\.png\]\(\/api\/workspaces\/[^)]+\/assets\/[^)]+\)/.exec((await api(`/api/notes/${noteId}`)).document.text) !== null, "Pasted image is stored as a Markdown image");
-    const imageLine = (await api(`/api/notes/${noteId}`)).document.text.trim();
+    await waitFor(
+      async () => findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "imageBlock")
+        .some((block) => /\/api\/workspaces\/[^/]+\/assets\/.+/.test(block.attrs?.src ?? "")),
+      "Pasted image is stored as an imageBlock in Canonical Doc JSON v2",
+    );
+    const pastedImageBlock = findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "imageBlock")[0];
 
-    await press("Enter");
-    await typeText("$$");
-    await press("Enter");
-    await typeText("\\frac{1");
-    await press("Enter");
-    await typeText("$$");
-    await waitSaved();
-    await press("Escape");
+    const withInvalidMath = await api(`/api/notes/${noteId}`);
+    await api(`/api/notes/${noteId}`, {
+      method: "PUT",
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            pastedImageBlock,
+            { type: "mathBlock", attrs: { blockId: "math-bad", latex: "\\frac{1" } },
+          ],
+        },
+        expectedRevision: withInvalidMath.revision,
+      },
+    });
+    await openWorkspace(workspace.id);
     await visible(`${readView} [data-math-error="true"]`);
-    assert.ok((await api(`/api/notes/${noteId}`)).document.text.includes("\\frac{1"), "An invalid formula is shown as an error and never discarded");
+    assert.ok(
+      findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "mathBlock")
+        .some((block) => block.attrs?.latex === "\\frac{1"),
+      "An invalid formula is shown as an error and never discarded",
+    );
 
     const current = await api(`/api/notes/${noteId}`);
-    const text = `${imageLine}\n\n$$\na^2 + b^2 = c^2\n$$\n\n| Header 1 | Header 2 |\n| --- | --- |\n| a | b |\n\n> [!note]\n> Important callout reminder`;
-    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    const richDoc = {
+      type: "doc",
+      version: 2,
+      content: [
+        pastedImageBlock,
+        { type: "mathBlock", attrs: { blockId: "math-ok", latex: "a^2 + b^2 = c^2" } },
+        {
+          type: "table",
+          attrs: { blockId: "tbl-1" },
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableHeader", content: [{ type: "paragraph", attrs: { blockId: "th-1" }, content: [{ type: "text", text: "Header 1" }] }] },
+                { type: "tableHeader", content: [{ type: "paragraph", attrs: { blockId: "th-2" }, content: [{ type: "text", text: "Header 2" }] }] },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableCell", content: [{ type: "paragraph", attrs: { blockId: "td-1" }, content: [{ type: "text", text: "a" }] }] },
+                { type: "tableCell", content: [{ type: "paragraph", attrs: { blockId: "td-2" }, content: [{ type: "text", text: "b" }] }] },
+              ],
+            },
+          ],
+        },
+        {
+          type: "blockquote",
+          attrs: { blockId: "callout-1", calloutTone: "note" },
+          content: [{ type: "paragraph", attrs: { blockId: "p-callout" }, content: [{ type: "text", text: "Important callout reminder" }] }],
+        },
+      ],
+    };
+    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: richDoc, expectedRevision: current.revision } });
 
     await openWorkspace(workspace.id);
     await visible(`${readView} img[src*="/assets/"]`);
@@ -669,18 +785,18 @@ test("critical: Note spawns a connected blank Note and supports manual graph arr
     await openWorkspace(workspace.id);
     const sourceNoteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await fill(editor, "Root note");
     await waitSaved();
     await press("Escape");
     await expectCount(editor, 0);
 
-    // Note is selected after exiting edit; hover the right edge to verify the '+' connector handle, then spawn with Alt+ArrowRight.
+    // Note is selected after exiting edit; hover the right edge to verify the '+' connector handle, then spawn with Alt+Shift+ArrowRight.
     const sourceBounds = await visualBox(card);
     await movePointer(sourceBounds.x + sourceBounds.width - 4, sourceBounds.y + sourceBounds.height / 2);
     await sleep(80);
     await visible(role("button", "Add connected shape right"));
-    await press("Alt+ArrowRight");
+    await press("Alt+Shift+ArrowRight");
 
     // Spawning creates a second blank Note card, immediately focused for writing, connected by a visible arrow.
     await waitFor(async () => (await count(card)) === 2, "Spawning adds a connected Note card");
@@ -752,7 +868,7 @@ test("Note fold geometry, card colors, and Alt+DoubleClick placement persist acr
     await openWorkspace(workspace.id);
     await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await fill(editor, "Foldable headline\nSecond body line\nThird body line");
     await waitSaved();
     await press("Escape");
@@ -832,12 +948,46 @@ test("read-mode checklist and toggle stay interactive without editing and Delete
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
-    await expectFocused(editor);
-    await fill(editor, "- [ ] Read-mode task\n\n<details open>\n<summary>Toggle summary</summary>\n\nToggle hidden body\n\n</details>");
-    await waitSaved();
+    const editor = `${card} .ProseMirror`;
     await press("Escape");
     await expectCount(editor, 0);
+
+    const current = await api(`/api/notes/${noteId}`);
+    await api(`/api/notes/${noteId}`, {
+      method: "PUT",
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            {
+              type: "taskList",
+              attrs: { blockId: "tl-read" },
+              content: [
+                {
+                  type: "taskItem",
+                  attrs: { blockId: "ti-read", checked: false },
+                  content: [{ type: "paragraph", attrs: { blockId: "p-read-task" }, content: [{ type: "text", text: "Read-mode task" }] }],
+                },
+              ],
+            },
+            {
+              type: "toggle",
+              attrs: { blockId: "tog-read", open: true },
+              content: [
+                { type: "toggleSummary", content: [{ type: "text", text: "Toggle summary" }] },
+                {
+                  type: "toggleContent",
+                  content: [{ type: "paragraph", attrs: { blockId: "p-tog-body" }, content: [{ type: "text", text: "Toggle hidden body" }] }],
+                },
+              ],
+            },
+          ],
+        },
+        expectedRevision: current.revision,
+      },
+    });
+    await openWorkspace(workspace.id);
 
     await visible(`${card} [data-note-read-view] div[data-note-toggle][data-open="true"]`);
     await containsText(card, "Toggle hidden body");
@@ -854,9 +1004,13 @@ test("read-mode checklist and toggle stay interactive without editing and Delete
     await openWorkspace(workspace.id);
     await visible(`${card} [data-type="taskItem"][data-checked="true"]`);
     await visible(`${card} [data-note-read-view] div[data-note-toggle][data-open="false"]`);
-    const savedText = (await api(`/api/notes/${noteId}`)).document.text;
-    assert.match(savedText, /^- \[x\] Read-mode task$/m);
-    assert.match(savedText, /^<details>$/m);
+    const savedDoc = (await api(`/api/notes/${noteId}`)).document;
+    assert.equal(savedDoc.type, "doc");
+    assert.equal(savedDoc.version, 2);
+    const savedTask = findBlocksByType(savedDoc.content, "taskItem")[0];
+    assert.equal(savedTask?.attrs?.checked, true);
+    const savedToggle = findBlocksByType(savedDoc.content, "toggle")[0];
+    assert.equal(savedToggle?.attrs?.open, false);
 
     const cardBox = await visualBox(card);
     await clickAt(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
@@ -879,7 +1033,7 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
     await openWorkspace(workspaceA.id);
     const sourceNoteId = await createNoteOnCanvas(workspaceA.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     const primaryHeading = `Primary heading ${token}`;
     await expectFocused(editor);
     await fill(editor, primaryHeading);
@@ -895,7 +1049,21 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
     const source = await api(`/api/notes/${sourceNoteId}`);
     await api(`/api/notes/${sourceNoteId}`, {
       method: "PUT",
-      body: { document: { type: "markdown", text: `${primaryHeading}\n\n[Linked](/workspaces/${workspaceA.id}?noteId=${linkedNoteId})` }, expectedRevision: source.revision },
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            { type: "paragraph", attrs: { blockId: "p-primary" }, content: [{ type: "text", text: primaryHeading }] },
+            {
+              type: "paragraph",
+              attrs: { blockId: "p-link" },
+              content: [{ type: "noteReference", attrs: { targetType: "note", targetId: linkedNoteId, label: "Linked" } }],
+            },
+          ],
+        },
+        expectedRevision: source.revision,
+      },
     });
     await openWorkspace(workspaceA.id);
     await expectCount(card, 2);
@@ -903,19 +1071,19 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
     const sourceEl = elements.find((candidate) => candidate.customData.notespaceNote.noteId === sourceNoteId);
     const linkedEl = elements.find((candidate) => candidate.customData.notespaceNote.noteId === linkedNoteId);
 
-    await click(role("menuitem", "Open in Side Panel", { exact: true, scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
+    await click(role("menuitem", /Open in Side Panel/, { scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
     const sideCardsDrawer = "[data-notespace-right-drawer='sidecards']";
     await visible(sideCardsDrawer);
     await click(`${sideCardsDrawer} button[aria-label="Edit card"]`);
-    await visible(`${sideCardsDrawer} .cm-content`);
-    await expectCount(`${card} .cm-content`, 0);
+    await visible(`${sideCardsDrawer} .ProseMirror`);
+    await expectCount(`${card} .ProseMirror`, 0);
 
-    await click(`${sideCardsDrawer} .cm-content`);
+    await click(`${sideCardsDrawer} .ProseMirror`);
     await press("Control+End");
     await typeText(" side-panel-edit");
     await waitSaved();
     await click(`${sideCardsDrawer} button[aria-label="Finish editing"]`);
-    await expectCount(`${sideCardsDrawer} .cm-content`, 0);
+    await expectCount(`${sideCardsDrawer} .ProseMirror`, 0);
     await containsText(`[data-note-element="${sourceEl.id}"]`, "side-panel-edit");
 
     await click(role("menuitem", "Info & backlinks", { exact: true, scope: await openNoteMenu(`[data-note-element="${linkedEl.id}"]`) }));
@@ -949,23 +1117,43 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
   }
 });
 
-test("Note renders the inline HTML allowlist and shows anything else as literal text", { timeout: 180_000 }, async () => {
+test("Note renders safe inline marks and shows script-like text literally without execution", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Note Inline HTML ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
     await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
     const current = await api(`/api/notes/${noteId}`);
-    const text = [
-      '<mark data-tone="yellow">Marked</mark> <span data-color="blue">Colored</span> <u>Underlined</u>',
-      "",
-      "<script>window.__noteXss = 1</script>",
-      "",
-      'Inline <img src=x onerror="window.__noteXss = 2"> and [bad](javascript:window.__noteXss=3)',
-    ].join("\n");
-    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    const safeDoc = {
+      type: "doc",
+      version: 2,
+      content: [
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-marks" },
+          content: [
+            { type: "text", text: "Marked", marks: [{ type: "highlight", attrs: { tone: "yellow" } }] },
+            { type: "text", text: " " },
+            { type: "text", text: "Colored", marks: [{ type: "textColor", attrs: { color: "blue" } }] },
+            { type: "text", text: " " },
+            { type: "text", text: "Underlined", marks: [{ type: "underline" }] },
+          ],
+        },
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-script" },
+          content: [{ type: "text", text: "<script>window.__noteXss = 1</script>" }],
+        },
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-img" },
+          content: [{ type: "text", text: 'Inline <img src=x onerror="window.__noteXss = 2"> and [bad](javascript:window.__noteXss=3)' }],
+        },
+      ],
+    };
+    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: safeDoc, expectedRevision: current.revision } });
 
     await openWorkspace(workspace.id);
     const readView = `${card} [data-note-read-view]`;

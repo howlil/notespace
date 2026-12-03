@@ -116,6 +116,8 @@ export type NoteBacklinkInfo = {
   workspaceId: string;
   workspaceTitle: string;
   kind: NoteBacklinkKind;
+  sourceBlockId?: string;
+  targetBlockId?: string;
 };
 
 export type NoteOutgoingRefInfo = {
@@ -124,6 +126,8 @@ export type NoteOutgoingRefInfo = {
   excerpt?: string;
   kind: NoteBacklinkKind;
   unresolved?: boolean;
+  sourceBlockId?: string;
+  targetBlockId?: string;
 };
 
 export type NoteInfo = {

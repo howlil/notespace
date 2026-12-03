@@ -15,7 +15,7 @@ import {
 } from "../../modules/note-editor";
 import { LibraryPageShell } from "./LibraryPageShell";
 import { RightDockPanel } from "./RightDockPanel";
-import { activeWorkspaceStore } from "./active-workspace-store";
+import { activeWorkspaceStore, requestPlaceNoteOnActiveCanvas } from "./active-workspace-store";
 import { openQuickOpen } from "./app-shell-store";
 import {
   browserNavStore,
@@ -44,6 +44,7 @@ import {
   reorderPinnedFolders,
   reorderTabGroups,
   reorderTabs,
+  selectAdjacentTab,
   selectTab,
   switchTabGroup,
   syncEntityTitle,
@@ -89,6 +90,8 @@ export function PersistentAppShell({ children }: Props) {
   const isMapRoute = matches.some((match) => match.routeId === "/map");
   const isCardsRoute = matches.some((match) => match.routeId === "/cards");
   const isJournalRoute = matches.some((match) => (match.routeId as string) === "/journal");
+  const isHighlightsRoute = matches.some((match) => (match.routeId as string) === "/highlights");
+  const isTagsRoute = matches.some((match) => (match.routeId as string) === "/tags");
   const isCardDetailRoute = Boolean(cardMatch);
   const isCardsIndexRoute = isCardsRoute && !isCardDetailRoute;
 
@@ -113,6 +116,10 @@ export function PersistentAppShell({ children }: Props) {
       void navigate({ to: "/cards" });
     } else if (dest.kind === "journal") {
       void navigate({ to: "/journal" as "/" });
+    } else if (dest.kind === "highlights") {
+      void navigate({ to: "/highlights" as "/" });
+    } else if (dest.kind === "tags") {
+      void navigate({ to: "/tags" as "/" });
     } else if (dest.kind === "card") {
       void navigate({ to: "/cards/$noteId", params: { noteId: dest.noteId } });
     } else {
@@ -149,6 +156,10 @@ export function PersistentAppShell({ children }: Props) {
       if (event.kind === "card-deleted") {
         pruneDeletedCard(event.noteId);
         pruneDeletedDockCard(event.noteId);
+        getSharedNoteStore().markDeleted(event.noteId);
+      } else if (event.kind === "card-restored") {
+        getSharedNoteStore().retry(event.noteId);
+        getSharedNoteStore().refresh(event.noteId);
       } else if (event.kind === "workspace-deleted") {
         pruneDeletedWorkspace(event.workspaceId);
         if (activeWorkspaceIdRef.current === event.workspaceId) {
@@ -176,6 +187,10 @@ export function PersistentAppShell({ children }: Props) {
         }
       } else if (isJournalRoute) {
         syncRouteToNavigation({ kind: "journal" }, "Journal");
+      } else if (isHighlightsRoute) {
+        syncRouteToNavigation({ kind: "highlights" }, "Highlights");
+      } else if (isTagsRoute) {
+        syncRouteToNavigation({ kind: "tags" }, "Tags");
       } else if (isMapRoute) {
         syncRouteToNavigation({ kind: "map" }, "Map");
       } else if (isCardsRoute) {
@@ -184,7 +199,7 @@ export function PersistentAppShell({ children }: Props) {
         syncRouteToNavigation({ kind: "home" }, "Home");
       }
     });
-  }, [activeCard, activeWorkspace, isCanvasRoute, isCardDetailRoute, isCardsRoute, isJournalRoute, isMapRoute]);
+  }, [activeCard, activeWorkspace, isCanvasRoute, isCardDetailRoute, isCardsRoute, isHighlightsRoute, isJournalRoute, isMapRoute, isTagsRoute]);
 
   useEffect(() => {
     if (isCardDetailRoute && activeCard?.id && !activeCard.deletedAt) {
@@ -210,12 +225,28 @@ export function PersistentAppShell({ children }: Props) {
           return;
         }
         if (lower === "w" && !event.shiftKey && browserNav.activeTabId) {
-          event.preventDefault();
-          closeTab(browserNav.activeTabId);
-          navigateToDestination(activeDestinationFromStore());
+          const prevActiveId = browserNav.activeTabId;
+          const prevTab = browserNav.tabs.find((t) => t.id === prevActiveId);
+          if (prevTab && !prevTab.pinned) {
+            event.preventDefault();
+            closeTab(prevActiveId);
+            if (browserNavStore.getSnapshot().activeTabId !== prevActiveId) {
+              navigateToDestination(activeDestinationFromStore());
+            }
+          }
           return;
         }
-        if (/^[1-9]$/.test(event.key)) {
+        if (event.key === "Tab") {
+          event.preventDefault();
+          const prevActiveId = browserNavStore.getSnapshot().activeTabId;
+          selectAdjacentTab(event.shiftKey ? -1 : 1);
+          if (browserNavStore.getSnapshot().activeTabId !== prevActiveId) {
+            const dest = activeDestinationFromStore();
+            if (dest) navigateToDestination(dest);
+          }
+          return;
+        }
+        if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
           const orderedIds = getOrderedGroupTabIds(browserNav, browserNav.activeGroupId);
           const targetId = orderedIds[Number(event.key) - 1];
           if (targetId) {
@@ -227,7 +258,7 @@ export function PersistentAppShell({ children }: Props) {
           return;
         }
       }
-      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         if (event.key === "ArrowLeft") {
           event.preventDefault();
           const dest = goBack();
@@ -264,19 +295,20 @@ export function PersistentAppShell({ children }: Props) {
         timestampSeconds: options?.timestampSeconds,
       });
     },
+    placeNoteOnCanvas: (noteId, options) => {
+      requestPlaceNoteOnActiveCanvas(noteId, options);
+    },
   }), []);
 
   return (
     <CanvasNoteStoreProvider value={getSharedNoteStore()}>
       <NoteSurfaceActionsProvider value={noteSurfaceActions}>
         <LibraryPageShell
-      canvas={isCanvasRoute || isMapRoute}
-      rightDock={(isCanvasRoute || isCardDetailRoute || isJournalRoute)
-        ? <RightDockPanel activeWorkspace={activeWorkspace} activeCard={activeCard} />
-        : undefined}
+      canvas={isCanvasRoute}
+      rightDock={<RightDockPanel activeWorkspace={activeWorkspace} activeCard={activeCard} />}
       sidebar={(
         <LibrarySidebar
-          activeRoute={isJournalRoute ? "journal" : isCardsIndexRoute ? "cards" : isMapRoute ? "map" : isCanvasRoute || isCardDetailRoute ? "workspace" : "home"}
+          activeRoute={isHighlightsRoute ? "highlights" : isTagsRoute ? "tags" : isJournalRoute ? "journal" : isCardsIndexRoute ? "cards" : isMapRoute ? "map" : isCanvasRoute || isCardDetailRoute ? "workspace" : "home"}
           browserTabs={(
             <BrowserTabsSection
               activeGroupId={browserNav.activeGroupId}
@@ -291,16 +323,23 @@ export function PersistentAppShell({ children }: Props) {
                 if (dest) navigateToDestination(dest);
               }}
               onCloseTab={(tabId) => {
+                const prevActiveId = browserNavStore.getSnapshot().activeTabId;
                 closeTab(tabId);
-                navigateToDestination(activeDestinationFromStore());
+                const nextActiveId = browserNavStore.getSnapshot().activeTabId;
+                if (prevActiveId === tabId && nextActiveId !== prevActiveId) {
+                  navigateToDestination(activeDestinationFromStore());
+                }
               }}
               onNewTab={() => openQuickOpen("new-tab")}
               onPinTab={(tabId) => pinTab(tabId)}
               onUnpinTab={(tabId) => unpinTab(tabId)}
               onMoveTabToGroup={(tabId, groupId) => {
+                const prevActiveId = browserNavStore.getSnapshot().activeTabId;
                 moveTabToGroup(tabId, groupId);
-                const dest = activeDestinationFromStore();
-                if (dest) navigateToDestination(dest);
+                if (prevActiveId === tabId && browserNavStore.getSnapshot().activeTabId !== prevActiveId) {
+                  const dest = activeDestinationFromStore();
+                  if (dest) navigateToDestination(dest);
+                }
               }}
               onReorderTabs={(sourceId, targetId) => reorderTabs(sourceId, targetId)}
               onSwitchGroup={(groupId) => {
@@ -314,13 +353,20 @@ export function PersistentAppShell({ children }: Props) {
               }}
               onRenameGroup={(groupId, name) => renameTabGroup(groupId, name)}
               onDeleteGroup={(groupId) => {
+                const prevActiveGroupId = browserNavStore.getSnapshot().activeGroupId;
+                const prevActiveTabId = browserNavStore.getSnapshot().activeTabId;
                 deleteTabGroup(groupId);
-                navigateToDestination(activeDestinationFromStore());
+                if (prevActiveGroupId === groupId && prevActiveTabId !== null) {
+                  navigateToDestination(activeDestinationFromStore());
+                }
               }}
               onReorderGroups={(sourceId, targetId) => reorderTabGroups(sourceId, targetId)}
               onClearUnpinnedTabs={(groupId) => {
+                const prevActiveId = browserNavStore.getSnapshot().activeTabId;
                 clearUnpinnedTabsInGroup(groupId);
-                navigateToDestination(activeDestinationFromStore());
+                if (prevActiveId !== null && browserNavStore.getSnapshot().activeTabId !== prevActiveId) {
+                  navigateToDestination(activeDestinationFromStore());
+                }
               }}
               onCreatePinnedFolder={(name) => createPinnedFolder(name)}
               onRenamePinnedFolder={(folderId, name) => renamePinnedFolder(folderId, name)}

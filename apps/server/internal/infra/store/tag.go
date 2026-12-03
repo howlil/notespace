@@ -68,6 +68,12 @@ func (s *Store) CreateTag(ctx context.Context, name string) (domain.Tag, error) 
 			}
 			return err
 		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			"default-"+created.ID, created.ID, "Table", "table", "", `{"conjunction":"and","rules":[]}`, `[]`, `[]`, 0, created.CreatedAt, created.UpdatedAt,
+		); err != nil {
+			return err
+		}
 		out = created
 		return nil
 	})

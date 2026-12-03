@@ -15,6 +15,7 @@ import (
 // dual-pool SQLite handle and ephemeral workspace pagination snapshot cache.
 type Store struct {
 	db         *sqlite.DB
+	assetDir   string
 	pagination *paging.Cache
 }
 
@@ -25,10 +26,13 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{
+	st := &Store{
 		db:         db,
+		assetDir:   db.Path() + ".assets",
 		pagination: paging.New(time.Now),
-	}, nil
+	}
+	_ = st.GCUnreferencedAssetBlobs(ctx)
+	return st, nil
 }
 
 func (s *Store) PoolStats() sqlite.PoolStats {

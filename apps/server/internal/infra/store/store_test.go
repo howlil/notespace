@@ -302,7 +302,7 @@ func TestDualPoolReadsBypassActiveWriterLock(t *testing.T) {
 		ClientInstanceID:      "inst-dual-pool",
 		ElementID:             "el-dual-pool",
 		ExpectedCanvasVersion: ws.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"wal concurrent reader verification"}`),
+		Document:              mdDoc("wal concurrent reader verification"),
 		Canvas:                backupNoteCanvas("el-dual-pool", "note-dual-pool", "inst-dual-pool"),
 		X:                     10,
 		Y:                     20,
@@ -428,7 +428,7 @@ func TestTrashParentCascadesSubtreeAndRestores(t *testing.T) {
 	}
 	card, err := store.CreateNote(ctx, domain.CreateNoteRequest{
 		Kind:     domain.NoteKindJournal,
-		Document: json.RawMessage(`{"type":"markdown","text":"# Survival"}`),
+		Document: mdDoc("# Survival"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -681,7 +681,7 @@ func TestMigrationRecoveryRehearsalPreservesAuthoredDataAndAssets(t *testing.T) 
 		t.Fatalf("recovered workspace = %+v, err=%v", ws, err)
 	}
 	note, err := recovered.GetNote(ctx, noteID)
-	if err != nil || note.Revision != 2 || string(note.Document) != wantDoc {
+	if err != nil || note.Revision != 3 || !domain.IsDocV2(note.Document) || domain.SummarizeDocument(note.Document).PlainText != "Rehearsal authored note content" {
 		t.Fatalf("recovered note = %+v, err=%v", note, err)
 	}
 	asset, err := recovered.GetAsset(ctx, wsID, assetID)

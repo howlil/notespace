@@ -15,8 +15,9 @@ const layerDependencies = {
   shared: ["shared"],
 };
 const allowedModuleDependencies = {
-  workspace: ["canvas", "note-editor"],
-  canvas: ["note-editor"],
+  workspace: ["canvas", "mindmap", "note-editor"],
+  canvas: ["note-editor", "mindmap"],
+  mindmap: [],
   library: [],
   "note-editor": [],
 };

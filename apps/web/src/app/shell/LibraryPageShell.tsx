@@ -22,6 +22,7 @@ import { appShellStore, openQuickOpen, setCanvasFullMode } from "./app-shell-sto
 const DEFAULT_WIDTH = 248;
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 360;
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type Props = {
   sidebar: ReactNode;
@@ -131,7 +132,7 @@ function useExplorerPresentation(hideShell: boolean) {
     return () => media.removeEventListener("change", update);
   }, [setDrawerOpen]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const panel = panelRef.current, main = mainRef.current;
     if (panel) {
       if (!shown && panel.contains(document.activeElement)) toggleRef.current?.focus({ preventScroll: true });

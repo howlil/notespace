@@ -55,6 +55,8 @@ export interface RightDockState {
   highlightBlockId: string | null;
   expandedInfoNoteId: string | null;
   sideCardLocateTarget: SideCardLocateTarget | null;
+  libraryTagFilterId: string | null;
+  libraryTagFilterToken: number;
 }
 
 function createInitialRightDockState(): RightDockState {
@@ -69,6 +71,8 @@ function createInitialRightDockState(): RightDockState {
     highlightBlockId: null,
     expandedInfoNoteId: null,
     sideCardLocateTarget: null,
+    libraryTagFilterId: null,
+    libraryTagFilterToken: 0,
   };
 }
 
@@ -87,6 +91,16 @@ export function openRightDockMode(mode: RightDockMode) {
   rightDockStore.setState((current) => (
     current.open && current.mode === mode ? current : { ...current, open: true, mode }
   ));
+}
+
+export function filterRightDockLibraryByTag(tagId: string) {
+  rightDockStore.setState((current) => ({
+    ...current,
+    open: true,
+    mode: "library",
+    libraryTagFilterId: tagId,
+    libraryTagFilterToken: current.libraryTagFilterToken + 1,
+  }));
 }
 
 export function closeRightDock() {
@@ -262,5 +276,7 @@ export function resetRightDockStore() {
     highlightBlockId: null,
     expandedInfoNoteId: null,
     sideCardLocateTarget: null,
+    libraryTagFilterId: null,
+    libraryTagFilterToken: 0,
   });
 }

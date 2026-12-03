@@ -6,9 +6,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useBlocker } from "@tanstack/react-router";
+import { registerDesktopFlush } from "../../../platform/runtime/durability-barrier";
 import {
   ArrowUpDown,
   ArrowUpRight,
+  LayoutGrid,
   ListTree,
   Map as MapIcon,
   MoveRight,
@@ -79,6 +82,8 @@ export type MapCanvasRenderProps = {
   canvasVersion: number;
   workspaceTitles: ReadonlyMap<string, string>;
   workspaceTileDetails: ReadonlyMap<string, MapWorkspaceTileDetail>;
+  subWhiteboardView: "list" | "preview";
+  onSubWhiteboardViewChange: (view: "list" | "preview") => void;
   onOpenWorkspaceShortcut: (workspaceId: string, options?: { background?: boolean }) => void;
   renderShortcutContextMenu: (workspaceId: string, helpers: { onClose: () => void }) => ReactNode;
 };
@@ -130,6 +135,27 @@ export function WorkspaceMapCanvas({
   } = model;
 
   const [viewMode, setViewMode] = useState<"map" | "list">("map");
+  const [subWhiteboardView, setSubWhiteboardView] = useState<"list" | "preview">(() => {
+    try {
+      const saved = typeof window !== "undefined"
+        ? window.localStorage.getItem("notespace:map-sub-whiteboard-view")
+        : null;
+      return saved === "preview" ? "preview" : "list";
+    } catch {
+      return "list";
+    }
+  });
+  const toggleSubWhiteboardView = useCallback(() => {
+    setSubWhiteboardView((prev) => {
+      const next = prev === "list" ? "preview" : "list";
+      try {
+        window.localStorage.setItem("notespace:map-sub-whiteboard-view", next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
   const [treeSort, setTreeSort] = useState<MapTreeSort>("updated");
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [quickJumpQuery, setQuickJumpQuery] = useState("");
@@ -206,6 +232,7 @@ export function WorkspaceMapCanvas({
     syncMapCanvasSnapshot(initialMapCanvas.canvas, rootWorkspaces).snapshot
   ));
   const [canvasVersion, setCanvasVersion] = useState(initialMapCanvas.version);
+  const [mapConflict, setMapConflict] = useState<{ serverCanvas: CanvasState; localSnapshot: Snapshot } | null>(null);
   const versionRef = useRef(initialMapCanvas.version);
   const latestSnapshotRef = useRef<Snapshot>(mapSnapshot);
   const saveTimerRef = useRef<number | null>(null);
@@ -215,6 +242,10 @@ export function WorkspaceMapCanvas({
   rootWorkspacesRef.current = rootWorkspaces;
 
   const flushMapSave = useCallback(async (snapshotToSave?: Snapshot) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     const candidate = snapshotToSave ?? pendingSaveRef.current;
     if (!candidate) return;
     if (saveInFlightRef.current) {
@@ -227,20 +258,17 @@ export function WorkspaceMapCanvas({
       const saved = await updateMapCanvas(candidate, versionRef.current);
       versionRef.current = saved.version;
       setCanvasVersion(saved.version);
+      setMapConflict(null);
     } catch (error) {
       if (error instanceof APIError && error.status === 409) {
         try {
           const latest = await getMapCanvas();
-          versionRef.current = latest.version;
-          setCanvasVersion(latest.version);
-          const reconciled = syncMapCanvasSnapshot(candidate, rootWorkspacesRef.current).snapshot;
-          const retried = await updateMapCanvas(reconciled, latest.version);
-          versionRef.current = retried.version;
-          setCanvasVersion(retried.version);
+          setMapConflict({ serverCanvas: latest, localSnapshot: candidate });
         } catch {
-          showToast({ kind: "error", message: "Could not save Map layout." });
+          showToast({ kind: "error", message: "Map layout conflict detected. Reload to sync." });
         }
       } else {
+        pendingSaveRef.current = candidate;
         showToast({ kind: "error", message: "Could not save Map layout." });
       }
     } finally {
@@ -252,6 +280,47 @@ export function WorkspaceMapCanvas({
       }
     }
   }, [showToast]);
+
+  const handleResolveMapConflictReload = useCallback(() => {
+    if (!mapConflict) return;
+    const synced = syncMapCanvasSnapshot(mapConflict.serverCanvas.canvas, rootWorkspacesRef.current).snapshot;
+    versionRef.current = mapConflict.serverCanvas.version;
+    setCanvasVersion(mapConflict.serverCanvas.version);
+    latestSnapshotRef.current = synced;
+    pendingSaveRef.current = null;
+    setMapSnapshot(synced);
+    setMapConflict(null);
+  }, [mapConflict]);
+
+  const handleResolveMapConflictOverwrite = useCallback(async () => {
+    if (!mapConflict) return;
+    try {
+      const reconciled = syncMapCanvasSnapshot(mapConflict.localSnapshot, rootWorkspacesRef.current).snapshot;
+      const saved = await updateMapCanvas(reconciled, mapConflict.serverCanvas.version);
+      versionRef.current = saved.version;
+      setCanvasVersion(saved.version);
+      latestSnapshotRef.current = reconciled;
+      setMapConflict(null);
+      showToast({ kind: "success", message: "Saved your Map layout." });
+    } catch {
+      showToast({ kind: "error", message: "Could not save Map layout." });
+    }
+  }, [mapConflict, showToast]);
+
+  useEffect(() => registerDesktopFlush(async () => {
+    await flushMapSave();
+  }), [flushMapSave]);
+
+  useBlocker({
+    shouldBlockFn: async () => {
+      if (saveTimerRef.current === null && !pendingSaveRef.current && !saveInFlightRef.current) {
+        return false;
+      }
+      await flushMapSave();
+      return false;
+    },
+    enableBeforeUnload: Boolean(mapConflict),
+  });
 
   const scheduleMapSave = useCallback((nextSnapshot: Snapshot) => {
     latestSnapshotRef.current = nextSnapshot;
@@ -266,9 +335,11 @@ export function WorkspaceMapCanvas({
   }, [flushMapSave]);
 
   useEffect(() => () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+    if (saveTimerRef.current !== null || pendingSaveRef.current) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       void flushMapSave();
     }
   }, [flushMapSave]);
@@ -493,6 +564,21 @@ export function WorkspaceMapCanvas({
         />
       )}
 
+      {viewMode === "map" && (
+        <IconButton
+          type="button"
+          size="sm"
+          variant="ghost"
+          active={subWhiteboardView === "preview"}
+          aria-label={`Sub-whiteboard view: ${subWhiteboardView === "preview" ? "Preview" : "List"}`}
+          title={`Sub-whiteboard view: ${subWhiteboardView === "preview" ? "Preview" : "List"} (click to toggle)`}
+          aria-pressed={subWhiteboardView === "preview"}
+          onClick={toggleSubWhiteboardView}
+        >
+          <LayoutGrid size={15} aria-hidden="true" />
+        </IconButton>
+      )}
+
       {(viewMode === "list" || rootWorkspaces.length > 0) && (
         <span className="h-4 w-px bg-line" aria-hidden="true" />
       )}
@@ -571,6 +657,21 @@ export function WorkspaceMapCanvas({
         </header>
       )}
 
+      {mapConflict && (
+        <div
+          role="alert"
+          className="absolute top-12 left-1/2 z-[var(--z-popover)] flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border border-danger/40 bg-surface px-3.5 py-2 text-xs text-ink"
+        >
+          <span className="font-medium text-danger">Map layout changed in another tab.</span>
+          <Button type="button" size="xs" variant="secondary" onClick={handleResolveMapConflictReload}>
+            Reload latest Map
+          </Button>
+          <Button type="button" size="xs" variant="primary" onClick={() => void handleResolveMapConflictOverwrite()}>
+            Overwrite with my layout
+          </Button>
+        </div>
+      )}
+
       {viewMode === "list" ? (
         <WorkspaceMapTreeView
           model={model}
@@ -619,6 +720,15 @@ export function WorkspaceMapCanvas({
           canvasVersion,
           workspaceTitles,
           workspaceTileDetails,
+          subWhiteboardView,
+          onSubWhiteboardViewChange: (next) => {
+            setSubWhiteboardView(next);
+            try {
+              window.localStorage.setItem("notespace:map-sub-whiteboard-view", next);
+            } catch {
+              // ignore
+            }
+          },
           onOpenWorkspaceShortcut: onOpenWorkspace,
           renderShortcutContextMenu,
         })

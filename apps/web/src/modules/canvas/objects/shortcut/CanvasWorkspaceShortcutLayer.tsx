@@ -1,9 +1,10 @@
-import { ArrowUpRight, CornerUpRight } from "lucide-react";
+import { ArrowUpRight, CornerUpRight, ExternalLink, MoreHorizontal, Trash2 } from "lucide-react";
 import { useMemo, type CSSProperties } from "react";
 import { Link } from "@tanstack/react-router";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
 import { CardEntityIcon, Input, WorkspaceEntityIcon, cn } from "../../../../shared/ui";
+import { MenuActionRow, MenuDivider, MenuSectionHeader } from "../../selection/ContextMenuPrimitives";
 
 type ShortcutViewport = { scrollX: number; scrollY: number; zoom: number };
 
@@ -50,8 +51,11 @@ export function CanvasWorkspaceShortcutLayer({
   workspaceParents,
   currentWorkspaceId,
   workspaceTileDetails,
+  subWhiteboardView = "list",
+  largeTextAtSmallZoom = false,
   selectedElementId = null,
   onOpenWorkspace,
+  onOpenShortcutMenu,
   onRemoveMissing,
 }: {
   elements: readonly OrderedExcalidrawElement[];
@@ -60,8 +64,11 @@ export function CanvasWorkspaceShortcutLayer({
   workspaceParents?: ReadonlyMap<string, string | null>;
   currentWorkspaceId?: string;
   workspaceTileDetails?: ReadonlyMap<string, WorkspaceShortcutTileDetail>;
+  subWhiteboardView?: "list" | "preview";
+  largeTextAtSmallZoom?: boolean;
   selectedElementId?: string | null;
   onOpenWorkspace: (workspaceId: string, options?: { background?: boolean }) => void;
+  onOpenShortcutMenu?: (elementId: string, point: { x: number; y: number }) => void;
   onRemoveMissing?: (elementId: string) => void;
 }) {
   const shortcuts = useMemo(() => elements.flatMap((element) => {
@@ -72,7 +79,7 @@ export function CanvasWorkspaceShortcutLayer({
   if (shortcuts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-[4] overflow-visible" aria-label="Workspace shortcuts">
+    <div className="pointer-events-none absolute inset-0 z-[var(--z-canvas-shortcut)] overflow-visible" aria-label="Workspace shortcuts">
       {shortcuts.map(({ element, reference }) => {
         const detail = workspaceTileDetails?.get(reference.targetWorkspaceId);
         const title = detail?.workspace.title ?? workspaceTitles.get(reference.targetWorkspaceId);
@@ -121,7 +128,14 @@ export function CanvasWorkspaceShortcutLayer({
                       }}
                     />
                   ) : (
-                    <strong className="truncate text-nav font-semibold leading-tight text-ink">
+                    <strong
+                      className="truncate text-nav font-semibold leading-tight text-ink"
+                      style={
+                        largeTextAtSmallZoom && viewport.zoom < 0.65
+                          ? { fontSize: `${Math.min(24, Math.round(13 / Math.max(0.25, viewport.zoom)))}px` }
+                          : undefined
+                      }
+                    >
                       {detail.workspace.title}
                     </strong>
                   )}
@@ -151,43 +165,80 @@ export function CanvasWorkspaceShortcutLayer({
               {!compactTile && (
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-2.5">
                   {totalItems > 0 ? (
-                    <div className="flex flex-wrap content-start gap-1">
-                      {visibleSubs.map((sub) => (
-                        <Link
-                          key={`sub-${sub.id}`}
-                          to="/workspaces/$workspaceId"
-                          params={{ workspaceId: sub.id }}
-                          search={{ noteId: undefined }}
-                          onPointerDown={(event) => event.stopPropagation()}
-                          onClick={(event) => event.stopPropagation()}
-                          className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
-                        >
-                          <WorkspaceEntityIcon size={11} className="shrink-0 text-accent/80" />
-                          <span className="truncate">{sub.title}</span>
-                        </Link>
-                      ))}
-                      {visibleNotes.map((note) => (
-                        <Link
-                          key={`note-${note.id}`}
-                          to="/cards/$noteId"
-                          params={{ noteId: note.id }}
-                          onPointerDown={(event) => event.stopPropagation()}
-                          onClick={(event) => event.stopPropagation()}
-                          className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink/90 transition-colors hover:border-accent/50 hover:text-accent"
-                        >
-                          <CardEntityIcon size={11} className="shrink-0 text-muted" />
-                          <span className="truncate">{note.label}</span>
-                        </Link>
-                      ))}
-                      {overflowCount > 0 && (
-                        <span className="inline-flex items-center rounded-md border border-line/60 bg-surface/80 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
-                          +{overflowCount}
-                        </span>
-                      )}
-                    </div>
+                    subWhiteboardView === "preview" ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {visibleSubs.map((sub) => (
+                          <Link
+                            key={`sub-${sub.id}`}
+                            to="/workspaces/$workspaceId"
+                            params={{ workspaceId: sub.id }}
+                            search={{ noteId: undefined }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                            className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-md border border-line/70 bg-surface p-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
+                          >
+                            <WorkspaceEntityIcon size={11} className="shrink-0 text-accent/80" />
+                            <span className="truncate">{sub.title}</span>
+                          </Link>
+                        ))}
+                        {visibleNotes.map((note) => (
+                          <Link
+                            key={`note-${note.id}`}
+                            to="/cards/$noteId"
+                            params={{ noteId: note.id }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                            className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-md border border-line/70 bg-surface p-1.5 text-xs font-medium text-ink/90 transition-colors hover:border-accent/50 hover:text-accent"
+                          >
+                            <CardEntityIcon size={11} className="shrink-0 text-muted" />
+                            <span className="truncate">{note.label}</span>
+                          </Link>
+                        ))}
+                        {overflowCount > 0 && (
+                          <span className="inline-flex items-center justify-center rounded-md border border-line/60 bg-surface/80 p-1.5 text-2xs font-medium tabular-nums text-muted">
+                            +{overflowCount}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap content-start gap-1">
+                        {visibleSubs.map((sub) => (
+                          <Link
+                            key={`sub-${sub.id}`}
+                            to="/workspaces/$workspaceId"
+                            params={{ workspaceId: sub.id }}
+                            search={{ noteId: undefined }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                            className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
+                          >
+                            <WorkspaceEntityIcon size={11} className="shrink-0 text-accent/80" />
+                            <span className="truncate">{sub.title}</span>
+                          </Link>
+                        ))}
+                        {visibleNotes.map((note) => (
+                          <Link
+                            key={`note-${note.id}`}
+                            to="/cards/$noteId"
+                            params={{ noteId: note.id }}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => event.stopPropagation()}
+                            className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink/90 transition-colors hover:border-accent/50 hover:text-accent"
+                          >
+                            <CardEntityIcon size={11} className="shrink-0 text-muted" />
+                            <span className="truncate">{note.label}</span>
+                          </Link>
+                        ))}
+                        {overflowCount > 0 && (
+                          <span className="inline-flex items-center rounded-md border border-line/60 bg-surface/80 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
+                            +{overflowCount}
+                          </span>
+                        )}
+                      </div>
+                    )
                   ) : (
                     <div className="flex flex-1 items-center justify-center px-2 text-center text-xs text-muted/75">
-                      {detail.workspace.hasCanvas ? "Canvas objects" : "Empty workspace"}
+                      {detail.workspace.hasCanvas ? "Canvas objects" : "Empty whiteboard"}
                     </div>
                   )}
                 </div>
@@ -229,22 +280,40 @@ export function CanvasWorkspaceShortcutLayer({
                   : <CornerUpRight size={13} className="text-muted" aria-hidden="true" />}
                 <span>{isSubBoard ? "Sub-board" : "Shortcut"}</span>
               </span>
-              {isAvailable && (
-                <button
-                  type="button"
-                  aria-label={`Open workspace ${title}`}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onOpenWorkspace(reference.targetWorkspaceId, {
-                      background: event.ctrlKey || event.metaKey || event.altKey,
-                    });
-                  }}
-                  className="pointer-events-auto grid size-5 place-items-center rounded text-muted hover:bg-tint hover:text-accent"
-                >
-                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              )}
+              <div className="flex items-center gap-0.5">
+                {isAvailable && (
+                  <button
+                    type="button"
+                    aria-label={`Open workspace ${title}`}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenWorkspace(reference.targetWorkspaceId, {
+                        background: event.ctrlKey || event.metaKey || event.altKey,
+                      });
+                    }}
+                    className="pointer-events-auto grid size-5 place-items-center rounded text-muted hover:bg-tint hover:text-accent"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                {onOpenShortcutMenu && (
+                  <button
+                    type="button"
+                    aria-label={`More actions for ${title ?? "workspace shortcut"}`}
+                    title="More actions"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      onOpenShortcutMenu(element.id, { x: rect.left, y: rect.bottom + 4 });
+                    }}
+                    className="pointer-events-auto grid size-5 place-items-center rounded text-muted hover:bg-tint hover:text-accent"
+                  >
+                    <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-1 items-center px-3.5 py-2.5">
@@ -273,5 +342,62 @@ export function CanvasWorkspaceShortcutLayer({
         );
       })}
     </div>
+  );
+}
+
+export function WorkspaceShortcutContextMenu({
+  title,
+  isSubBoard = false,
+  available = true,
+  onOpen,
+  onOpenInBackground,
+  onRemove,
+  onClose,
+}: {
+  title?: string;
+  isSubBoard?: boolean;
+  available?: boolean;
+  onOpen: () => void;
+  onOpenInBackground: () => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <>
+      <div className="px-1.5 pt-1 pb-1">
+        <MenuSectionHeader title={title ? `${isSubBoard ? "Sub-board" : "Shortcut"} · ${title}` : "Workspace shortcut"} />
+      </div>
+      {available && (
+        <>
+          <MenuActionRow
+            icon={<ArrowUpRight className="size-3.5" />}
+            label="Open"
+            onClick={() => {
+              onClose();
+              onOpen();
+            }}
+          />
+          <MenuActionRow
+            icon={<ExternalLink className="size-3.5" />}
+            label="Open in Background Tab"
+            onClick={() => {
+              onClose();
+              onOpenInBackground();
+            }}
+          />
+          <MenuDivider />
+        </>
+      )}
+      <MenuActionRow
+        icon={<Trash2 className="size-3.5 text-danger" />}
+        label="Remove from Canvas"
+        shortcut="Del"
+        danger
+        onClick={() => {
+          onClose();
+          onRemove();
+        }}
+      />
+    </>
   );
 }

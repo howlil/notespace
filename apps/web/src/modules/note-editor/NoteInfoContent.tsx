@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { ArrowUpRight, Link2, MapPin, Plus, Tag as TagIcon } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Link2, MapPin, Plus, Tag as TagIcon } from "lucide-react";
 import {
   getNoteInfo,
   type NoteBacklinkInfo,
@@ -19,10 +19,14 @@ import {
   Badge,
   Button,
   EmptyState,
+  SearchInput,
+  SelectMenu,
   Skeleton,
   cn,
 } from "../../shared/ui";
+import { useNoteSurfaceActions, type SideCardOpenOptions } from "./note-surface-actions";
 import { TagPickerChips } from "./TagPickerChips";
+import { CardTagPropertiesSection } from "./TagPropertyEditors";
 
 export type NoteInfoContentProps = {
   noteId: string | null;
@@ -30,7 +34,8 @@ export type NoteInfoContentProps = {
   currentWorkspaceId?: string;
   onAfterNavigate?: () => void;
   onFocusNote?: (noteId: string) => void;
-  onOpenNoteInSideCards?: (noteId: string) => void;
+  onNavigateNote?: (noteId: string, options?: { blockId?: string; openInSidePanel?: boolean }) => void;
+  onOpenNoteInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onPlaceNote?: (noteId: string) => void;
   onFilterByTag?: (tag: Tag) => void;
 };
@@ -40,11 +45,46 @@ type InfoLoadState =
   | { status: "error"; message: string }
   | { status: "ready"; info: NoteInfo };
 
+type BacklinkSortMode = "recent" | "title" | "kind";
+
+type ExtendedBacklink = NoteBacklinkInfo & {
+  sourceBlockId?: string;
+  blockId?: string;
+  updatedAt?: string;
+};
+
+type BacklinkGroup = {
+  noteId: string;
+  label: string;
+  workspaceId: string;
+  workspaceTitle: string;
+  orderIndex: number;
+  latestUpdatedAt: string;
+  primaryKind: NoteBacklinkKind;
+  items: ExtendedBacklink[];
+};
+
 const BACKLINK_KIND_LABEL: Record<NoteBacklinkKind, string> = {
   link: "Link",
   embed: "Embed",
-  blockRef: "Block",
+  blockRef: "Block ref",
 };
+
+const BACKLINK_KIND_PRIORITY: Record<NoteBacklinkKind, number> = {
+  embed: 0,
+  blockRef: 1,
+  link: 2,
+};
+
+function readBacklinkSourceBlockId(backlink: ExtendedBacklink): string | undefined {
+  if (typeof backlink.sourceBlockId === "string" && backlink.sourceBlockId.trim()) {
+    return backlink.sourceBlockId.trim();
+  }
+  if (typeof backlink.blockId === "string" && backlink.blockId.trim()) {
+    return backlink.blockId.trim();
+  }
+  return undefined;
+}
 
 export function NoteInfoContent({
   noteId,
@@ -52,13 +92,23 @@ export function NoteInfoContent({
   currentWorkspaceId,
   onAfterNavigate,
   onFocusNote,
+  onNavigateNote,
   onOpenNoteInSideCards,
   onPlaceNote,
   onFilterByTag,
 }: NoteInfoContentProps) {
   const router = useRouter({ warn: false });
+  const surfaceActions = useNoteSurfaceActions();
   const [state, setState] = useState<InfoLoadState>({ status: "loading" });
   const [retryCount, setRetryCount] = useState(0);
+  const [backlinkQuery, setBacklinkQuery] = useState("");
+  const [backlinkSort, setBacklinkSort] = useState<BacklinkSortMode>("recent");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setBacklinkQuery("");
+    setCollapsedGroups({});
+  }, [noteId]);
 
   useEffect(() => {
     if (!active || !noteId) return undefined;
@@ -80,6 +130,83 @@ export function NoteInfoContent({
     };
   }, [active, noteId, retryCount]);
 
+  const rawBacklinks = useMemo<ExtendedBacklink[]>(
+    () => (state.status === "ready" ? (state.info.backlinks as ExtendedBacklink[]) : []),
+    [state],
+  );
+
+  const backlinkGroups = useMemo<BacklinkGroup[]>(() => {
+    const q = backlinkQuery.trim().toLowerCase();
+    const filtered = q
+      ? rawBacklinks.filter((item) => {
+          const label = item.label.trim().toLowerCase();
+          const excerpt = (item.excerpt ?? "").toLowerCase();
+          const kindLabel = BACKLINK_KIND_LABEL[item.kind].toLowerCase();
+          const rawKind = item.kind.toLowerCase();
+          const ws = item.workspaceTitle.trim().toLowerCase();
+          return (
+            label.includes(q)
+            || excerpt.includes(q)
+            || kindLabel.includes(q)
+            || rawKind.includes(q)
+            || ws.includes(q)
+          );
+        })
+      : rawBacklinks;
+
+    const map = new Map<string, BacklinkGroup>();
+    filtered.forEach((item, idx) => {
+      const existing = map.get(item.noteId);
+      const updatedAt = typeof item.updatedAt === "string" ? item.updatedAt : "";
+      if (existing) {
+        existing.items.push(item);
+        if (updatedAt && updatedAt > existing.latestUpdatedAt) {
+          existing.latestUpdatedAt = updatedAt;
+        }
+        if (BACKLINK_KIND_PRIORITY[item.kind] < BACKLINK_KIND_PRIORITY[existing.primaryKind]) {
+          existing.primaryKind = item.kind;
+        }
+      } else {
+        map.set(item.noteId, {
+          noteId: item.noteId,
+          label: item.label.trim() || "Untitled card",
+          workspaceId: item.workspaceId,
+          workspaceTitle: item.workspaceTitle,
+          orderIndex: idx,
+          latestUpdatedAt: updatedAt,
+          primaryKind: item.kind,
+          items: [item],
+        });
+      }
+    });
+
+    const groups = Array.from(map.values());
+    if (backlinkSort === "title") {
+      groups.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+    } else if (backlinkSort === "kind") {
+      groups.sort((a, b) => {
+        const diff = BACKLINK_KIND_PRIORITY[a.primaryKind] - BACKLINK_KIND_PRIORITY[b.primaryKind];
+        return diff !== 0 ? diff : a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+      });
+      for (const group of groups) {
+        group.items.sort((a, b) => BACKLINK_KIND_PRIORITY[a.kind] - BACKLINK_KIND_PRIORITY[b.kind]);
+      }
+    } else {
+      groups.sort((a, b) => {
+        if (a.latestUpdatedAt && b.latestUpdatedAt && a.latestUpdatedAt !== b.latestUpdatedAt) {
+          return b.latestUpdatedAt.localeCompare(a.latestUpdatedAt);
+        }
+        return a.orderIndex - b.orderIndex;
+      });
+    }
+    return groups;
+  }, [backlinkQuery, backlinkSort, rawBacklinks]);
+
+  const filteredBacklinkCount = useMemo(
+    () => backlinkGroups.reduce((sum, group) => sum + group.items.length, 0),
+    [backlinkGroups],
+  );
+
   if (!noteId) {
     return (
       <EmptyState
@@ -89,11 +216,23 @@ export function NoteInfoContent({
     );
   }
 
-  const navigateToNote = (workspaceId: string, targetNoteId: string) => {
-    if (!workspaceId) return;
+  const navigateToNote = (workspaceId: string, targetNoteId: string, blockId?: string) => {
     onAfterNavigate?.();
-    if (workspaceId === currentWorkspaceId && onFocusNote) {
+    if (!blockId && workspaceId && workspaceId === currentWorkspaceId && onFocusNote) {
       onFocusNote(targetNoteId);
+      return;
+    }
+    if (blockId) {
+      const cardHref = `/cards/${encodeURIComponent(targetNoteId)}?blockId=${encodeURIComponent(blockId)}`;
+      if (router) {
+        void router.navigate({ href: cardHref });
+      }
+      return;
+    }
+    if (!workspaceId) {
+      if (router) {
+        void router.navigate({ href: `/cards/${encodeURIComponent(targetNoteId)}` });
+      }
       return;
     }
     const href = `/workspaces/${encodeURIComponent(workspaceId)}?noteId=${encodeURIComponent(targetNoteId)}`;
@@ -106,18 +245,40 @@ export function NoteInfoContent({
     navigateToNote(placement.workspaceId, targetNoteId);
   };
 
-  const handleBacklinkClick = (backlink: NoteBacklinkInfo) => {
-    if (onOpenNoteInSideCards) {
-      onOpenNoteInSideCards(backlink.noteId);
+  const handleBacklinkClick = (backlink: ExtendedBacklink) => {
+    const sourceBlockId = readBacklinkSourceBlockId(backlink);
+    if (onNavigateNote) {
+      onAfterNavigate?.();
+      onNavigateNote(backlink.noteId, sourceBlockId ? { blockId: sourceBlockId } : undefined);
       return;
     }
-    navigateToNote(backlink.workspaceId, backlink.noteId);
+    if (onOpenNoteInSideCards) {
+      onOpenNoteInSideCards(backlink.noteId, sourceBlockId ? { blockId: sourceBlockId } : undefined);
+      return;
+    }
+    if (surfaceActions.openInSideCards) {
+      surfaceActions.openInSideCards(
+        backlink.noteId,
+        sourceBlockId ? { blockId: sourceBlockId } : undefined,
+      );
+      return;
+    }
+    navigateToNote(backlink.workspaceId, backlink.noteId, sourceBlockId);
   };
 
   const handleOutgoingClick = (ref: NoteOutgoingRefInfo) => {
     if (ref.unresolved) return;
+    if (onNavigateNote) {
+      onAfterNavigate?.();
+      onNavigateNote(ref.noteId);
+      return;
+    }
     if (onOpenNoteInSideCards) {
       onOpenNoteInSideCards(ref.noteId);
+      return;
+    }
+    if (surfaceActions.openInSideCards) {
+      surfaceActions.openInSideCards(ref.noteId);
       return;
     }
     if (currentWorkspaceId && onFocusNote) {
@@ -162,6 +323,10 @@ export function NoteInfoContent({
     && state.info.placements[0]?.workspaceId === currentWorkspaceId,
   );
 
+  const canOpenAnyCard = Boolean(
+    onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || router,
+  );
+
   return (
     <AsyncStateView
       status={state.status}
@@ -197,6 +362,12 @@ export function NoteInfoContent({
                 onFilterByTag(tag);
               } : undefined}
               onTagsChanged={() => setRetryCount((value) => value + 1)}
+            />
+            <CardTagPropertiesSection
+              noteId={state.info.noteId}
+              tagIdsKey={(state.info.tags ?? []).map((t) => t.id).join(",")}
+              firstTagId={(state.info.tags ?? [])[0]?.id}
+              onOpenCard={onOpenNoteInSideCards ? (id) => onOpenNoteInSideCards(id) : undefined}
             />
           </section>
 
@@ -262,68 +433,151 @@ export function NoteInfoContent({
           </section>
 
           <section aria-label="Incoming Backlinks">
-            <div className="mb-1.5 flex items-center justify-between px-1">
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
               <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
                 <Link2 size={12} aria-hidden="true" />
                 <span>Incoming Backlinks</span>
               </h3>
               <span className="text-2xs font-medium tabular-nums text-muted">
-                {state.info.backlinks.length}
+                {backlinkQuery.trim()
+                  ? `${filteredBacklinkCount} / ${rawBacklinks.length}`
+                  : rawBacklinks.length}
               </span>
             </div>
 
-            {state.info.backlinks.length === 0 ? (
+            {rawBacklinks.length === 0 ? (
               <EmptyState compact message="No incoming backlinks yet" />
             ) : (
-              <div className="grid gap-1">
-                {state.info.backlinks.map((backlink) => {
-                  const canOpen = Boolean(onOpenNoteInSideCards || backlink.workspaceId);
-                  return (
-                    <div
-                      key={`${backlink.noteId}-${backlink.kind}`}
-                      className="flex items-center gap-1 rounded-md border border-transparent px-1 py-0.5 transition-colors hover:bg-tint"
-                    >
-                      <button
-                        type="button"
-                        disabled={!canOpen}
-                        title={canOpen ? undefined : "Unplaced card — place it in a workspace to open"}
-                        className={cn(
-                          "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-                          canOpen ? "text-ink" : "cursor-not-allowed text-muted opacity-60",
-                        )}
-                        onClick={() => handleBacklinkClick(backlink)}
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium text-ink">
-                            {backlink.label.trim() || "Untitled card"}
-                          </span>
-                          {backlink.excerpt ? (
-                            <span className="block truncate text-2xs text-muted">
-                              {backlink.excerpt}
-                            </span>
-                          ) : (
-                            <span className="block truncate text-2xs text-muted">
-                              {backlink.workspaceTitle.trim() || (backlink.workspaceId ? "Workspace" : "Unplaced card")}
-                            </span>
-                          )}
-                        </span>
-                        <Badge variant="outline">{BACKLINK_KIND_LABEL[backlink.kind]}</Badge>
-                      </button>
-                      {onPlaceNote && currentWorkspaceId && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          className="shrink-0 text-muted hover:text-accent"
-                          aria-label={`Place ${backlink.label.trim() || "Note"} on current canvas`}
-                          onClick={() => onPlaceNote(backlink.noteId)}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <SearchInput
+                      value={backlinkQuery}
+                      onChange={setBacklinkQuery}
+                      onClear={() => setBacklinkQuery("")}
+                      placeholder="Filter backlinks…"
+                      aria-label="Filter incoming backlinks"
+                    />
+                  </div>
+                  <SelectMenu
+                    aria-label="Sort incoming backlinks"
+                    size="sm"
+                    value={backlinkSort}
+                    onChange={(next) => setBacklinkSort(next as BacklinkSortMode)}
+                    options={[
+                      { value: "recent", label: "Recent" },
+                      { value: "title", label: "Title A–Z" },
+                      { value: "kind", label: "Reference type" },
+                    ]}
+                  />
+                </div>
+
+                {backlinkGroups.length === 0 ? (
+                  <EmptyState compact message="No backlinks match your filter." />
+                ) : (
+                  <div className="grid gap-1.5">
+                    {backlinkGroups.map((group) => {
+                      const isCollapsed = Boolean(collapsedGroups[group.noteId]);
+                      const canOpen = Boolean(canOpenAnyCard || group.workspaceId);
+                      return (
+                        <div
+                          key={group.noteId}
+                          data-backlink-group={group.noteId}
+                          className="rounded-lg border border-line/80 bg-canvas"
                         >
-                          <Plus size={11} aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })}
+                          <div className="flex items-center gap-1 px-1.5 py-1">
+                            <button
+                              type="button"
+                              aria-expanded={!isCollapsed}
+                              aria-label={`${isCollapsed ? "Expand" : "Collapse"} references from ${group.label}`}
+                              onClick={() =>
+                                setCollapsedGroups((prev) => ({
+                                  ...prev,
+                                  [group.noteId]: !prev[group.noteId],
+                                }))
+                              }
+                              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink"
+                            >
+                              <ChevronRight
+                                size={12}
+                                className={cn("transition-transform duration-150", !isCollapsed && "rotate-90")}
+                                aria-hidden="true"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canOpen}
+                              onClick={() => handleBacklinkClick(group.items[0])}
+                              className={cn(
+                                "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                                canOpen ? "text-ink hover:bg-tint" : "cursor-not-allowed text-muted opacity-60",
+                              )}
+                            >
+                              <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">
+                                {group.label}
+                              </span>
+                              <Badge variant="neutral" className="shrink-0 tabular-nums">
+                                {group.items.length}
+                              </Badge>
+                            </button>
+                            {onPlaceNote && currentWorkspaceId && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                className="shrink-0 text-muted hover:text-accent"
+                                aria-label={`Place ${group.label} on current canvas`}
+                                onClick={() => onPlaceNote(group.noteId)}
+                              >
+                                <Plus size={11} aria-hidden="true" />
+                              </Button>
+                            )}
+                          </div>
+
+                          {!isCollapsed && (
+                            <div className="space-y-0.5 border-t border-line/60 px-1.5 py-1">
+                              {group.items.map((backlink, idx) => {
+                                const sourceBlockId = readBacklinkSourceBlockId(backlink);
+                                const excerpt = backlink.excerpt?.trim()
+                                  || backlink.workspaceTitle.trim()
+                                  || (backlink.workspaceId ? "Workspace reference" : "Referenced in note");
+                                return (
+                                  <button
+                                    key={`${backlink.noteId}-${backlink.kind}-${sourceBlockId ?? idx}`}
+                                    type="button"
+                                    disabled={!canOpen}
+                                    data-backlink-source-block={sourceBlockId}
+                                    title={
+                                      canOpen
+                                        ? sourceBlockId
+                                          ? "Jump to referencing block"
+                                          : "Open referencing note"
+                                        : "Unplaced card — place it in a workspace to open"
+                                    }
+                                    onClick={() => handleBacklinkClick(backlink)}
+                                    className={cn(
+                                      "flex w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                                      canOpen
+                                        ? "text-ink hover:bg-tint"
+                                        : "cursor-not-allowed text-muted opacity-60",
+                                    )}
+                                  >
+                                    <span className="line-clamp-2 min-w-0 flex-1 text-xs leading-snug text-muted">
+                                      {excerpt}
+                                    </span>
+                                    <Badge variant="outline" className="mt-0.5 shrink-0">
+                                      {BACKLINK_KIND_LABEL[backlink.kind]}
+                                    </Badge>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -344,7 +598,9 @@ export function NoteInfoContent({
             ) : (
               <div className="grid gap-1">
                 {(state.info.outgoing ?? []).map((ref) => {
-                  const canOpen = !ref.unresolved && Boolean(onOpenNoteInSideCards || (currentWorkspaceId && onFocusNote));
+                  const canOpen = !ref.unresolved && Boolean(
+                    onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || (currentWorkspaceId && onFocusNote),
+                  );
                   return (
                     <div
                       key={`${ref.noteId}-${ref.kind}`}

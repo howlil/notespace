@@ -1,5 +1,6 @@
 import { fetchTransport, json, request, type HttpTransport } from "./client";
 import { notifyLibraryChanged } from "./library-invalidation";
+import type { NoteSummary } from "./note-api";
 
 export type Tag = {
   id: string;
@@ -7,6 +8,110 @@ export type Tag = {
   normalizedKey: string;
   createdAt: string;
   updatedAt: string;
+};
+
+export type TagPropertyKind =
+  | "text"
+  | "number"
+  | "select"
+  | "multi_select"
+  | "date"
+  | "checkbox"
+  | "url"
+  | "phone"
+  | "email"
+  | "relation";
+
+export type TagPropertyOption = {
+  id: string;
+  label: string;
+  color: string;
+};
+
+export type TagProperty = {
+  id: string;
+  tagId: string;
+  name: string;
+  kind: TagPropertyKind;
+  options: TagPropertyOption[];
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CardPropertyValue = {
+  noteId: string;
+  propertyId: string;
+  value: unknown;
+  updatedAt: string;
+};
+
+export type TagFilterOperator =
+  | "contains"
+  | "does_not_contain"
+  | "is"
+  | "is_not"
+  | "is_empty"
+  | "is_not_empty"
+  | "gt"
+  | "lt"
+  | "is_checked"
+  | "is_unchecked";
+
+export type TagFilterRule = {
+  id: string;
+  field: string; // "title" | "created_at" | "updated_at" | propertyId
+  operator: TagFilterOperator;
+  value?: string;
+};
+
+export type TagFilterGroup = {
+  conjunction: "and" | "or";
+  rules: TagFilterRule[];
+};
+
+export type TagSortRule = {
+  id: string;
+  field: string; // "title" | "created_at" | "updated_at" | propertyId
+  direction: "asc" | "desc";
+};
+
+export type TagView = {
+  id: string;
+  tagId: string;
+  name: string;
+  kind: "table" | "kanban";
+  groupByPropertyId: string;
+  filter: TagFilterGroup;
+  sort: TagSortRule[];
+  hiddenColumns: string[];
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TagDatabase = {
+  tag: Tag;
+  properties: TagProperty[];
+  views: TagView[];
+  cards: NoteSummary[];
+  values: CardPropertyValue[];
+  totalCards?: number;
+  hasMore?: boolean;
+};
+
+export type NotePropertyDisplay = {
+  propertyId: string;
+  tagId: string;
+  propertyName: string;
+  kind: TagPropertyKind;
+  options: TagPropertyOption[];
+  value: unknown;
+};
+
+export type NotePropertiesResponse = {
+  properties: TagProperty[];
+  values: CardPropertyValue[];
 };
 
 interface TagHttpClient {
@@ -17,6 +122,32 @@ interface TagHttpClient {
   assignNoteTag(noteId: string, tagId: string): Promise<void>;
   removeNoteTag(noteId: string, tagId: string): Promise<void>;
   batchUpdateNoteTags(noteIds: string[], addTagIds: string[], removeTagIds: string[]): Promise<void>;
+  getTagDatabase(tagId: string, options?: { limit?: number; offset?: number }): Promise<TagDatabase>;
+  createTagProperty(tagId: string, input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[] }): Promise<TagProperty>;
+  updateTagProperty(
+    tagId: string,
+    propId: string,
+    patch: { name?: string; kind?: TagPropertyKind; options?: TagPropertyOption[]; sortOrder?: number },
+  ): Promise<TagProperty>;
+  deleteTagProperty(tagId: string, propId: string): Promise<void>;
+  createTagView(tagId: string, input: { name: string; kind: "table" | "kanban"; groupByPropertyId?: string }): Promise<TagView>;
+  updateTagView(
+    tagId: string,
+    viewId: string,
+    patch: {
+      name?: string;
+      kind?: "table" | "kanban";
+      groupByPropertyId?: string;
+      filter?: TagFilterGroup;
+      sort?: TagSortRule[];
+      hiddenColumns?: string[];
+      sortOrder?: number;
+    },
+  ): Promise<TagView>;
+  deleteTagView(tagId: string, viewId: string): Promise<void>;
+  getNoteProperties(noteId: string): Promise<NotePropertiesResponse>;
+  putCardPropertyValue(noteId: string, propId: string, value: unknown): Promise<CardPropertyValue>;
+  listWorkspaceCardProperties(workspaceId: string): Promise<Record<string, NotePropertyDisplay[]>>;
 }
 
 function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttpClient {
@@ -68,6 +199,71 @@ function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttp
       }, transport);
       notifyLibraryChanged();
     },
+    getTagDatabase: (tagId, options) => {
+      const params = new URLSearchParams();
+      if (typeof options?.limit === "number") params.set("limit", String(options.limit));
+      if (typeof options?.offset === "number") params.set("offset", String(options.offset));
+      const qs = params.toString();
+      return request<TagDatabase>(
+        `/api/tags/${encodeURIComponent(tagId)}/database${qs ? `?${qs}` : ""}`,
+        undefined,
+        transport,
+      );
+    },
+    createTagProperty: async (tagId, input) => {
+      const created = await request<TagProperty>(`/api/tags/${encodeURIComponent(tagId)}/properties`, {
+        method: "POST",
+        ...json(input),
+      }, transport);
+      notifyLibraryChanged();
+      return created;
+    },
+    updateTagProperty: async (tagId, propId, patch) => {
+      const updated = await request<TagProperty>(`/api/tags/${encodeURIComponent(tagId)}/properties/${encodeURIComponent(propId)}`, {
+        method: "PATCH",
+        ...json(patch),
+      }, transport);
+      notifyLibraryChanged();
+      return updated;
+    },
+    deleteTagProperty: async (tagId, propId) => {
+      await request<void>(`/api/tags/${encodeURIComponent(tagId)}/properties/${encodeURIComponent(propId)}`, {
+        method: "DELETE",
+      }, transport);
+      notifyLibraryChanged();
+    },
+    createTagView: (tagId, input) =>
+      request<TagView>(`/api/tags/${encodeURIComponent(tagId)}/views`, {
+        method: "POST",
+        ...json(input),
+      }, transport),
+    updateTagView: (tagId, viewId, patch) =>
+      request<TagView>(`/api/tags/${encodeURIComponent(tagId)}/views/${encodeURIComponent(viewId)}`, {
+        method: "PATCH",
+        ...json(patch),
+      }, transport),
+    deleteTagView: (tagId, viewId) =>
+      request<void>(`/api/tags/${encodeURIComponent(tagId)}/views/${encodeURIComponent(viewId)}`, {
+        method: "DELETE",
+      }, transport),
+    getNoteProperties: (noteId) =>
+      request<NotePropertiesResponse>(`/api/notes/${encodeURIComponent(noteId)}/properties`, undefined, transport),
+    putCardPropertyValue: async (noteId, propId, value) => {
+      const updated = await request<CardPropertyValue>(`/api/notes/${encodeURIComponent(noteId)}/properties/${encodeURIComponent(propId)}`, {
+        method: "PUT",
+        ...json({ value }),
+      }, transport);
+      notifyLibraryChanged();
+      return updated;
+    },
+    listWorkspaceCardProperties: async (workspaceId) => {
+      const res = await request<{ propertiesByNoteId?: Record<string, NotePropertyDisplay[]> }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/note-properties`,
+        undefined,
+        transport,
+      );
+      return res?.propertiesByNoteId ?? {};
+    },
   };
 }
 
@@ -79,3 +275,13 @@ export const deleteTag = defaultClient.deleteTag;
 export const assignNoteTag = defaultClient.assignNoteTag;
 export const removeNoteTag = defaultClient.removeNoteTag;
 export const batchUpdateNoteTags = defaultClient.batchUpdateNoteTags;
+export const getTagDatabase = defaultClient.getTagDatabase;
+export const createTagProperty = defaultClient.createTagProperty;
+export const updateTagProperty = defaultClient.updateTagProperty;
+export const deleteTagProperty = defaultClient.deleteTagProperty;
+export const createTagView = defaultClient.createTagView;
+export const updateTagView = defaultClient.updateTagView;
+export const deleteTagView = defaultClient.deleteTagView;
+export const getNoteProperties = defaultClient.getNoteProperties;
+export const putCardPropertyValue = defaultClient.putCardPropertyValue;
+export const listWorkspaceCardProperties = defaultClient.listWorkspaceCardProperties;

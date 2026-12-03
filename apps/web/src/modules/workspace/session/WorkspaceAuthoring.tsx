@@ -4,6 +4,7 @@ import { useTheme } from "../../../shared/ui/theme/theme-provider";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
 import { useWorkspaceSession } from "./use-workspace-session";
 import { normalizeWorkspaceContent } from "../model/workspace-content";
+import type { NoteHighlightTone } from "../../../entities/note";
 import { workspaceContentOf, type Workspace } from "../../../entities/workspace";
 import { registerDesktopFlush } from "../../../platform/runtime/durability-barrier";
 import { CanvasConflictRecovery } from "./CanvasConflictRecovery";
@@ -12,7 +13,23 @@ import type { SaveStatus } from "../model/autosave";
 import {
   useCanvasNoteSnapshot,
   useSharedNoteStore,
+  type SideCardOpenOptions,
 } from "../../note-editor";
+
+type WorkspaceOutlineKind = "note" | "frame" | "shortcut" | "mindmap" | "object";
+
+type WorkspaceMindmapFromHighlightsInput = {
+  sourceNoteId: string;
+  sourceTitle: string;
+  highlights: Array<{
+    highlightNoteId: string;
+    quote: string;
+    annotation?: string;
+    page?: number;
+    color?: NoteHighlightTone;
+  }>;
+  groupBy?: "page" | "color" | "flat";
+};
 
 const CanvasEditor = lazy(() => import("../../canvas/core/CanvasEditor"));
 
@@ -30,6 +47,7 @@ export function useWorkspaceAuthoring({
   rightPanelOpen = false,
   onToggleRightPanel,
   onRegisterNotePlacer,
+  onRegisterMindmapFromHighlights,
   onRegisterFocusHandlers,
   onSelectNoteId,
   onOpenInSideCards,
@@ -50,20 +68,21 @@ export function useWorkspaceAuthoring({
   rightPanelOpen?: boolean;
   onToggleRightPanel?: () => void;
   onRegisterNotePlacer?: (placer: (noteId: string, options?: { clientPoint?: { x: number; y: number }; allowDuplicate?: boolean }) => Promise<void> | void) => (() => void) | void;
+  onRegisterMindmapFromHighlights?: (handler: (input: WorkspaceMindmapFromHighlightsInput) => void) => (() => void) | void;
   onRegisterFocusHandlers?: (handlers: { focusNote: (noteId: string) => void; focusElement: (elementId: string) => void }) => (() => void) | void;
   onSelectNoteId?: (noteId: string | null) => void;
-  onOpenInSideCards?: (noteId: string) => void;
+  onOpenInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onOpenNoteInfo?: (noteId: string) => void;
   onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
   onOutlineChange?: (
-    items: Array<{ elementId: string; noteId?: string; label: string; kind: "note" | "frame" | "shortcut" | "object" }>,
+    items: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>,
     tree?: {
       sections: Array<{
         elementId: string;
         label: string;
-        children: Array<{ elementId: string; noteId?: string; label: string; kind: "note" | "frame" | "shortcut" | "object" }>;
+        children: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>;
       }>;
-      ungrouped: Array<{ elementId: string; noteId?: string; label: string; kind: "note" | "frame" | "shortcut" | "object" }>;
+      ungrouped: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>;
     },
   ) => void;
 }) {
@@ -295,6 +314,7 @@ export function useWorkspaceAuthoring({
           rightPanelOpen={rightPanelOpen}
           onToggleRightPanel={onToggleRightPanel}
           onRegisterNotePlacer={onRegisterNotePlacer}
+          onRegisterMindmapFromHighlights={onRegisterMindmapFromHighlights}
           onRegisterFocusHandlers={onRegisterFocusHandlers}
           onSelectNoteId={onSelectNoteId}
           onOpenInSideCards={onOpenInSideCards}

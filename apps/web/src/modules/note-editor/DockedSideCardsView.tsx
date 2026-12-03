@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, FileText, GripVertical, Info, MapPin, Maximize2, Pencil, Plus, X } from "lucide-react";
-import { noteFirstLine, type NoteDocument } from "../../entities/note";
+import {
+  isEmptyNoteDocument,
+  noteFirstLine,
+  notePlainText,
+  type NoteDocument,
+  type NoteHighlightTone,
+  type NoteMediaBlockNode,
+} from "../../entities/note";
 import {
   AsyncStateView,
   Button,
@@ -12,19 +19,35 @@ import {
   Skeleton,
   cn,
 } from "../../shared/ui";
-import { MarkdownNoteEditor } from "./MarkdownNoteEditor";
+import {
+  readCachedHighlightTone,
+  subscribeHighlightSync,
+} from "./highlight-sync";
+import { BlockNoteEditor } from "./BlockNoteEditor";
 import { NoteInfoContent } from "./NoteInfoContent";
 import { NoteReadView } from "./NoteReadView";
-import { NoteSourcePanel } from "./NoteSourcePanel";
+import { NoteSourcePanel, type SourceHighlightsMindmapInput } from "./NoteSourcePanel";
 import { joinCardDocument, splitCardDocument } from "./model/card-document-sections";
-import { ensureBlockIdInMarkdown, toggleNoteDetails, toggleNoteTask } from "./model/note-markdown";
 import {
-  extractPrimaryMediaFromMarkdown,
+  extractPrimaryMediaFromDoc,
+  findBlockPreviewInDoc,
+  joinCardDocTitleAndBody,
+  restorePrimaryMediaInDoc,
+  splitCardDocTitleAndBody,
+  stripPrimaryMediaFromDoc,
+  toggleCollapseInDoc,
+  toggleTaskInDoc,
+} from "./model/note-doc-helpers";
+import {
+  ensureNoteDocument,
+  markdownToNoteDocument,
+  noteDocumentToMarkdown,
+} from "./model/note-markdown-codec";
+import {
   extractSourceLocationFromMarkdown,
   formatTimestamp,
-  restorePrimaryMediaDirectiveInMarkdown,
-  stripPrimaryMediaDirectiveFromMarkdown,
 } from "./model/note-media";
+import { PDF_HIGHLIGHT_SWATCHES } from "./model/pdf-geometry";
 import type { SideCardOpenOptions } from "./note-surface-actions";
 import { useCanvasNoteSnapshot, useSharedNoteStore } from "./use-note-store";
 
@@ -49,56 +72,90 @@ export type DockedSideCardsViewProps = {
   onCloseCard: (noteId: string) => void;
   onPlaceNote?: (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => void;
   onPlaceNoteElsewhere?: (noteId: string) => void;
+  onCreateMindmapFromHighlights?: (input: SourceHighlightsMindmapInput) => void;
   onFocusNote?: (noteId: string) => void;
   onOpenCardPage?: (noteId: string) => void;
   onOpenNoteInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onFilterByTag?: (tagId: string) => void;
 };
 
-function splitSourceCardNotes(text: string): {
-  directiveLine: string | null;
-  notesText: string;
-  restore: (editedNotesText: string) => string;
+function splitSourceCardNotesDoc(doc: NoteDocument): {
+  primaryMedia: NoteMediaBlockNode | null;
+  notesDoc: NoteDocument;
+  restore: (editedNotesDoc: NoteDocument) => NoteDocument;
 } {
-  const split = splitCardDocument(text);
-  const strippedBody = stripPrimaryMediaDirectiveFromMarkdown(split.body);
-  if (strippedBody.directiveLine) {
+  const split = splitCardDocTitleAndBody(doc);
+  const strippedBody = stripPrimaryMediaFromDoc(split.bodyDoc);
+  if (strippedBody.primaryMedia) {
+    const media = strippedBody.primaryMedia;
     return {
-      directiveLine: strippedBody.directiveLine,
-      notesText: strippedBody.notesText,
-      restore: (editedNotesText) =>
-        joinCardDocument(
-          split.headline,
-          restorePrimaryMediaDirectiveInMarkdown(strippedBody.directiveLine, editedNotesText),
-          split.prefix,
+      primaryMedia: media,
+      notesDoc: strippedBody.notesDoc,
+      restore: (editedNotesDoc) =>
+        joinCardDocTitleAndBody(
+          split.title,
+          restorePrimaryMediaInDoc(editedNotesDoc, media),
+          { titleBlockId: split.titleBlockId, titleKind: split.titleKind },
         ),
     };
   }
-  const strippedFull = stripPrimaryMediaDirectiveFromMarkdown(text);
+  const strippedFull = stripPrimaryMediaFromDoc(doc);
+  if (strippedFull.primaryMedia) {
+    const media = strippedFull.primaryMedia;
+    return {
+      primaryMedia: media,
+      notesDoc: strippedFull.notesDoc,
+      restore: (editedNotesDoc) => restorePrimaryMediaInDoc(editedNotesDoc, media),
+    };
+  }
   return {
-    directiveLine: strippedFull.directiveLine,
-    notesText: strippedFull.notesText,
-    restore: (editedNotesText) =>
-      restorePrimaryMediaDirectiveInMarkdown(strippedFull.directiveLine, editedNotesText),
+    primaryMedia: null,
+    notesDoc: doc,
+    restore: (editedNotesDoc) => editedNotesDoc,
   };
 }
 
-function stripBareMediaUrlForDisplay(text: string, mediaSrc: string): string {
+function stripBareMediaUrlForDisplayDoc(doc: NoteDocument, mediaSrc: string): {
+  notesDoc: NoteDocument;
+  restore: (editedNotesDoc: NoteDocument) => NoteDocument;
+} {
+  const text = noteDocumentToMarkdown(doc);
   const trimmedSrc = mediaSrc.trim();
   const split = splitCardDocument(text);
   const bodyLines = split.body.split(/\r?\n/);
   const bodyIndex = bodyLines.findIndex((line) => line.trim() === trimmedSrc);
   if (bodyIndex !== -1) {
+    const strippedLine = bodyLines[bodyIndex];
     bodyLines.splice(bodyIndex, 1);
-    return bodyLines.join("\n").trim();
+    return {
+      notesDoc: markdownToNoteDocument(bodyLines.join("\n").trim()),
+      restore: (editedNotesDoc) =>
+        markdownToNoteDocument(
+          joinCardDocument(
+            split.headline,
+            [strippedLine, noteDocumentToMarkdown(editedNotesDoc).trim()].filter(Boolean).join("\n\n"),
+            split.prefix,
+          ),
+        ),
+    };
   }
   const allLines = text.split(/\r?\n/);
   const fullIndex = allLines.findIndex((line) => line.trim() === trimmedSrc);
   if (fullIndex !== -1) {
+    const strippedLine = allLines[fullIndex];
     allLines.splice(fullIndex, 1);
-    return allLines.join("\n").trim();
+    return {
+      notesDoc: markdownToNoteDocument(allLines.join("\n").trim()),
+      restore: (editedNotesDoc) =>
+        markdownToNoteDocument(
+          [strippedLine, noteDocumentToMarkdown(editedNotesDoc).trim()].filter(Boolean).join("\n\n"),
+        ),
+    };
   }
-  return text;
+  return {
+    notesDoc: doc,
+    restore: (editedNotesDoc) => editedNotesDoc,
+  };
 }
 
 const LAYOUT_OPTIONS = [
@@ -119,6 +176,7 @@ export function DockedSideCardsView({
   onCloseCard,
   onPlaceNote,
   onPlaceNoteElsewhere,
+  onCreateMindmapFromHighlights,
   onFocusNote,
   onOpenCardPage,
   onOpenNoteInSideCards,
@@ -132,6 +190,13 @@ export function DockedSideCardsView({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedBlockNoteId, setCopiedBlockNoteId] = useState<string | null>(null);
   const [dragGhost, setDragGhost] = useState<{ noteId: string; label: string; x: number; y: number } | null>(null);
+  const [, setToneRevision] = useState(0);
+
+  useEffect(() => {
+    return subscribeHighlightSync(() => {
+      setToneRevision((prev) => prev + 1);
+    });
+  }, []);
 
   useEffect(() => {
     if (!expandedInfoNoteId) return;
@@ -158,21 +223,28 @@ export function DockedSideCardsView({
     void store.flush(noteId).catch(() => undefined);
   }, [store]);
 
-  const handleCopyBlockLink = useCallback((noteId: string, text: string, blockIndex: number) => {
-    const result = ensureBlockIdInMarkdown(text, blockIndex);
-    if (!result) return;
-    if (result.text !== text) {
-      store.queue(noteId, { type: "markdown", text: result.text });
-    }
-    const label = (result.excerpt || "Block").replace(/[[\]\r\n]+/g, " ").trim() || "Block";
-    const link = `[${label}](/cards/${encodeURIComponent(noteId)}?blockId=${encodeURIComponent(result.blockId)})`;
+  const handleCopyBlockLink = useCallback((
+    noteId: string,
+    doc: NoteDocument,
+    blockIndex: number,
+    existingBlockId?: string,
+  ) => {
+    const normalizedDoc = ensureNoteDocument(doc);
+    const blockId = existingBlockId ?? normalizedDoc.content[blockIndex]?.attrs.blockId;
+    if (!blockId) return;
+    const excerpt = findBlockPreviewInDoc(normalizedDoc, blockId, 80)
+      ?? (normalizedDoc.content[blockIndex]
+        ? notePlainText({ type: "doc", version: 2, content: [normalizedDoc.content[blockIndex]] })
+        : "");
+    const label = (excerpt || "Block").replace(/[[\]\r\n]+/g, " ").trim() || "Block";
+    const link = `[${label}](/cards/${encodeURIComponent(noteId)}?blockId=${encodeURIComponent(blockId)})`;
     void navigator.clipboard?.writeText(link).then(() => {
       setCopiedBlockNoteId(noteId);
       window.setTimeout(() => {
         setCopiedBlockNoteId((curr) => (curr === noteId ? null : curr));
       }, 1500);
     }).catch(() => undefined);
-  }, [store]);
+  }, []);
 
   const handleCardPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>, noteId: string, label: string) => {
     if (event.button !== 0 || !activeWorkspaceId || !onPlaceNote) return;
@@ -231,7 +303,21 @@ export function DockedSideCardsView({
   const isPdfSideCard = (noteId: string): boolean => {
     const entry = snapshot.entries[noteId];
     return entry?.status === "ready"
-      && extractPrimaryMediaFromMarkdown(entry.note.document.text)?.mediaType === "pdf";
+      && extractPrimaryMediaFromDoc(entry.note.document)?.mediaType === "pdf";
+  };
+
+  const isAudioOrVideoSideCard = (noteId: string): boolean => {
+    const entry = snapshot.entries[noteId];
+    if (entry?.status !== "ready") return false;
+    const t = extractPrimaryMediaFromDoc(entry.note.document)?.mediaType;
+    return t === "audio" || t === "video" || t === "youtube";
+  };
+
+  const getHighlightCardTone = (noteId: string): NoteHighlightTone | undefined => {
+    const entry = snapshot.entries[noteId];
+    if (entry?.status !== "ready" && entry?.status !== "trashed") return undefined;
+    if (entry.note.kind !== "highlight") return undefined;
+    return readCachedHighlightTone(noteId) ?? "yellow";
   };
 
   const renderCardSaveIndicator = (noteId: string) => {
@@ -292,24 +378,42 @@ export function DockedSideCardsView({
                 noteId={noteId}
                 document={entry.note.document}
                 highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                onCopyBlockLink={(blockIndex) => handleCopyBlockLink(noteId, entry.note.document.text, blockIndex)}
+                onCopyBlockLink={(blockIndex, existingBlockId) =>
+                  handleCopyBlockLink(noteId, entry.note.document, blockIndex, existingBlockId)}
               />
             </div>
           </div>
         )}
         {entry.status === "ready" && (() => {
-          const sourceMedia = extractPrimaryMediaFromMarkdown(entry.note.document.text);
-          const sourceNotes = sourceMedia ? splitSourceCardNotes(entry.note.document.text) : null;
+          const sourceMedia = extractPrimaryMediaFromDoc(entry.note.document);
+          const sourceNotes = sourceMedia ? splitSourceCardNotesDoc(entry.note.document) : null;
           const isPdfSource = sourceMedia?.mediaType === "pdf";
-          const stripMediaInEditor = Boolean(isPdfSource && sourceNotes?.directiveLine);
+          const stripMediaInEditor = Boolean(isPdfSource && sourceNotes?.primaryMedia);
           const cardLocate = locateTarget?.noteId === noteId ? locateTarget : null;
 
           if (isPdfSource && sourceMedia) {
-            const pdfNotesText = sourceNotes?.notesText ?? "";
+            const pdfNotesDoc = sourceNotes?.notesDoc ?? entry.note.document;
+            const hasPdfNotes = !isEmptyNoteDocument(pdfNotesDoc);
             const notesPaddingClass = options?.flush ? "p-2.5" : "";
             const pdfEditorDoc: NoteDocument = stripMediaInEditor && sourceNotes
-              ? { type: "markdown", text: sourceNotes.notesText }
+              ? sourceNotes.notesDoc
               : entry.note.document;
+
+            const applyPdfNotesUpdate = (nextNotesDoc: NoteDocument) => {
+              if (stripMediaInEditor && sourceNotes) {
+                handleDocumentChange(noteId, sourceNotes.restore(nextNotesDoc));
+                return;
+              }
+              handleDocumentChange(noteId, nextNotesDoc);
+            };
+
+            const handleInsertSideCardHighlights = (markdown: string) => {
+              const trimmed = markdown.trim();
+              if (!trimmed) return;
+              const existingMd = noteDocumentToMarkdown(pdfNotesDoc).trimEnd();
+              const nextMd = existingMd ? `${existingMd}\n\n${trimmed}` : trimmed;
+              applyPdfNotesUpdate(markdownToNoteDocument(nextMd));
+            };
 
             const notesSlot = isEditing ? (
               <div className={cn("space-y-2", notesPaddingClass)}>
@@ -327,36 +431,35 @@ export function DockedSideCardsView({
                     <span>{snapshot.saves[noteId] === "saving" ? "Saving…" : "Done"}</span>
                   </Button>
                 </div>
-                <MarkdownNoteEditor
+                <BlockNoteEditor
                   noteId={entry.note.id}
                   workspaceId={activeWorkspaceId ?? ""}
                   document={pdfEditorDoc}
+                  highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
                   placeholder="Write notes about this PDF…"
                   readDocument={() => {
                     const current = store.readDocument(noteId);
                     if (!current) return undefined;
                     if (stripMediaInEditor) {
-                      return { type: "markdown", text: splitSourceCardNotes(current.text).notesText };
+                      return splitSourceCardNotesDoc(current).notesDoc;
                     }
                     return current;
                   }}
-                  onDocumentChange={(doc) => {
-                    if (stripMediaInEditor && sourceNotes) {
-                      handleDocumentChange(noteId, {
-                        type: "markdown",
-                        text: sourceNotes.restore(doc.text),
-                      });
-                      return;
-                    }
-                    handleDocumentChange(noteId, doc);
-                  }}
+                  onDocumentChange={applyPdfNotesUpdate}
                   onResize={() => {}}
                   onError={(msg) => setSaveError(msg)}
                   onEscape={() => finishEditing(noteId)}
+                  onNavigateNote={(targetId, opts) => {
+                    if (onOpenNoteInSideCards) {
+                      onOpenNoteInSideCards(targetId, opts?.blockId ? { blockId: opts.blockId } : undefined);
+                    } else {
+                      onOpenCardPage?.(targetId);
+                    }
+                  }}
                 />
                 {saveError && <p className="m-0 text-xs text-danger">{saveError}</p>}
               </div>
-            ) : pdfNotesText.trim().length > 0 ? (
+            ) : hasPdfNotes ? (
               <div className={cn("space-y-2", notesPaddingClass)}>
                 <div className="flex items-center justify-end gap-1.5">
                   {renderCardSaveIndicator(noteId)}
@@ -380,20 +483,22 @@ export function DockedSideCardsView({
                 >
                   <NoteReadView
                     noteId={noteId}
-                    document={{ type: "markdown", text: pdfNotesText }}
+                    document={pdfNotesDoc}
                     highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                    onToggleTask={(index, checked) => {
-                      const nextNotes = toggleNoteTask(pdfNotesText, index, checked);
-                      if (nextNotes !== pdfNotesText && sourceNotes) {
-                        store.queue(noteId, { type: "markdown", text: sourceNotes.restore(nextNotes) });
+                    onToggleTask={(index, checked, blockId) => {
+                      const nextNotes = toggleTaskInDoc(pdfNotesDoc, blockId ? { blockId } : { taskIndex: index }, checked);
+                      if (nextNotes !== pdfNotesDoc) {
+                        applyPdfNotesUpdate(nextNotes);
                       }
                     }}
-                    onToggleDetails={(index, open) => {
-                      const nextNotes = toggleNoteDetails(pdfNotesText, index, open);
-                      if (nextNotes !== pdfNotesText && sourceNotes) {
-                        store.queue(noteId, { type: "markdown", text: sourceNotes.restore(nextNotes) });
+                    onToggleDetails={(_index, open, blockId) => {
+                      if (!blockId) return;
+                      const nextNotes = toggleCollapseInDoc(pdfNotesDoc, blockId, open);
+                      if (nextNotes !== pdfNotesDoc) {
+                        applyPdfNotesUpdate(nextNotes);
                       }
                     }}
+                    onDocumentChange={applyPdfNotesUpdate}
                   />
                 </div>
               </div>
@@ -431,6 +536,8 @@ export function DockedSideCardsView({
                 onOpenInSideCards={onOpenNoteInSideCards}
                 onPlaceNote={onPlaceNote}
                 onPlaceOnWorkspace={onPlaceNoteElsewhere}
+                onInsertHighlightsToNotes={handleInsertSideCardHighlights}
+                onCreateMindmapFromHighlights={onCreateMindmapFromHighlights}
               />
             );
           }
@@ -438,15 +545,23 @@ export function DockedSideCardsView({
           if (isEditing) {
             return (
               <div className="space-y-2">
-                <MarkdownNoteEditor
+                <BlockNoteEditor
                   noteId={entry.note.id}
                   workspaceId={activeWorkspaceId ?? ""}
                   document={entry.note.document}
+                  highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
                   readDocument={() => store.readDocument(noteId)}
                   onDocumentChange={(doc) => handleDocumentChange(noteId, doc)}
                   onResize={() => {}}
                   onError={(msg) => setSaveError(msg)}
                   onEscape={() => finishEditing(noteId)}
+                  onNavigateNote={(targetId, opts) => {
+                    if (onOpenNoteInSideCards) {
+                      onOpenNoteInSideCards(targetId, opts?.blockId ? { blockId: opts.blockId } : undefined);
+                    } else {
+                      onOpenCardPage?.(targetId);
+                    }
+                  }}
                 />
                 {saveError && <p className="m-0 text-xs text-danger">{saveError}</p>}
               </div>
@@ -454,11 +569,26 @@ export function DockedSideCardsView({
           }
 
           if (sourceMedia) {
-            const nonPdfNotesText = sourceNotes?.directiveLine
-              ? sourceNotes.notesText
-              : sourceMedia.mediaType === "youtube"
-                ? stripBareMediaUrlForDisplay(entry.note.document.text, sourceMedia.src)
-                : (sourceNotes?.notesText ?? entry.note.document.text);
+            const strippedBareUrl = !sourceNotes?.primaryMedia && sourceMedia.mediaType === "youtube"
+              ? stripBareMediaUrlForDisplayDoc(entry.note.document, sourceMedia.src)
+              : null;
+            const nonPdfNotesDoc = sourceNotes?.primaryMedia
+              ? sourceNotes.notesDoc
+              : strippedBareUrl
+                ? strippedBareUrl.notesDoc
+                : (sourceNotes?.notesDoc ?? entry.note.document);
+            const applyNonPdfNotesUpdate = (nextNotesDoc: NoteDocument) => {
+              if (nextNotesDoc === nonPdfNotesDoc) return;
+              if (sourceNotes?.primaryMedia) {
+                store.queue(noteId, sourceNotes.restore(nextNotesDoc));
+                return;
+              }
+              if (strippedBareUrl) {
+                store.queue(noteId, strippedBareUrl.restore(nextNotesDoc));
+                return;
+              }
+              store.queue(noteId, nextNotesDoc);
+            };
 
             return (
               <div className="space-y-3">
@@ -477,8 +607,9 @@ export function DockedSideCardsView({
                   onOpenInSideCards={onOpenNoteInSideCards}
                   onPlaceNote={onPlaceNote}
                   onPlaceOnWorkspace={onPlaceNoteElsewhere}
+                  onCreateMindmapFromHighlights={onCreateMindmapFromHighlights}
                 />
-                {nonPdfNotesText.trim().length > 0 && (
+                {!isEmptyNoteDocument(nonPdfNotesDoc) && (
                   <div
                     className="notespace-note-prose cursor-text text-sm text-ink"
                     data-note-scroll=""
@@ -489,34 +620,18 @@ export function DockedSideCardsView({
                   >
                     <NoteReadView
                       noteId={noteId}
-                      document={{ type: "markdown", text: nonPdfNotesText }}
+                      document={nonPdfNotesDoc}
                       highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                      onToggleTask={(index, checked) => {
-                        if (sourceNotes?.directiveLine) {
-                          const nextNotes = toggleNoteTask(nonPdfNotesText, index, checked);
-                          if (nextNotes !== nonPdfNotesText) {
-                            store.queue(noteId, { type: "markdown", text: sourceNotes.restore(nextNotes) });
-                          }
-                          return;
-                        }
-                        const nextText = toggleNoteTask(entry.note.document.text, index, checked);
-                        if (nextText !== entry.note.document.text) {
-                          store.queue(noteId, { type: "markdown", text: nextText });
-                        }
+                      onToggleTask={(index, checked, blockId) => {
+                        applyNonPdfNotesUpdate(
+                          toggleTaskInDoc(nonPdfNotesDoc, blockId ? { blockId } : { taskIndex: index }, checked),
+                        );
                       }}
-                      onToggleDetails={(index, open) => {
-                        if (sourceNotes?.directiveLine) {
-                          const nextNotes = toggleNoteDetails(nonPdfNotesText, index, open);
-                          if (nextNotes !== nonPdfNotesText) {
-                            store.queue(noteId, { type: "markdown", text: sourceNotes.restore(nextNotes) });
-                          }
-                          return;
-                        }
-                        const nextText = toggleNoteDetails(entry.note.document.text, index, open);
-                        if (nextText !== entry.note.document.text) {
-                          store.queue(noteId, { type: "markdown", text: nextText });
-                        }
+                      onToggleDetails={(_index, open, blockId) => {
+                        if (!blockId) return;
+                        applyNonPdfNotesUpdate(toggleCollapseInDoc(nonPdfNotesDoc, blockId, open));
                       }}
+                      onDocumentChange={applyNonPdfNotesUpdate}
                     />
                   </div>
                 )}
@@ -525,7 +640,7 @@ export function DockedSideCardsView({
           }
 
           const highlightSourceLoc = entry.note.kind === "highlight"
-            ? extractSourceLocationFromMarkdown(entry.note.document.text)
+            ? extractSourceLocationFromMarkdown(noteDocumentToMarkdown(entry.note.document))
             : null;
           const locateLabel = highlightSourceLoc
             ? highlightSourceLoc.page
@@ -549,17 +664,28 @@ export function DockedSideCardsView({
                   noteId={noteId}
                   document={entry.note.document}
                   highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                  onCopyBlockLink={(blockIndex) => handleCopyBlockLink(noteId, entry.note.document.text, blockIndex)}
-                  onToggleTask={(index, checked) => {
-                    const nextText = toggleNoteTask(entry.note.document.text, index, checked);
-                    if (nextText !== entry.note.document.text) {
-                      store.queue(noteId, { type: "markdown", text: nextText });
+                  onCopyBlockLink={(blockIndex, existingBlockId) =>
+                    handleCopyBlockLink(noteId, entry.note.document, blockIndex, existingBlockId)}
+                  onToggleTask={(index, checked, blockId) => {
+                    const nextDoc = toggleTaskInDoc(
+                      entry.note.document,
+                      blockId ? { blockId } : { taskIndex: index },
+                      checked,
+                    );
+                    if (nextDoc !== entry.note.document) {
+                      store.queue(noteId, nextDoc);
                     }
                   }}
-                  onToggleDetails={(index, open) => {
-                    const nextText = toggleNoteDetails(entry.note.document.text, index, open);
-                    if (nextText !== entry.note.document.text) {
-                      store.queue(noteId, { type: "markdown", text: nextText });
+                  onToggleDetails={(_index, open, blockId) => {
+                    if (!blockId) return;
+                    const nextDoc = toggleCollapseInDoc(entry.note.document, blockId, open);
+                    if (nextDoc !== entry.note.document) {
+                      store.queue(noteId, nextDoc);
+                    }
+                  }}
+                  onDocumentChange={(nextDoc) => {
+                    if (nextDoc !== entry.note.document) {
+                      store.queue(noteId, nextDoc);
                     }
                   }}
                 />
@@ -711,6 +837,8 @@ export function DockedSideCardsView({
               ? (noteFirstLine(entry.note.document) || "Untitled")
               : "Card";
             const active = currentActiveId === noteId;
+            const tabHighlightTone = getHighlightCardTone(noteId);
+            const tabSwatch = tabHighlightTone ? PDF_HIGHLIGHT_SWATCHES[tabHighlightTone] : null;
             return (
               <div
                 key={noteId}
@@ -719,6 +847,13 @@ export function DockedSideCardsView({
                   active ? "border-accent bg-surface font-medium text-ink" : "border-line bg-transparent text-muted hover:bg-tint/40",
                 )}
               >
+                {tabSwatch && (
+                  <span
+                    className="size-2 shrink-0 rounded-full border"
+                    style={{ backgroundColor: tabSwatch.swatch, borderColor: tabSwatch.border }}
+                    aria-hidden="true"
+                  />
+                )}
                 <button
                   type="button"
                   className="min-w-0 flex-1 truncate text-left"
@@ -741,8 +876,26 @@ export function DockedSideCardsView({
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-2.5 no-scrollbar">
-        {layout === "tabs" && currentActiveId ? (
-          <div className="space-y-2 rounded-lg border border-line/85 bg-surface p-3">
+        {layout === "tabs" && currentActiveId ? (() => {
+          const activeHighlightTone = getHighlightCardTone(currentActiveId);
+          const activeHighlightSwatch = activeHighlightTone
+            ? PDF_HIGHLIGHT_SWATCHES[activeHighlightTone]
+            : null;
+          return (
+          <div
+            data-highlight-card-tone={activeHighlightTone}
+            className={cn(
+              "relative space-y-2 rounded-lg border border-line/85 bg-surface py-3 pr-3",
+              activeHighlightSwatch ? "pl-4" : "pl-3",
+            )}
+          >
+            {activeHighlightSwatch && (
+              <span
+                className="pointer-events-none absolute inset-y-2 left-0 w-[3px] rounded-r-full"
+                style={{ backgroundColor: activeHighlightSwatch.border }}
+                aria-hidden="true"
+              />
+            )}
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 {activeWorkspaceId && onPlaceNote && (
@@ -814,7 +967,8 @@ export function DockedSideCardsView({
             {renderCardBody(currentActiveId)}
             {!activeIsPdf && renderCardInfoFooter(currentActiveId)}
           </div>
-        ) : (
+          );
+        })() : (
           <div className="space-y-2">
             {sideCardIds.map((noteId) => {
               const entry = snapshot.entries[noteId];
@@ -827,15 +981,25 @@ export function DockedSideCardsView({
               const isEditing = editingNoteId === noteId;
               const isReady = entry?.status === "ready";
               const isPdf = isPdfSideCard(noteId);
+              const highlightTone = getHighlightCardTone(noteId);
+              const highlightSwatch = highlightTone ? PDF_HIGHLIGHT_SWATCHES[highlightTone] : null;
               return (
                 <div
                   key={noteId}
+                  data-highlight-card-tone={highlightTone}
                   className={cn(
-                    "overflow-hidden rounded-lg border bg-surface",
+                    "relative overflow-hidden rounded-lg border bg-surface",
                     currentActiveId === noteId ? "border-accent/60" : "border-line/85",
                   )}
                 >
-                  <div className="flex items-center justify-between gap-1.5 border-b border-line/70 px-2.5 py-1.5">
+                  {highlightSwatch && (
+                    <span
+                      className="pointer-events-none absolute inset-y-2 left-0 z-10 w-[3px] rounded-r-full"
+                      style={{ backgroundColor: highlightSwatch.border }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div className={cn("flex items-center justify-between gap-1.5 border-b border-line/70 py-1.5 pr-2.5", highlightSwatch ? "pl-3.5" : "pl-2.5")}>
                     <div className="flex min-w-0 flex-1 items-center gap-1">
                       {activeWorkspaceId && onPlaceNote && (
                         <span
@@ -931,12 +1095,19 @@ export function DockedSideCardsView({
                       </IconButton>
                     </div>
                   </div>
-                  <Collapsible open={!folded}>
-                    <div className="space-y-2 p-3">
+                  {isAudioOrVideoSideCard(noteId) ? (
+                    <div className={cn("space-y-2 p-3", folded && "hidden")}>
                       {renderCardBody(noteId)}
-                      {!isPdf && renderCardInfoFooter(noteId)}
+                      {renderCardInfoFooter(noteId)}
                     </div>
-                  </Collapsible>
+                  ) : (
+                    <Collapsible open={!folded}>
+                      <div className={cn("space-y-2 py-3 pr-3", highlightSwatch ? "pl-4" : "pl-3")}>
+                        {renderCardBody(noteId)}
+                        {!isPdf && renderCardInfoFooter(noteId)}
+                      </div>
+                    </Collapsible>
+                  )}
                 </div>
               );
             })}

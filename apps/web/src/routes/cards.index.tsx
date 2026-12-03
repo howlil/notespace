@@ -1,7 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { ALLOWED_MEDIA_ACCEPT, uploadNoteMediaAsset } from "../platform/api/media-asset-api";
+import { fetchMediaMetadata } from "../platform/api/note-transcript-api";
 import {
   createNote,
+  deleteNote,
   getNote,
   trashNote,
   updateNote,
@@ -25,10 +27,12 @@ function CardsRoute() {
       loadTags={listTags}
       createCard={createNote}
       trashCard={trashNote}
+      deleteEmptyCard={deleteNote}
       getCard={getNote}
       updateCard={updateNote}
       uploadMediaAsset={uploadNoteMediaAsset}
       mediaAccept={ALLOWED_MEDIA_ACCEPT}
+      resolveMediaTitle={async (url) => (await fetchMediaMetadata(url)).title}
     />
   );
 }

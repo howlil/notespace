@@ -1,5 +1,6 @@
 import type {
   Workspace,
+  WorkspaceSummary,
   Snapshot,
   TrashItem,
   WorkspacePage,
@@ -219,5 +220,19 @@ export const restoreLibraryBackup = defaultWorkspaceClient.restoreLibraryBackup;
 
 export const listRecentWorkspaces = async (limit = 12) =>
   (await listAllWorkspaces({ limit })).items;
+
+export async function fetchAllWorkspaces(maxPages = 20): Promise<WorkspaceSummary[]> {
+  const collected: WorkspaceSummary[] = [];
+  let offset = 0;
+  let snapshot: string | undefined = "start";
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    const page = await listAllWorkspaces({ limit: 100, offset, snapshot });
+    collected.push(...page.items);
+    if (page.nextOffset === undefined || page.items.length === 0) break;
+    offset = page.nextOffset;
+    snapshot = page.snapshot ?? undefined;
+  }
+  return collected;
+}
 
 export const exportLibraryBackup = () => "/api/backup";

@@ -1,14 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import { noteFirstLine, type NoteDocument } from "../../entities/note";
+import { CalendarDays, CheckSquare, ChevronLeft, ChevronRight } from "lucide-react";
+import { emptyNoteDocument, isEmptyNoteDocument, noteFirstLine, type NoteDocument } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
-import { CardDetailView, type Note, type NoteSummary } from "../../modules/note-editor";
-import { AsyncStateView, Button, EmptyState, IconButton, SelectMenu, Skeleton } from "../../shared/ui";
+import {
+  CardDetailView,
+  MarkdownNoteEditor,
+  ensureNoteDocument,
+  joinCardDocTitleAndBody,
+  toggleTaskInDoc,
+  useSharedNoteStore,
+  type JournalDueTodo,
+  type JournalOverview,
+  type Note,
+} from "../../modules/note-editor";
+import {
+  AnchoredPopover,
+  AsyncStateView,
+  Button,
+  IconButton,
+  Skeleton,
+  cn,
+} from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
-import { pruneDeletedCard } from "../shell/browser-nav-store";
-import { openNoteInSideCards, pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
+import { openNoteInSideCards, selectDockNote } from "../shell/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
 function formatLocalDate(date: Date): string {
@@ -18,91 +34,153 @@ function formatLocalDate(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function stepLocalDate(dateStr: string, deltaDays: number): string {
+function parseLocalDate(dateStr: string): Date {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!match) return formatLocalDate(new Date());
-  const year = Number.parseInt(match[1], 10);
-  const month = Number.parseInt(match[2], 10) - 1;
-  const day = Number.parseInt(match[3], 10);
-  const next = new Date(year, month, day + deltaDays);
-  return formatLocalDate(next);
+  if (!match) return new Date();
+  return new Date(
+    Number.parseInt(match[1], 10),
+    Number.parseInt(match[2], 10) - 1,
+    Number.parseInt(match[3], 10),
+  );
 }
 
-function extractEntryDatePrefix(label: string): string | null {
-  const cleaned = label.replace(/^#+\s*/, "").trim();
-  const match = /^(\d{4}-\d{2}-\d{2})\b/.exec(cleaned);
-  return match ? match[1] : null;
+function stepLocalDate(dateStr: string, deltaDays: number): string {
+  const d = parseLocalDate(dateStr);
+  d.setDate(d.getDate() + deltaDays);
+  return formatLocalDate(d);
+}
+
+function startOfWeekMonday(dateStr: string): Date {
+  const d = parseLocalDate(dateStr);
+  const day = d.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diff);
+  return d;
+}
+
+function formatWeekday(dateStr: string): string {
+  return parseLocalDate(dateStr).toLocaleDateString("en-US", { weekday: "long" });
+}
+
+function formatLongDate(dateStr: string): string {
+  return parseLocalDate(dateStr).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function formatShortBadgeDate(dateStr: string): string {
+  return parseLocalDate(dateStr).toLocaleDateString("en-US", {
+    month: "short",
+    day: "2-digit",
+  });
 }
 
 export function JournalPage({
-  listJournalEntries,
+  initialDate,
+  loadJournalOverview,
+  ensureJournalCard,
   getCard,
-  createJournalCard,
-  trashCard,
+  updateCard,
   loadWorkspaces,
 }: {
-  listJournalEntries: () => Promise<NoteSummary[]>;
+  initialDate?: string;
+  loadJournalOverview: () => Promise<JournalOverview>;
+  ensureJournalCard: (date: string) => Promise<Note>;
   getCard: (noteId: string) => Promise<Note>;
-  createJournalCard: (document: NoteDocument) => Promise<Note>;
-  trashCard: (noteId: string) => Promise<void>;
+  updateCard: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   loadWorkspaces: () => Promise<WorkspaceSummary[]>;
 }) {
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const today = useMemo(() => formatLocalDate(new Date()), []);
-  const [selectedDate, setSelectedDate] = useState<string>(today);
-  const [entries, setEntries] = useState<NoteSummary[]>([]);
-  const [entriesLoaded, setEntriesLoaded] = useState(false);
+  const noteStore = useSharedNoteStore();
+  const [today, setToday] = useState<string>(() => formatLocalDate(new Date()));
+  const [selectedDate, setSelectedDate] = useState<string>(initialDate ?? today);
+  const [overview, setOverview] = useState<JournalOverview>({ entries: [], dueTodos: [] });
+  const [overviewLoaded, setOverviewLoaded] = useState(false);
   const [activeNote, setActiveNote] = useState<Note | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
   const [placingNote, setPlacingNote] = useState<Note | null>(null);
-
-  const refreshJournalEntries = useCallback(async () => {
-    try {
-      const items = await listJournalEntries();
-      setEntries(items);
-      setEntriesLoaded(true);
-    } catch (error) {
-      setEntries([]);
-      setEntriesLoaded(true);
-      setErrorMessage(error instanceof Error ? error.message : "Could not load journal entries.");
-      setStatus("error");
-    }
-  }, [listJournalEntries]);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<Date>(() => parseLocalDate(initialDate ?? today));
+  const [todosOpen, setTodosOpen] = useState(false);
+  const [draftDoc, setDraftDoc] = useState<NoteDocument>(() => emptyNoteDocument());
+  const latestDraftRef = useRef<NoteDocument>(draftDoc);
+  const createTimerRef = useRef<number | null>(null);
+  const creatingRef = useRef(false);
+  const calendarBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    void refreshJournalEntries();
-  }, [refreshJournalEntries]);
+    const syncToday = () => {
+      const current = formatLocalDate(new Date());
+      setToday((prev) => (prev === current ? prev : current));
+    };
+    const interval = window.setInterval(syncToday, 60_000);
+    window.addEventListener("focus", syncToday);
+    document.addEventListener("visibilitychange", syncToday);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", syncToday);
+      document.removeEventListener("visibilitychange", syncToday);
+    };
+  }, []);
 
-  const matchingEntry = useMemo(
-    () => entries.find((item) => extractEntryDatePrefix(item.label) === selectedDate) ?? null,
-    [entries, selectedDate],
+  useEffect(() => {
+    if (initialDate) {
+      setSelectedDate(initialDate);
+      setCalendarMonth(parseLocalDate(initialDate));
+    }
+  }, [initialDate]);
+
+  const refreshOverview = useCallback(async () => {
+    try {
+      const next = await loadJournalOverview();
+      setOverview(next);
+      setOverviewLoaded(true);
+    } catch (error) {
+      setOverviewLoaded(true);
+      setStatus("error");
+      setErrorMessage(error instanceof Error ? error.message : "Could not load journal.");
+    }
+  }, [loadJournalOverview]);
+
+  useEffect(() => {
+    void refreshOverview();
+  }, [refreshOverview]);
+
+  const entryByDate = useMemo(() => {
+    const map = new Map<string, { noteId: string; isEmpty: boolean }>();
+    for (const item of overview.entries) {
+      map.set(item.date, { noteId: item.noteId, isEmpty: item.isEmpty });
+    }
+    return map;
+  }, [overview.entries]);
+
+  const matchingEntry = entryByDate.get(selectedDate) ?? null;
+
+  const dayTodos = useMemo(
+    () => overview.dueTodos.filter((todo) => todo.dueDate === selectedDate),
+    [overview.dueTodos, selectedDate],
   );
 
-  const recentDates = useMemo(() => {
-    const seen = new Set<string>();
-    const dates: string[] = [];
-    for (const item of entries) {
-      const dateStr = extractEntryDatePrefix(item.label);
-      if (dateStr && !seen.has(dateStr)) {
-        seen.add(dateStr);
-        dates.push(dateStr);
-      }
-      if (dates.length >= 10) break;
-    }
-    return dates;
-  }, [entries]);
-
-  const recentDateOptions = useMemo(() => {
-    const items = recentDates.map((dateStr) => ({ value: dateStr, label: dateStr }));
-    if (recentDates.includes(selectedDate)) return items;
-    return [{ value: "", label: "Recent" }, ...items];
-  }, [recentDates, selectedDate]);
+  useEffect(() => {
+    selectDockNote(activeNote?.id ?? null);
+    return () => {
+      selectDockNote(null);
+    };
+  }, [activeNote?.id]);
 
   useEffect(() => {
-    if (!entriesLoaded) return undefined;
+    if (createTimerRef.current !== null) {
+      window.clearTimeout(createTimerRef.current);
+      createTimerRef.current = null;
+    }
+    const freshDraft = emptyNoteDocument();
+    latestDraftRef.current = freshDraft;
+    setDraftDoc(freshDraft);
+    if (!overviewLoaded) return undefined;
     if (!matchingEntry) {
       setActiveNote(null);
       setStatus("ready");
@@ -113,7 +191,7 @@ export function JournalPage({
     let mounted = true;
     setStatus("loading");
     setErrorMessage(null);
-    void getCard(matchingEntry.id)
+    void getCard(matchingEntry.noteId)
       .then((note) => {
         if (!mounted) return;
         setActiveNote(note);
@@ -127,113 +205,300 @@ export function JournalPage({
     return () => {
       mounted = false;
     };
-  }, [entriesLoaded, getCard, matchingEntry]);
+  }, [getCard, matchingEntry, overviewLoaded]);
 
-  const handleStartEntry = useCallback(async () => {
-    if (creating) return;
-    setCreating(true);
+  const commitLazyJournal = useCallback((targetDate: string) => {
+    if (creatingRef.current || isEmptyNoteDocument(latestDraftRef.current)) return;
+    creatingRef.current = true;
+    void (async () => {
+      try {
+        const created = await ensureJournalCard(targetDate);
+        const latestBody = latestDraftRef.current;
+        const fullDoc = joinCardDocTitleAndBody(targetDate, latestBody, { titleKind: "heading" });
+        const updated = await updateCard(created.id, fullDoc, created.revision);
+        noteStore.seed(updated);
+        // If the user kept typing while the create+save request was in flight, queue the delta immediately.
+        if (latestDraftRef.current !== latestBody) {
+          noteStore.queue(
+            updated.id,
+            joinCardDocTitleAndBody(targetDate, latestDraftRef.current, { titleKind: "heading" }),
+          );
+        }
+        setActiveNote(updated);
+        setOverview((prev) => ({
+          ...prev,
+          entries: [
+            { date: targetDate, noteId: updated.id, isEmpty: false, updatedAt: updated.updatedAt },
+            ...prev.entries.filter((e) => e.date !== targetDate),
+          ],
+        }));
+      } catch (error) {
+        showToast({
+          kind: "error",
+          message: error instanceof Error ? error.message : "Could not save journal entry.",
+        });
+      } finally {
+        creatingRef.current = false;
+      }
+    })();
+  }, [ensureJournalCard, noteStore, showToast, updateCard]);
+
+  const handleLazyJournalChange = useCallback((doc: NoteDocument) => {
+    const normalized = ensureNoteDocument(doc);
+    latestDraftRef.current = normalized;
+    setDraftDoc(normalized);
+    if (isEmptyNoteDocument(normalized)) return;
+    if (createTimerRef.current !== null) {
+      window.clearTimeout(createTimerRef.current);
+    }
+    const targetDate = selectedDate;
+    createTimerRef.current = window.setTimeout(() => {
+      createTimerRef.current = null;
+      commitLazyJournal(targetDate);
+    }, 350);
+  }, [commitLazyJournal, selectedDate]);
+
+  useEffect(() => () => {
+    if (createTimerRef.current !== null) {
+      window.clearTimeout(createTimerRef.current);
+      createTimerRef.current = null;
+    }
+  }, []);
+
+  const handleToggleDueTodo = useCallback(async (todo: JournalDueTodo) => {
     try {
-      const created = await createJournalCard({ type: "markdown", text: `# ${selectedDate}\n\n` });
-      setActiveNote(created);
-      setEntries((prev) => [
-        {
-          id: created.id,
-          kind: "journal",
-          label: selectedDate,
-          excerpt: "",
-          placementCount: 0,
-          workspaceIds: [],
-          isEmpty: false,
-          createdAt: created.createdAt,
-          updatedAt: created.updatedAt,
-        },
-        ...prev.filter((item) => item.id !== created.id),
-      ]);
-      setStatus("ready");
+      const cached = noteStore.getSnapshot().entries[todo.noteId];
+      const source = cached?.status === "ready" ? cached.note : await getCard(todo.noteId);
+      noteStore.seed(source);
+      const currentDoc = ensureNoteDocument(source.document);
+      let nextDoc = toggleTaskInDoc(
+        currentDoc,
+        { blockId: todo.blockId, taskIndex: todo.taskIndex },
+        !todo.checked,
+      );
+      if (nextDoc === currentDoc && todo.blockId) {
+        nextDoc = toggleTaskInDoc(currentDoc, { taskIndex: todo.taskIndex }, !todo.checked);
+      }
+      if (nextDoc === currentDoc) return;
+      noteStore.queue(source.id, nextDoc);
+      await noteStore.flush(source.id);
+      await refreshOverview();
     } catch (error) {
       showToast({
         kind: "error",
-        message: error instanceof Error ? error.message : "Could not create journal entry.",
+        message: error instanceof Error ? error.message : "Could not update task.",
       });
-    } finally {
-      setCreating(false);
     }
-  }, [createJournalCard, creating, selectedDate, showToast]);
+  }, [getCard, noteStore, refreshOverview, showToast]);
 
-  const handleTrashEntry = useCallback(async (noteId: string) => {
-    try {
-      await trashCard(noteId);
-      pruneDeletedCard(noteId);
-      pruneDeletedDockCard(noteId);
-      setEntries((prev) => prev.filter((item) => item.id !== noteId));
-      setActiveNote(null);
-      showToast({ kind: "success", message: "Journal entry moved to Trash." });
-    } catch (error) {
-      showToast({
-        kind: "error",
-        message: error instanceof Error ? error.message : "Could not move journal entry to Trash.",
+  const weekDays = useMemo(() => {
+    const monday = startOfWeekMonday(selectedDate);
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + i);
+      const iso = formatLocalDate(d);
+      return {
+        iso,
+        shortDay: d.toLocaleDateString("en-US", { weekday: "short" }),
+        dayNum: d.getDate(),
+      };
+    });
+  }, [selectedDate]);
+
+  const monthCells = useMemo(() => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const first = new Date(year, month, 1);
+    const firstDow = first.getDay();
+    const offset = firstDow === 0 ? 6 : firstDow - 1;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: Array<{ iso: string; day: number } | null> = [];
+    for (let i = 0; i < offset; i += 1) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d += 1) {
+      cells.push({
+        iso: formatLocalDate(new Date(year, month, d)),
+        day: d,
       });
     }
-  }, [showToast, trashCard]);
+    return cells;
+  }, [calendarMonth]);
 
   const dateControls = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
       <Button
         type="button"
         size="xs"
         variant={selectedDate === today ? "primary" : "secondary"}
-        onClick={() => setSelectedDate(today)}
+        onClick={() => {
+          setSelectedDate(today);
+          setCalendarMonth(parseLocalDate(today));
+        }}
       >
         Today
       </Button>
+
       <div className="flex items-center gap-0.5">
         <IconButton
           type="button"
           size="xs"
           variant="ghost"
-          aria-label="Previous day"
-          title="Previous day"
-          onClick={() => setSelectedDate((prev) => stepLocalDate(prev, -1))}
+          aria-label="Previous week"
+          title="Previous week"
+          onClick={() => setSelectedDate((prev) => stepLocalDate(prev, -7))}
         >
-          <ChevronLeft size={14} aria-hidden="true" />
+          <ChevronLeft size={13} aria-hidden="true" />
         </IconButton>
-        <input
-          type="date"
-          aria-label="Journal date"
-          value={selectedDate}
-          onChange={(event) => {
-            if (event.target.value) setSelectedDate(event.target.value);
-          }}
-          className="h-6 rounded-md border border-line bg-canvas px-2 text-xs font-medium text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        />
+
+        <div className="flex items-center gap-0.5" role="group" aria-label="Week strip">
+          {weekDays.map((day) => {
+            const entry = entryByDate.get(day.iso);
+            const hasContent = Boolean(entry && !entry.isEmpty);
+            const isSelected = day.iso === selectedDate;
+            const isToday = day.iso === today;
+            return (
+              <button
+                key={day.iso}
+                type="button"
+                onClick={() => setSelectedDate(day.iso)}
+                className={cn(
+                  "relative flex h-6 min-w-[38px] flex-col items-center justify-center rounded-md px-1.5 text-2xs transition-colors",
+                  isSelected
+                    ? "bg-button text-button-text font-semibold"
+                    : isToday
+                      ? "bg-tint text-accent font-medium"
+                      : "text-muted hover:bg-tint hover:text-ink",
+                )}
+              >
+                <span className="leading-none">{day.shortDay} {day.dayNum}</span>
+                {hasContent && (
+                  <span
+                    className={cn(
+                      "mt-0.5 size-1 rounded-full",
+                      isSelected ? "bg-button-text" : "bg-accent",
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         <IconButton
           type="button"
           size="xs"
           variant="ghost"
-          aria-label="Next day"
-          title="Next day"
-          onClick={() => setSelectedDate((prev) => stepLocalDate(prev, 1))}
+          aria-label="Next week"
+          title="Next week"
+          onClick={() => setSelectedDate((prev) => stepLocalDate(prev, 7))}
         >
-          <ChevronRight size={14} aria-hidden="true" />
+          <ChevronRight size={13} aria-hidden="true" />
         </IconButton>
       </div>
+
+      <IconButton
+        ref={calendarBtnRef}
+        type="button"
+        size="xs"
+        variant="ghost"
+        active={calendarOpen}
+        aria-label="Open month calendar"
+        title="Month calendar"
+        onClick={() => setCalendarOpen((prev) => !prev)}
+      >
+        <CalendarDays size={13} aria-hidden="true" />
+      </IconButton>
+
+      <AnchoredPopover
+        open={calendarOpen}
+        anchorRef={calendarBtnRef}
+        onClose={() => setCalendarOpen(false)}
+        width={244}
+        height={240}
+        preferredAxis="vertical"
+        horizontalAlignment="start"
+        aria-label="Month calendar"
+        className="p-2"
+      >
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <IconButton
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label="Previous month"
+              onClick={() => setCalendarMonth((m) => new Date(m.getFullYear(), m.getMonth() - 1, 1))}
+            >
+              <ChevronLeft size={13} aria-hidden="true" />
+            </IconButton>
+            <span className="text-xs font-semibold text-ink">
+              {calendarMonth.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
+            </span>
+            <IconButton
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label="Next month"
+              onClick={() => setCalendarMonth((m) => new Date(m.getFullYear(), m.getMonth() + 1, 1))}
+            >
+              <ChevronRight size={13} aria-hidden="true" />
+            </IconButton>
+          </div>
+          <div className="grid grid-cols-7 gap-0.5 text-center text-2xs font-medium text-muted">
+            {["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map((d) => (
+              <span key={d}>{d}</span>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-0.5">
+            {monthCells.map((cell, idx) => {
+              if (!cell) return <span key={`empty-${idx}`} className="h-7" />;
+              const entry = entryByDate.get(cell.iso);
+              const hasContent = Boolean(entry && !entry.isEmpty);
+              const isSelected = cell.iso === selectedDate;
+              return (
+                <button
+                  key={cell.iso}
+                  type="button"
+                  onClick={() => {
+                    setSelectedDate(cell.iso);
+                    setCalendarOpen(false);
+                  }}
+                  className={cn(
+                    "relative flex h-7 flex-col items-center justify-center rounded-md text-xs transition-colors",
+                    isSelected
+                      ? "bg-button text-button-text font-semibold"
+                      : "text-ink hover:bg-tint",
+                  )}
+                >
+                  <span>{cell.day}</span>
+                  {hasContent && (
+                    <span
+                      className={cn(
+                        "size-1 rounded-full",
+                        isSelected ? "bg-button-text" : "bg-accent",
+                      )}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </AnchoredPopover>
     </div>
   );
 
-  const selectedInRecent = recentDates.includes(selectedDate);
-  const recentDatesControl = recentDates.length > 0 ? (
-    <SelectMenu
-      aria-label="Recent journal dates"
+  const dueTodosBadge = dayTodos.length > 0 ? (
+    <Button
+      type="button"
       size="xs"
-      horizontalAlignment="end"
-      menuWidth={168}
-      prefix={selectedInRecent ? "Recent" : undefined}
-      value={selectedInRecent ? selectedDate : ""}
-      onChange={(nextDate) => {
-        if (nextDate) setSelectedDate(nextDate);
-      }}
-      options={recentDateOptions}
-    />
+      variant={todosOpen ? "primary" : "secondary"}
+      onClick={() => setTodosOpen((prev) => !prev)}
+    >
+      <CheckSquare size={12} aria-hidden="true" />
+      <span>{dayTodos.length} todo {formatShortBadgeDate(selectedDate)}</span>
+    </Button>
   ) : undefined;
 
   const showingActiveNote = status === "ready" && Boolean(activeNote);
@@ -253,12 +518,42 @@ export function JournalPage({
             <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
             {dateControls}
           </div>
-          {recentDatesControl && (
-            <div className="flex shrink-0 items-center gap-1">
-              {recentDatesControl}
-            </div>
-          )}
+          {dueTodosBadge && <div className="flex shrink-0 items-center gap-1">{dueTodosBadge}</div>}
         </header>
+      )}
+
+      {todosOpen && dayTodos.length > 0 && (
+        <div className="mx-auto mt-3 w-full max-w-[740px] px-6">
+          <div className="rounded-lg border border-line bg-canvas p-3">
+            <div className="mb-2 text-xs font-semibold text-ink">
+              Due on {formatLongDate(selectedDate)}
+            </div>
+            <div className="space-y-1.5">
+              {dayTodos.map((todo) => (
+                <div key={`${todo.noteId}-${todo.blockId ?? todo.taskIndex}`} className="flex items-start justify-between gap-2 text-xs">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={todo.checked}
+                      onChange={() => void handleToggleDueTodo(todo)}
+                      className="mt-0.5 cursor-pointer"
+                    />
+                    <span className={cn("min-w-0 flex-1", todo.checked && "line-through text-muted")}>
+                      {todo.text}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void navigate({ to: "/cards/$noteId", params: { noteId: todo.noteId } })}
+                    className="shrink-0 text-2xs text-accent hover:underline"
+                  >
+                    {todo.noteLabel}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       <AsyncStateView
@@ -271,47 +566,55 @@ export function JournalPage({
           </div>
         )}
         errorMessage={errorMessage ?? undefined}
-        onRetry={() => void refreshJournalEntries()}
+        onRetry={() => void refreshOverview()}
       >
         {activeNote ? (
-          <CardDetailView
-            initialNote={activeNote}
-            historyControls={<TabHistoryControls />}
-            headerTitleSlot={dateControls}
-            headerExtraRight={recentDatesControl}
-            onOpenInSideCards={(id) => openNoteInSideCards(id, { focusDock: true })}
-            onTrashCard={handleTrashEntry}
-            onPlaceOnWorkspace={(target) => setPlacingNote(target)}
-            onOpenRelatedCard={(relatedNoteId) => {
-              void navigate({ to: "/cards/$noteId", params: { noteId: relatedNoteId } });
-            }}
-            onNavigateToWorkspace={(workspaceId, noteId) => {
-              void navigate({
-                to: "/workspaces/$workspaceId",
-                params: { workspaceId },
-                search: { noteId },
-              });
-            }}
-          />
-        ) : (
-          <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col items-center justify-center px-6 py-16">
-            <EmptyState
-              className="w-full max-w-sm"
-              icon={<CalendarDays size={22} aria-hidden="true" />}
-              title={`No entry for ${selectedDate} yet`}
-              message={`Capture daily notes, links, and reflections for ${selectedDate}.`}
-              action={(
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  disabled={creating}
-                  onClick={() => void handleStartEntry()}
-                >
-                  {creating ? "Starting…" : "Start today's journal"}
-                </Button>
-              )}
+          <div className="flex flex-1 flex-col">
+            <div className="mx-auto w-full max-w-[740px] px-6 pt-4">
+              <div className="text-xs font-semibold text-danger">{formatWeekday(selectedDate)}</div>
+            </div>
+            <CardDetailView
+              initialNote={activeNote}
+              historyControls={<TabHistoryControls />}
+              headerTitleSlot={dateControls}
+              headerExtraRight={dueTodosBadge}
+              onOpenInSideCards={(id) => openNoteInSideCards(id, { focusDock: true })}
+              onTrashCard={undefined}
+              onPlaceOnWorkspace={(target) => setPlacingNote(target)}
+              onOpenRelatedCard={(relatedNoteId) => {
+                void navigate({ to: "/cards/$noteId", params: { noteId: relatedNoteId } });
+              }}
+              onNavigateToWorkspace={(workspaceId, noteId) => {
+                void navigate({
+                  to: "/workspaces/$workspaceId",
+                  params: { workspaceId },
+                  search: { noteId },
+                });
+              }}
             />
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col px-6 pt-8 pb-16">
+            <div className="mb-1 text-xs font-semibold text-danger">{formatWeekday(selectedDate)}</div>
+            <h1 className="m-0 mb-4 text-title leading-tight font-semibold tracking-tight text-ink">
+              {formatLongDate(selectedDate)}
+            </h1>
+            <div className="flex flex-1 flex-col text-sm leading-relaxed">
+              <MarkdownNoteEditor
+                noteId={`journal-draft-${selectedDate}`}
+                workspaceId=""
+                document={draftDoc}
+                minHeight={360}
+                fillContainer
+                autoFocus
+                placeholder={`Write your journal for ${formatLongDate(selectedDate)}…`}
+                onDocumentChange={handleLazyJournalChange}
+                readDocument={() => latestDraftRef.current}
+                onResize={() => undefined}
+                onError={(msg) => showToast({ kind: "error", message: msg })}
+                onEscape={() => undefined}
+              />
+            </div>
           </div>
         )}
       </AsyncStateView>

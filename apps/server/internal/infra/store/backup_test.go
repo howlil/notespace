@@ -11,6 +11,7 @@ import (
 	"github.com/howlil/notespace/apps/server/internal/domain/archive"
 	"hash/crc32"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -378,7 +379,7 @@ func TestCanvasNotesRoundTripThroughArchive(t *testing.T) {
 		name     string
 		document json.RawMessage
 	}{
-		{"markdown", json.RawMessage(`{"type":"markdown","text":"# Round trip\n\n- [x] done\n  **tetap utuh**  "}`)},
+		{"doc_v2", mdDoc("# Round trip\n\n- [x] done\n  **tetap utuh**  ")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertCanvasNoteBackupRoundTrip(t, tc.document)
@@ -598,7 +599,7 @@ func TestTrashedWorkspaceRestoresAndExportsAfterPlacedNoteDeleted(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	document := json.RawMessage(`{"type":"markdown","text":"temporary note"}`)
+	document := mdDoc("temporary note")
 	created, err := store.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID:       "req-trash-note",
 		ClientNoteID:          "note-deleted-while-trashed",
@@ -789,7 +790,7 @@ func TestRestoreRollsBackAfterBorrowedAssetQueryFails(t *testing.T) {
 		ClientInstanceID:      "instance-rollback",
 		ElementID:             "el-rollback",
 		ExpectedCanvasVersion: 1,
-		Document:              json.RawMessage(`{"type":"markdown","text":"Keep on rollback"}`),
+		Document:              mdDoc("Keep on rollback"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: json.RawMessage(`{"elements":[{"id":"el-rollback","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-rollback","instanceId":"instance-rollback"}}}],"appState":{},"files":{}}`)},
 		Width:                 240,
 		Height:                120,
@@ -828,5 +829,89 @@ func TestRestoreRollsBackAfterBorrowedAssetQueryFails(t *testing.T) {
 	gotNote, err := store.GetNote(ctx, noteResult.Note.ID)
 	if err != nil || gotNote.ID != noteResult.Note.ID {
 		t.Fatalf("note after rollback = %+v, %v", gotNote, err)
+	}
+}
+
+func TestStreamingBackupPreservesNoteRevisionsAndExternalizedMedia(t *testing.T) {
+	ctx := context.Background()
+	st1, err := Open(ctx, filepath.Join(t.TempDir(), "src.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	ws, err := st1.CreateWorkspace(ctx, "Media Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// > 256 KiB payload triggers externalized disk storage.
+	largePayload := bytes.Repeat([]byte("PDFDATA!"), 40*1024) // 320 KiB
+	stored, err := st1.PutAsset(ctx, domain.StoredAsset{
+		ID:          "large-pdf",
+		WorkspaceID: ws.ID,
+		MimeType:    "application/pdf",
+		Data:        largePayload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BlobSHA256 == "" {
+		t.Fatal("expected large PDF to be externalized to disk")
+	}
+	note, err := st1.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: mdDoc("# V1\n\n[pdf: Sample](/api/workspaces/" + ws.ID + "/assets/large-pdf)"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st1.UpdateNote(ctx, note.ID, domain.UpdateNoteRequest{
+		Document:         mdDoc("# V2 updated"),
+		ExpectedRevision: note.Revision,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "stream.zip")
+	fOut, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.ExportBackupArchiveTo(ctx, fOut); err != nil {
+		_ = fOut.Close()
+		t.Fatalf("ExportBackupArchiveTo: %v", err)
+	}
+	info, err := fOut.Stat()
+	if err != nil {
+		_ = fOut.Close()
+		t.Fatal(err)
+	}
+	_ = fOut.Close()
+
+	st2, err := Open(ctx, filepath.Join(t.TempDir(), "dst.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	fIn, err := os.Open(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fIn.Close()
+	if err := st2.RestoreBackupArchiveFromFile(ctx, fIn, info.Size()); err != nil {
+		t.Fatalf("RestoreBackupArchiveFromFile: %v", err)
+	}
+
+	revs, err := st2.ListNoteRevisions(ctx, updated.ID)
+	if err != nil {
+		t.Fatalf("ListNoteRevisions after restore: %v", err)
+	}
+	if len(revs) != 1 || revs[0].Revision != 1 {
+		t.Fatalf("restored revisions = %+v, want 1 revision at rev 1", revs)
+	}
+	gotAsset, err := st2.GetAsset(ctx, ws.ID, "large-pdf")
+	if err != nil || !bytes.Equal(gotAsset.Data, largePayload) {
+		t.Fatalf("restored externalized media mismatch: err=%v len=%d", err, len(gotAsset.Data))
 	}
 }

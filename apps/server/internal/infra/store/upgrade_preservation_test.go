@@ -496,6 +496,15 @@ func verifyStoreUpgradeInventory(t *testing.T, ctx context.Context, before, afte
 			}
 		}
 	}
+	beforeSet := make(map[string]bool, len(before.SchemaMigrations))
+	for _, name := range before.SchemaMigrations {
+		beforeSet[name] = true
+	}
+	afterSet := make(map[string]bool, len(after.SchemaMigrations))
+	for _, name := range after.SchemaMigrations {
+		afterSet[name] = true
+	}
+	upgradedToDocV2 := !beforeSet[migrations.BlockDocumentV2Migration] && afterSet[migrations.BlockDocumentV2Migration]
 	for table, rows := range before.FieldSHA256 {
 		current := after.FieldSHA256[table]
 		for identity, prevFields := range rows {
@@ -504,6 +513,9 @@ func verifyStoreUpgradeInventory(t *testing.T, ctx context.Context, before, afte
 				t.Fatalf("user data missing in %s: %s", table, identity)
 			}
 			for column, digest := range prevFields {
+				if upgradedToDocV2 && table == "canvas_notes" && (column == "document_state" || column == "revision") {
+					continue
+				}
 				if curFields[column] != digest {
 					t.Fatalf("user data content changed in %s field %s: %s", table, column, identity)
 				}
@@ -514,10 +526,6 @@ func verifyStoreUpgradeInventory(t *testing.T, ctx context.Context, before, afte
 		if after.AssetSHA256[key] != digest {
 			t.Fatalf("durable binary asset changed or disappeared: %s", key)
 		}
-	}
-	afterSet := make(map[string]bool, len(after.SchemaMigrations))
-	for _, name := range after.SchemaMigrations {
-		afterSet[name] = true
 	}
 	for _, name := range before.SchemaMigrations {
 		if !afterSet[name] {
@@ -751,7 +759,7 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 				t.Fatalf("GetCanvasState(ws-child) = %+v, err=%v", canvasState, err)
 			}
 			mainNote, err := s.GetNote(ctx, "note-main")
-			if err != nil || string(mainNote.Document) != mainNoteDoc || mainNote.Revision != 3 {
+			if err != nil || !domain.IsDocV2(mainNote.Document) || mainNote.Revision != 4 || domain.SummarizeDocument(mainNote.Document).Label != "Consensus Notes — 共識" || !strings.Contains(string(mainNote.Document), "blk-intro") || !strings.Contains(string(mainNote.Document), "Café naïve résumé") {
 				_ = s.Close()
 				t.Fatalf("GetNote(note-main) = %+v, err=%v", mainNote, err)
 			}
@@ -818,9 +826,16 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 			}
 			verifyStoreUpgradeInventory(t, ctx, before, after, dbPath)
 
-			// Explicitly assert the high-risk authored field digests survived store.Open + readback + FTS sync.
-			if before.FieldSHA256["canvas_notes"][`["note-main"]`]["document_state"] != after.FieldSHA256["canvas_notes"][`["note-main"]`]["document_state"] {
-				t.Fatal("canvas_notes.document_state digest changed after store.Open + readback")
+			// Verify canvas_note_markdown_legacy_documents preserved the exact pre-0045 Markdown payload.
+			rawRO, err := sql.Open("sqlite", "file:"+sqlite.EscapeURIPath(filepath.ToSlash(dbPath))+"?mode=ro")
+			if err != nil {
+				t.Fatalf("open upgraded DB ro: %v", err)
+			}
+			var archivedMain string
+			err = rawRO.QueryRowContext(ctx, `SELECT document_state FROM canvas_note_markdown_legacy_documents WHERE note_id='note-main'`).Scan(&archivedMain)
+			_ = rawRO.Close()
+			if err != nil || archivedMain != mainNoteDoc {
+				t.Fatalf("canvas_note_markdown_legacy_documents[note-main] = %q, err=%v; want exact pre-0045 Markdown", archivedMain, err)
 			}
 			if before.FieldSHA256["workspace_canvas"][`["ws-child"]`]["canvas_state"] != after.FieldSHA256["workspace_canvas"][`["ws-child"]`]["canvas_state"] {
 				t.Fatal("workspace_canvas.canvas_state digest changed after store.Open + readback")
@@ -829,7 +844,14 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 				t.Fatal("workspace_assets binary digest changed after store.Open + readback")
 			}
 
-			if hasPython {
+			beforeHas0045 := false
+			for _, m := range before.SchemaMigrations {
+				if m == migrations.BlockDocumentV2Migration {
+					beforeHas0045 = true
+					break
+				}
+			}
+			if hasPython && beforeHas0045 {
 				verifyCmd := exec.Command(pythonBin, scriptPath, "verify", dbPath, invPath)
 				if out, err := verifyCmd.CombinedOutput(); err != nil {
 					t.Fatalf("python desktop-upgrade-inventory.py verify failed: %v\n%s", err, out)

@@ -12,7 +12,7 @@ import type { TrashWorkspace } from "../../../platform/api/workspace-api";
 import { deleteTrashedNote, listTrashedNotes, restoreTrashedNote, type TrashedNote } from "../../../platform/api/note-api";
 import { flushDesktopState } from "../../../platform/runtime/durability-barrier";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
-import { notifyLibraryChanged } from "../../../platform/api/library-invalidation";
+import { notifyEntityEvent, notifyLibraryChanged } from "../../../platform/api/library-invalidation";
 import { clearImageCache } from "../../../platform/assets/image-store";
 
 export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }: {
@@ -104,6 +104,8 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
     try {
       await restoreTrashedNote(item.id);
       setTrashedNotes((current) => current.filter((candidate) => candidate.id !== item.id));
+      notifyEntityEvent({ kind: "card-restored", noteId: item.id });
+      notifyLibraryChanged();
       showToast({ kind: "success", message: `Restored ${noteTitle(item)}.` });
     } catch (error) {
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not restore note." });
@@ -122,6 +124,8 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
     try {
       await deleteTrashedNote(item.id);
       setTrashedNotes((current) => current.filter((candidate) => candidate.id !== item.id));
+      notifyEntityEvent({ kind: "card-deleted", noteId: item.id });
+      notifyLibraryChanged();
       showToast({ kind: "success", message: `Permanently deleted ${noteTitle(item)}.` });
     } catch (error) {
       showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not permanently delete note." });
@@ -164,10 +168,35 @@ export function LibraryTools({ onBusyChange, disabled = false, deviceRecovery }:
               title="Export library"
               description="Download a ZIP of workspaces, cards, images, and Trash."
               control={(
-                <Button asChild variant="primary" size="xs" className="shrink-0">
-                  <a href={exportLibraryBackup()} download aria-disabled={mutationBusy || disabled} onClick={(event) => { if (mutationBusy || disabled) event.preventDefault(); }}>
-                    <Download size={12} /> Export ZIP
-                  </a>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  className="shrink-0"
+                  disabled={mutationBusy || disabled}
+                  onClick={() => {
+                    if (mutationBusy || disabled) return;
+                    void (async () => {
+                      setMutationBusy(true);
+                      try {
+                        await flushDesktopState();
+                        const link = document.createElement("a");
+                        link.href = exportLibraryBackup();
+                        link.download = "notespace-backup.zip";
+                        document.body.appendChild(link);
+                        link.click();
+                        link.remove();
+                      } catch (error) {
+                        showToast({
+                          kind: "error",
+                          message: error instanceof Error ? error.message : "Could not flush pending changes before export.",
+                        });
+                      } finally {
+                        setMutationBusy(false);
+                      }
+                    })();
+                  }}
+                >
+                  <Download size={12} /> Export ZIP
                 </Button>
               )}
             />

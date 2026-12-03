@@ -562,3 +562,21 @@ test("navigateActiveTabInPlace reuses an already-open tab in the same group with
     resetBrowserNavStore();
   }
 });
+
+test("tags destination participates in global Back/Forward history without collapsing to home", () => {
+  resetBrowserNavStore();
+  try {
+    syncRouteToNavigation({ kind: "map" }, "Map");
+    syncRouteToNavigation({ kind: "tags" }, "Tags");
+    syncRouteToNavigation({ kind: "cards" }, "Cards");
+
+    const backToTags = goBack();
+    assert.deepEqual(backToTags, { kind: "tags" });
+    const backToMap = goBack();
+    assert.deepEqual(backToMap, { kind: "map" });
+    const forwardToTags = goForward();
+    assert.deepEqual(forwardToTags, { kind: "tags" });
+  } finally {
+    resetBrowserNavStore();
+  }
+});

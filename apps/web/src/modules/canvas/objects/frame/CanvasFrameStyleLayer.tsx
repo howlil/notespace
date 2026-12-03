@@ -24,7 +24,7 @@ export function CanvasFrameStyleLayer({
   const showHeaderPills = viewport.zoom >= 0.35;
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-[2] overflow-clip">
+    <div className="pointer-events-none absolute inset-0 z-[var(--z-canvas-frame)] overflow-clip">
       {frames.map(({ element, style }) => {
         const left = (element.x + viewport.scrollX) * viewport.zoom;
         const top = (element.y + viewport.scrollY) * viewport.zoom;
@@ -69,25 +69,28 @@ export function CanvasFrameStyleLayer({
               <div
                 className="pointer-events-auto absolute inline-flex items-center gap-1 rounded-md border border-line/80 bg-surface px-2 py-0.5 text-xs font-medium text-ink"
                 style={{
-                  left,
+                  left: left + width,
                   top: top - 26,
-                  maxWidth: Math.max(120, width),
+                  transform: "translateX(-100%)",
+                  maxWidth: Math.max(48, Math.floor(width * 0.48)),
                 }}
               >
                 <span className="truncate">{frameName}</span>
-                <button
-                  type="button"
-                  aria-label="Section actions"
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    onOpenFrameMenu?.(element.id, { x: rect.left, y: rect.bottom + 4 });
-                  }}
-                >
-                  <MoreHorizontal size={12} />
-                </button>
+                {onOpenFrameMenu && (
+                  <button
+                    type="button"
+                    aria-label="Section actions"
+                    className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      onOpenFrameMenu(element.id, { x: rect.left, y: rect.bottom + 4 });
+                    }}
+                  >
+                    <MoreHorizontal size={12} />
+                  </button>
+                )}
               </div>
             )}
           </div>

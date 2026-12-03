@@ -1,12 +1,17 @@
 import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { NoteSummary } from "../../platform/api/note-api";
+import { ArrowUpRight } from "lucide-react";
+import type { WorkspaceSummary } from "../../entities/workspace";
+import { subscribeLibraryChanges } from "../../platform/api/library-invalidation";
+import type { NoteKind, NoteSortMode, NoteSummary } from "../../platform/api/note-api";
 import { listTags, type Tag } from "../../platform/api/tag-api";
+import { fetchAllWorkspaces } from "../../platform/api/workspace-api";
 import {
   AsyncStateView,
   Button,
   EmptyState,
   SearchInput,
   SegmentedControl,
+  SelectMenu,
   Skeleton,
   cn,
 } from "../../shared/ui";
@@ -17,9 +22,12 @@ export type DockedCardLibraryViewProps = {
   drawerWidth: number;
   activeWorkspaceId?: string;
   selectedNoteId: string | null;
+  requestedTagFilterId?: string | null;
+  requestedTagFilterToken?: number;
   onOpenInSideCards: (noteId: string) => void;
-  onPlaceNote: (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => void;
+  onPlaceNote: (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => Promise<void> | void;
   onFilterByTag?: (tagId: string) => void;
+  onOpenWorkspace?: (workspaceId: string) => void;
 };
 
 type ScopeMode = "related" | "all" | "unplaced";
@@ -28,12 +36,17 @@ export function DockedCardLibraryView({
   drawerWidth,
   activeWorkspaceId,
   selectedNoteId,
+  requestedTagFilterId = null,
+  requestedTagFilterToken = 0,
   onOpenInSideCards,
   onPlaceNote,
   onFilterByTag,
+  onOpenWorkspace,
 }: DockedCardLibraryViewProps) {
   const [scope, setScope] = useState<ScopeMode>(activeWorkspaceId ? "related" : "all");
   const [tags, setTags] = useState<Tag[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [whiteboardFilterId, setWhiteboardFilterId] = useState("");
   const [dragGhost, setDragGhost] = useState<{ note: NoteSummary; x: number; y: number } | null>(null);
 
   const collection = useNoteCollection({
@@ -50,16 +63,35 @@ export function DockedCardLibraryView({
   }, [selectedNoteId]);
 
   useEffect(() => {
+    if (!requestedTagFilterId || !requestedTagFilterToken) return;
+    setScope("all");
+    collection.setTagIds([requestedTagFilterId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedTagFilterId, requestedTagFilterToken]);
+
+  useEffect(() => {
     let mounted = true;
-    void listTags()
-      .then((loaded) => {
-        if (mounted) setTags(loaded);
-      })
-      .catch(() => {
-        // Non-fatal: tag filter chips stay hidden if tags fail to load.
-      });
+    const loadMetadata = () => {
+      void listTags()
+        .then((loaded) => {
+          if (mounted) setTags(loaded);
+        })
+        .catch(() => {
+          // Non-fatal: tag filter chips stay hidden if tags fail to load.
+        });
+      void fetchAllWorkspaces()
+        .then((items) => {
+          if (mounted) setWorkspaces(items);
+        })
+        .catch(() => {
+          // Non-fatal: whiteboard filter stays minimal.
+        });
+    };
+    loadMetadata();
+    const unsub = subscribeLibraryChanges(loadMetadata);
     return () => {
       mounted = false;
+      unsub();
     };
   }, []);
 
@@ -81,10 +113,10 @@ export function DockedCardLibraryView({
     } else {
       collection.setScope("all");
       collection.setPlaced("all");
-      collection.setScopeWorkspaceId(undefined);
+      collection.setScopeWorkspaceId(whiteboardFilterId || undefined);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWorkspaceId, scope]);
+  }, [activeWorkspaceId, scope, whiteboardFilterId]);
 
   const handleCardPointerDown = (event: ReactPointerEvent<HTMLElement>, note: NoteSummary) => {
     if (event.button !== 0 || !activeWorkspaceId) return;
@@ -109,8 +141,8 @@ export function DockedCardLibraryView({
       if (!dragging) return;
       const target = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
       if (target instanceof Element && target.closest("[data-notespace-canvas-surface]")) {
-        onPlaceNote(note.id, { clientPoint: { x: upEvent.clientX, y: upEvent.clientY } });
-        window.setTimeout(() => collection.refresh(), 250);
+        void Promise.resolve(onPlaceNote(note.id, { clientPoint: { x: upEvent.clientX, y: upEvent.clientY } }))
+          .finally(() => collection.refresh());
       }
     };
 
@@ -148,9 +180,70 @@ export function DockedCardLibraryView({
           value={collection.query}
           onChange={(value) => collection.setQuery(value)}
           onClear={() => collection.setQuery("")}
-          placeholder="Search cards…"
+          placeholder="Find a card…"
           aria-label="Search cards"
         />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <SelectMenu
+            aria-label="Filter by card type"
+            size="sm"
+            value={collection.kind}
+            onChange={(next) => collection.setKind(next as NoteKind | "all")}
+            options={[
+              { value: "all", label: "All types" },
+              { value: "note", label: "Note" },
+              { value: "journal", label: "Journal" },
+              { value: "source", label: "Media / PDF" },
+              { value: "highlight", label: "Highlight" },
+            ]}
+          />
+          <SelectMenu
+            aria-label="Sort cards"
+            size="sm"
+            value={collection.sort}
+            onChange={(next) => collection.setSort(next as NoteSortMode)}
+            options={[
+              { value: "updated", label: "Updated" },
+              { value: "created", label: "Created" },
+              { value: "title", label: "Title" },
+            ]}
+          />
+          {workspaces.length > 0 && (
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <SelectMenu
+                  aria-label="Filter by whiteboard"
+                  size="sm"
+                  value={whiteboardFilterId}
+                  onChange={(nextId) => {
+                    setWhiteboardFilterId(nextId);
+                    if (nextId && scope !== "all") {
+                      setScope("all");
+                    }
+                  }}
+                  options={[
+                    { value: "", label: "All whiteboards" },
+                    ...(activeWorkspaceId ? [{ value: activeWorkspaceId, label: "This whiteboard" }] : []),
+                    ...workspaces
+                      .filter((ws) => ws.id !== activeWorkspaceId)
+                      .map((ws) => ({ value: ws.id, label: ws.title })),
+                  ]}
+                />
+              </div>
+              {whiteboardFilterId && onOpenWorkspace && (
+                <button
+                  type="button"
+                  title="Go to Whiteboard"
+                  aria-label="Go to Whiteboard"
+                  onClick={() => onOpenWorkspace(whiteboardFilterId)}
+                  className="grid size-6 shrink-0 place-items-center rounded-md border border-line bg-canvas text-muted hover:border-accent/50 hover:text-accent"
+                >
+                  <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         {tags.length > 0 && (
           <div className="flex flex-wrap items-center gap-1" aria-label="Filter by tag">
             {tags.map((tag) => {
@@ -218,6 +311,7 @@ export function DockedCardLibraryView({
                     note={note}
                     layout={twoColumns ? "grid" : "compact"}
                     selected={selectedNoteId === note.id}
+                    hidePlacementBadge={scope === "all" && !whiteboardFilterId}
                     onSelect={(item) => onOpenInSideCards(item.id)}
                     onPlace={activeWorkspaceId ? (item) => onPlaceNote(item.id) : undefined}
                     onPointerDown={handleCardPointerDown}

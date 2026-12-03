@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpDown, LayoutGrid, List, Plus, Trash2, Upload } from "lucide-react";
-import type { NoteDocument, NoteKind } from "../../entities/note";
+import { emptyNoteDocument, noteFirstLine, type NoteDocument, type NoteKind } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import {
   NoteCardPreview,
+  ensureNoteDocument,
   formatSourceMediaMarkdown,
+  markdownToNoteDocument,
+  noteDocumentToMarkdown,
+  parseYouTubeVideoId,
   useNoteCollection,
+  useSharedNoteStore,
   type Note,
   type NotePlacedFilter,
   type NoteSortMode,
@@ -17,6 +22,7 @@ import {
   AsyncStateView,
   Button,
   CardEntityIcon,
+  ConfirmDialog,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -62,27 +68,54 @@ function inferMediaTypeFromFile(file: File): "pdf" | "video" | "audio" {
   return "video";
 }
 
+function inferMediaTypeFromUrl(rawUrl: string): "pdf" | "video" | "audio" {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "video";
+  let path = trimmed;
+  try {
+    path = new URL(trimmed).pathname;
+  } catch {
+    path = trimmed.split(/[?#]/)[0] ?? trimmed;
+  }
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (/\.(?:mp3|wav|m4a|ogg|flac|aac)$/.test(lower)) return "audio";
+  return "video";
+}
+
+const URL_MEDIA_TYPE_OPTIONS: ReadonlyArray<{ value: "pdf" | "video" | "audio"; label: string }> = [
+  { value: "video", label: "Video" },
+  { value: "audio", label: "Audio" },
+  { value: "pdf", label: "PDF" },
+];
+
 export function CardsPage({
   loadWorkspaces,
   loadTags,
   createCard,
   trashCard,
+  deleteEmptyCard,
   getCard,
   updateCard,
   uploadMediaAsset,
   mediaAccept,
+  resolveMediaTitle,
 }: {
   loadWorkspaces: () => Promise<WorkspaceSummary[]>;
   loadTags: () => Promise<Tag[]>;
   createCard: (document?: NoteDocument, options?: { kind?: NoteKind }) => Promise<Note>;
   trashCard: (noteId: string) => Promise<void>;
+  deleteEmptyCard?: (noteId: string) => Promise<void>;
   getCard: (noteId: string) => Promise<Note>;
   updateCard: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   uploadMediaAsset: (noteId: string, file: File) => Promise<{ src: string; mimeType: string; assetId: string }>;
   mediaAccept: string;
+  resolveMediaTitle?: (url: string) => Promise<string | undefined>;
 }) {
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const noteStore = useSharedNoteStore();
+  const markdownImportInputRef = useRef<HTMLInputElement>(null);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
   const collection = useNoteCollection({
     workspaceId: selectedWorkspaceId || undefined,
@@ -93,12 +126,18 @@ export function CardsPage({
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [availableTags, setAvailableTags] = useState<Tag[]>([]);
   const [creatingCard, setCreatingCard] = useState(false);
+  const [importingMarkdown, setImportingMarkdown] = useState(false);
   const [mediaDialogOpen, setMediaDialogOpen] = useState(false);
   const [mediaTab, setMediaTab] = useState<"upload" | "url">("upload");
   const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaUrl, setMediaUrl] = useState("");
+  const [mediaUrlType, setMediaUrlType] = useState<"pdf" | "video" | "audio">("video");
+  const [mediaUrlTypeOverride, setMediaUrlTypeOverride] = useState(false);
   const [mediaTitle, setMediaTitle] = useState("");
   const [creatingMedia, setCreatingMedia] = useState(false);
+  const [cleaningEmpty, setCleaningEmpty] = useState(false);
+  const [trashingNote, setTrashingNote] = useState<NoteSummary | null>(null);
+  const [confirmDeleteEmptyOpen, setConfirmDeleteEmptyOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -126,7 +165,8 @@ export function CardsPage({
     if (creatingCard) return;
     setCreatingCard(true);
     try {
-      const created = await createCard({ type: "markdown", text: "" });
+      const created = await createCard(emptyNoteDocument());
+      noteStore.seed(created);
       void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
     } catch (error) {
       showToast({
@@ -136,7 +176,56 @@ export function CardsPage({
     } finally {
       setCreatingCard(false);
     }
-  }, [createCard, creatingCard, navigate, showToast]);
+  }, [createCard, creatingCard, navigate, noteStore, showToast]);
+
+  const handleImportMarkdownFiles = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0 || importingMarkdown) return;
+    setImportingMarkdown(true);
+    const imported: Note[] = [];
+    const failedFiles: string[] = [];
+    let firstError: string | null = null;
+    try {
+      for (const file of files) {
+        try {
+          const rawText = await file.text();
+          const document = markdownToNoteDocument(rawText);
+          const created = await createCard(document);
+          noteStore.seed(created);
+          imported.push(created);
+        } catch (error) {
+          failedFiles.push(file.name);
+          if (!firstError && error instanceof Error && error.message) {
+            firstError = error.message;
+          }
+        }
+      }
+      if (imported.length > 0) {
+        collection.refresh();
+      }
+      if (failedFiles.length === 0) {
+        if (imported.length === 1) {
+          const title = noteFirstLine(imported[0]!.document).trim() || files[0]!.name;
+          showToast({ kind: "success", message: `Imported “${title}”.` });
+        } else {
+          showToast({ kind: "success", message: `Imported ${imported.length} Markdown cards.` });
+        }
+      } else if (imported.length > 0) {
+        showToast({
+          kind: "error",
+          message: `Imported ${imported.length} of ${files.length} files. Failed: ${failedFiles.join(", ")}`,
+        });
+      } else {
+        showToast({
+          kind: "error",
+          message: firstError ?? `Could not import ${failedFiles.join(", ")}.`,
+        });
+      }
+    } finally {
+      setImportingMarkdown(false);
+    }
+  }, [collection, createCard, importingMarkdown, noteStore, showToast]);
 
   const handleOpenNewTab = useCallback((note: NoteSummary) => {
     const title = note.label.trim() || "Untitled card";
@@ -147,7 +236,7 @@ export function CardsPage({
   const handleCopyMarkdown = useCallback(async (note: NoteSummary) => {
     try {
       const full = await getCard(note.id);
-      await navigator.clipboard.writeText(full.document.text);
+      await navigator.clipboard.writeText(noteDocumentToMarkdown(ensureNoteDocument(full.document)));
       showToast({ kind: "success", message: "Markdown copied to clipboard." });
     } catch (error) {
       showToast({
@@ -181,6 +270,8 @@ export function CardsPage({
     setMediaDialogOpen(false);
     setMediaFile(null);
     setMediaUrl("");
+    setMediaUrlType("video");
+    setMediaUrlTypeOverride(false);
     setMediaTitle("");
   }, []);
 
@@ -192,17 +283,26 @@ export function CardsPage({
         return;
       }
       setCreatingMedia(true);
+      let createdCardId: string | null = null;
       try {
-        const created = await createCard({ type: "markdown", text: "" }, { kind: "source" });
+        const created = await createCard(emptyNoteDocument(), { kind: "source" });
+        createdCardId = created.id;
         const uploaded = await uploadMediaAsset(created.id, mediaFile);
         const mediaType = inferMediaTypeFromFile(mediaFile);
         const fallbackTitle = mediaFile.name.replace(/\.[^/.]+$/, "").trim() || "Untitled Source";
         const title = mediaTitle.trim() || fallbackTitle;
         const markdown = formatSourceMediaMarkdown({ title, mediaType, src: uploaded.src });
-        await updateCard(created.id, { type: "markdown", text: markdown }, created.revision);
+        await updateCard(created.id, markdownToNoteDocument(markdown), created.revision);
         resetMediaDialog();
         void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
       } catch (error) {
+        if (createdCardId && deleteEmptyCard) {
+          try {
+            await deleteEmptyCard(createdCardId);
+          } catch {
+            // Best-effort cleanup of orphan empty source card.
+          }
+        }
         showToast({
           kind: "error",
           message: error instanceof Error ? error.message : "Could not upload media.",
@@ -220,9 +320,18 @@ export function CardsPage({
     }
     setCreatingMedia(true);
     try {
-      const title = mediaTitle.trim() || "Untitled Source";
-      const markdown = formatSourceMediaMarkdown({ title, mediaType: "video", src: trimmedUrl });
-      const created = await createCard({ type: "markdown", text: markdown }, { kind: "source" });
+      let title = mediaTitle.trim();
+      if (!title && parseYouTubeVideoId(trimmedUrl) && resolveMediaTitle) {
+        try {
+          const resolved = await resolveMediaTitle(trimmedUrl);
+          if (resolved) title = resolved;
+        } catch {
+          // fallback
+        }
+      }
+      if (!title) title = "Untitled Source";
+      const markdown = formatSourceMediaMarkdown({ title, mediaType: mediaUrlType, src: trimmedUrl });
+      const created = await createCard(markdownToNoteDocument(markdown), { kind: "source" });
       resetMediaDialog();
       void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
     } catch (error) {
@@ -233,7 +342,40 @@ export function CardsPage({
     } finally {
       setCreatingMedia(false);
     }
-  }, [createCard, creatingMedia, mediaFile, mediaTab, mediaTitle, mediaUrl, navigate, resetMediaDialog, showToast, updateCard, uploadMediaAsset]);
+  }, [createCard, creatingMedia, deleteEmptyCard, mediaFile, mediaTab, mediaTitle, mediaUrl, mediaUrlType, navigate, resetMediaDialog, resolveMediaTitle, showToast, updateCard, uploadMediaAsset]);
+
+  const emptyUnplacedTargets = useMemo(
+    () => collection.notes.filter((n) => n.isEmpty && n.placementCount === 0),
+    [collection.notes],
+  );
+
+  const handleDeleteEmptyCards = useCallback(async () => {
+    if (!deleteEmptyCard || cleaningEmpty) return;
+    const targets = emptyUnplacedTargets;
+    if (targets.length === 0) {
+      showToast({ kind: "info", message: "No empty unplaced cards in the current list." });
+      return;
+    }
+    setCleaningEmpty(true);
+    let deleted = 0;
+    try {
+      for (const item of targets) {
+        await deleteEmptyCard(item.id);
+        pruneDeletedCard(item.id);
+        pruneDeletedDockCard(item.id);
+        deleted += 1;
+      }
+      collection.refresh();
+      showToast({ kind: "success", message: `Deleted ${deleted} empty card${deleted === 1 ? "" : "s"}.` });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not delete empty cards.",
+      });
+    } finally {
+      setCleaningEmpty(false);
+    }
+  }, [cleaningEmpty, collection, deleteEmptyCard, emptyUnplacedTargets, showToast]);
 
   const hasActiveFilters = Boolean(collection.query.trim())
     || collection.placed !== "all"
@@ -277,6 +419,46 @@ export function CardsPage({
             <Plus size={13} aria-hidden="true" />
             <span>Media</span>
           </Button>
+          <input
+            ref={markdownImportInputRef}
+            type="file"
+            accept=".md,.markdown,text/markdown"
+            multiple
+            className="sr-only"
+            aria-label="Import Markdown files"
+            onChange={(event) => void handleImportMarkdownFiles(event)}
+          />
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            className="shrink-0"
+            disabled={importingMarkdown}
+            onClick={() => markdownImportInputRef.current?.click()}
+          >
+            <Upload size={13} aria-hidden="true" />
+            <span>{importingMarkdown ? "Importing…" : "Import Markdown"}</span>
+          </Button>
+          {deleteEmptyCard && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={cleaningEmpty}
+              className="shrink-0 text-muted hover:text-ink"
+              title="Delete empty unplaced cards"
+              onClick={() => {
+                if (emptyUnplacedTargets.length === 0) {
+                  showToast({ kind: "info", message: "No empty unplaced cards in the current list." });
+                  return;
+                }
+                setConfirmDeleteEmptyOpen(true);
+              }}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>{cleaningEmpty ? "Cleaning…" : "Delete empty cards"}</span>
+            </Button>
+          )}
           <Button
             type="button"
             size="xs"
@@ -437,7 +619,7 @@ export function CardsPage({
               <div className="space-y-4">
                 {layout === "grid" ? (
                   <div
-                    className="grid gap-2.5 grid-cols-[repeat(auto-fill,minmax(220px,1fr))]"
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
                     role="group"
                     aria-label="Cards grid"
                   >
@@ -451,7 +633,7 @@ export function CardsPage({
                         onOpenNewTab={handleOpenNewTab}
                         onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
                         onPlace={(item) => setPlacingNote(item)}
-                        onTrash={(item) => void handleTrash(item)}
+                        onTrash={(item) => setTrashingNote(item)}
                       />
                     ))}
                   </div>
@@ -467,7 +649,7 @@ export function CardsPage({
                         onOpenNewTab={handleOpenNewTab}
                         onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
                         onPlace={(item) => setPlacingNote(item)}
-                        onTrash={(item) => void handleTrash(item)}
+                        onTrash={(item) => setTrashingNote(item)}
                       />
                     ))}
                   </div>
@@ -560,8 +742,29 @@ export function CardsPage({
                     id="media-url-input"
                     type="url"
                     value={mediaUrl}
-                    onChange={(event) => setMediaUrl(event.target.value)}
+                    onChange={(event) => {
+                      const nextUrl = event.target.value;
+                      setMediaUrl(nextUrl);
+                      if (!mediaUrlTypeOverride) {
+                        setMediaUrlType(inferMediaTypeFromUrl(nextUrl));
+                      }
+                    }}
                     placeholder="https://www.youtube.com/watch?v=…"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="block text-xs font-medium text-muted">
+                    Media Type
+                  </span>
+                  <SelectMenu
+                    aria-label="Media type"
+                    size="sm"
+                    value={mediaUrlType}
+                    onChange={(value) => {
+                      setMediaUrlType(value as "pdf" | "video" | "audio");
+                      setMediaUrlTypeOverride(true);
+                    }}
+                    options={URL_MEDIA_TYPE_OPTIONS}
                   />
                 </div>
                 <div className="space-y-1">
@@ -606,6 +809,31 @@ export function CardsPage({
         note={placingNote ? { id: placingNote.id, title: placingNote.label } : null}
         loadWorkspaces={loadWorkspaces}
         onClose={() => setPlacingNote(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(trashingNote)}
+        title="Move card to Trash?"
+        description={`“${trashingNote?.label.trim() || "Untitled card"}” will be moved to Trash. You can restore it later from Settings → Data & backup.`}
+        confirmLabel="Move to Trash"
+        onOpenChange={(open) => { if (!open) setTrashingNote(null); }}
+        onConfirm={() => {
+          const target = trashingNote;
+          setTrashingNote(null);
+          if (target) void handleTrash(target);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteEmptyOpen}
+        title="Delete empty unplaced cards?"
+        description={`Permanently delete ${emptyUnplacedTargets.length} empty unplaced card${emptyUnplacedTargets.length === 1 ? "" : "s"} in the current list? This cannot be undone.`}
+        confirmLabel="Delete empty cards"
+        onOpenChange={setConfirmDeleteEmptyOpen}
+        onConfirm={() => {
+          setConfirmDeleteEmptyOpen(false);
+          void handleDeleteEmptyCards();
+        }}
       />
     </div>
   );

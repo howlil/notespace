@@ -141,7 +141,7 @@ func TestStandaloneNoteAssetUploadAndDownloadHTTP(t *testing.T) {
 
 	workspace := decodeWorkspace(t, call(t, api, http.MethodPost, "/api/workspaces", map[string]string{"title": "Default WS"}))
 	createNoteRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
-		Document: json.RawMessage(`{"type":"markdown","text":"# Standalone"}`),
+		Document: mdDoc("# Standalone"),
 	})
 	expect(t, createNoteRes, http.StatusCreated)
 	var createdNote domain.Note

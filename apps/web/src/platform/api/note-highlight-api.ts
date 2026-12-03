@@ -66,18 +66,20 @@ export async function createNoteHighlight(
   return created;
 }
 
-export function updateNoteHighlight(
+export async function updateNoteHighlight(
   sourceNoteId: string,
   highlightId: string,
   input: UpdateNoteHighlightInput,
 ): Promise<NoteHighlight> {
-  return request<NoteHighlight>(
+  const updated = await request<NoteHighlight>(
     `/api/notes/${encodeURIComponent(sourceNoteId)}/highlights/${encodeURIComponent(highlightId)}`,
     {
       method: "PATCH",
       ...json(input),
     },
   );
+  notifyLibraryChanged();
+  return updated;
 }
 
 export async function deleteNoteHighlight(sourceNoteId: string, highlightId: string): Promise<void> {

@@ -99,6 +99,10 @@
   --shadow-dialog: none;
 
   --sidebar-width: 248px;
+  --z-canvas-selection: 1;
+  --z-canvas-frame: 2;
+  --z-canvas-shortcut: 4;
+  --z-canvas-overlay: 5;
   --z-base: 10;
   --z-sticky: 20;
   --z-shell-backdrop: 30;

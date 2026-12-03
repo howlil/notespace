@@ -245,3 +245,36 @@ func TestNoteReferencesBacklinksOutgoingAndRelatedRanking(t *testing.T) {
 		t.Fatalf("restored GetNoteInfo = %+v", restoredInfo)
 	}
 }
+
+func TestDefaultTagViewCanBeUpdatedWithout404(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "tag-default-view.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	tag, err := s.CreateTag(ctx, "Research")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := s.GetTagDatabase(ctx, tag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(db.Views) != 1 || db.Views[0].ID != "default-"+tag.ID {
+		t.Fatalf("initial views = %+v", db.Views)
+	}
+	newName := "Filtered Table"
+	filter := json.RawMessage(`{"conjunction":"and","rules":[{"field":"title","op":"contains","value":"paper"}]}`)
+	updated, err := s.UpdateTagView(ctx, tag.ID, db.Views[0].ID, domain.UpdateTagViewRequest{
+		Name:   &newName,
+		Filter: &filter,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTagView on default view failed: %v", err)
+	}
+	if updated.Name != newName || string(updated.Filter) != string(filter) {
+		t.Fatalf("updated default view = %+v", updated)
+	}
+}

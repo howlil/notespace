@@ -238,7 +238,7 @@ func TestOlderArchiveWithRichNotesIsConvertedAtImport(t *testing.T) {
 	}
 	if _, err := source.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID: "r", ClientNoteID: "archived-note", ClientInstanceID: "i", ElementID: "e",
-		ExpectedCanvasVersion: workspace.CanvasVersion, Document: json.RawMessage(`{"type":"markdown","text":"x"}`),
+		ExpectedCanvasVersion: workspace.CanvasVersion, Document: mdDoc("x"),
 		Canvas: backupNoteCanvas("e", "archived-note", "i"), X: 1, Y: 2, Width: 320, Height: 180,
 	}); err != nil {
 		t.Fatal(err)
@@ -255,8 +255,15 @@ func TestOlderArchiveWithRichNotesIsConvertedAtImport(t *testing.T) {
 				t.Fatalf("v%d archive: %v", version, err)
 			}
 			got, err := target.GetNote(ctx, "archived-note")
-			if err != nil || string(got.Document) != `{"type":"markdown","text":"# Zebrafinch migration ^blk-1\n\nkeep this"}` {
-				t.Fatalf("v%d restored Note = %s (%v)", version, got.Document, err)
+			if err != nil {
+				t.Fatalf("v%d restored Note err = %v", version, err)
+			}
+			if !domain.IsDocV2(got.Document) {
+				t.Fatalf("v%d restored Note is not Doc JSON v2: %s", version, got.Document)
+			}
+			summary := domain.SummarizeDocument(got.Document)
+			if summary.Label != "Zebrafinch migration" || !strings.Contains(summary.PlainText, "keep this") || !strings.Contains(string(got.Document), `"blockId":"blk-1"`) {
+				t.Fatalf("v%d restored Note = %s (summary=%+v)", version, got.Document, summary)
 			}
 		}()
 	}
@@ -275,7 +282,7 @@ func TestArchiveWithUnconvertibleNoteIsRejectedBeforeReplacingTheLibrary(t *test
 	}
 	if _, err := source.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID: "r", ClientNoteID: "archived-note", ClientInstanceID: "i", ElementID: "e",
-		ExpectedCanvasVersion: workspace.CanvasVersion, Document: json.RawMessage(`{"type":"markdown","text":"x"}`),
+		ExpectedCanvasVersion: workspace.CanvasVersion, Document: mdDoc("x"),
 		Canvas: backupNoteCanvas("e", "archived-note", "i"), X: 1, Y: 2, Width: 320, Height: 180,
 	}); err != nil {
 		t.Fatal(err)

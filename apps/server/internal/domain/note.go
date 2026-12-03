@@ -150,14 +150,18 @@ type NoteBacklinkInfo struct {
 	WorkspaceTitle string `json:"workspaceTitle"`
 	Kind           string `json:"kind"`
 	Excerpt        string `json:"excerpt,omitempty"`
+	SourceBlockID  string `json:"sourceBlockId,omitempty"`
+	TargetBlockID  string `json:"targetBlockId,omitempty"`
 }
 
 type NoteOutgoingRefInfo struct {
-	NoteID     string `json:"noteId"`
-	Label      string `json:"label"`
-	Excerpt    string `json:"excerpt,omitempty"`
-	Kind       string `json:"kind"`
-	Unresolved bool   `json:"unresolved"`
+	NoteID        string `json:"noteId"`
+	Label         string `json:"label"`
+	Excerpt       string `json:"excerpt,omitempty"`
+	Kind          string `json:"kind"`
+	Unresolved    bool   `json:"unresolved"`
+	SourceBlockID string `json:"sourceBlockId,omitempty"`
+	TargetBlockID string `json:"targetBlockId,omitempty"`
 }
 
 type NoteInfo struct {
@@ -221,6 +225,20 @@ type UpdateNoteHighlightRequest struct {
 	Color string `json:"color"`
 }
 
+type HighlightSourceSummary struct {
+	SourceNoteID   string `json:"sourceNoteId"`
+	SourceKind     string `json:"sourceKind"`
+	Label          string `json:"label"`
+	MediaType      string `json:"mediaType"`
+	HighlightCount int    `json:"highlightCount"`
+	UpdatedAt      string `json:"updatedAt"`
+}
+
+type HighlightsOverview struct {
+	Sources    []HighlightSourceSummary `json:"sources"`
+	Highlights []NoteHighlight          `json:"highlights"`
+}
+
 func ValidNoteHighlightKind(kind string) bool {
 	switch kind {
 	case "text", "area", "timestamp":
@@ -232,7 +250,7 @@ func ValidNoteHighlightKind(kind string) bool {
 
 func ValidNoteHighlightColor(color string) bool {
 	switch color {
-	case "yellow", "green", "blue", "pink", "purple", "orange":
+	case "yellow", "red", "orange", "green", "blue", "purple", "pink":
 		return true
 	default:
 		return false

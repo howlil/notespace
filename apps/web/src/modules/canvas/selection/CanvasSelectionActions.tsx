@@ -236,7 +236,7 @@ export function CanvasSelectionActions({
     <div
       ref={rootRef}
       data-context="tool"
-      className={cn("notespace-selection-actions pointer-events-auto relative z-[1] flex w-fit max-w-[calc(100vw-16px)] min-w-0 items-center gap-0.5 overflow-visible rounded-lg border border-line bg-surface p-1 [box-shadow:var(--shadow-float)] [&~_.excalidraw_.mobile-shape-actions]:!hidden", vertical ? "flex-col" : "h-10 flex-row")}
+      className={cn("notespace-selection-actions pointer-events-auto relative z-[var(--z-canvas-selection)] flex w-fit max-w-[calc(100vw-16px)] min-w-0 items-center gap-0.5 overflow-visible rounded-lg border border-line bg-surface p-1 [box-shadow:var(--shadow-float)] [&~_.excalidraw_.mobile-shape-actions]:!hidden", vertical ? "flex-col" : "h-10 flex-row")}
       style={{ visibility: shouldShow ? undefined : "hidden" }}
       aria-hidden={!shouldShow}
       role="toolbar"

@@ -339,11 +339,6 @@
 
 .notespace-note-content > :first-child { margin-top: 0; }
 .notespace-note-content > :last-child { margin-bottom: 0; }
-.notespace-note-markdown .cm-editor, .notespace-note-markdown .cm-scroller { font: inherit; }
-.notespace-note-markdown .cm-focused { outline: none; }
-.notespace-note-markdown .cm-content, .notespace-note-markdown .cm-line { padding: 0; }
-.notespace-note-markdown .cm-placeholder { color: var(--muted); }
-.notespace-note-markdown .cm-content { caret-color: var(--ink); }
 .note-md-heading-1, .note-md-heading-2, .note-md-heading-3,
 .note-md-heading-4, .note-md-heading-5, .note-md-heading-6 { font-weight: 600; }
 .note-md-heading-1 { font-size: 1.43em; }
@@ -536,12 +531,34 @@
   padding: 0 .15em;
   box-shadow: inset 0 0 0 1px rgba(20, 21, 26, 0.09);
 }
+.notespace-note-content mark[data-note-highlight-index] {
+  cursor: pointer;
+  transition: box-shadow 120ms ease;
+}
+.notespace-note-content mark[data-note-highlight-index]:hover,
+.notespace-note-content mark[data-note-highlight-index]:focus-visible {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: none;
+}
 .notespace-note-content .notespace-note-hl-yellow { background-color: #fae588; }
+.notespace-note-content .notespace-note-hl-red { background-color: #fca5a5; }
 .notespace-note-content .notespace-note-hl-green { background-color: #b4e8bc; }
 .notespace-note-content .notespace-note-hl-blue { background-color: #b5d8fc; }
 .notespace-note-content .notespace-note-hl-pink { background-color: #f8c4d4; }
 .notespace-note-content .notespace-note-hl-purple { background-color: #e0c6fa; }
 .notespace-note-content .notespace-note-hl-orange { background-color: #fbd2a2; }
+
+/* Calm flat highlight-card accent tokens (zero blur or drop-shadow). */
+[data-highlight-card-tone="yellow"] { --highlight-card-accent: rgba(217, 169, 26, 0.85); --highlight-card-swatch: #fae588; }
+[data-highlight-card-tone="red"] { --highlight-card-accent: rgba(220, 38, 38, 0.85); --highlight-card-swatch: #fca5a5; }
+[data-highlight-card-tone="orange"] { --highlight-card-accent: rgba(234, 128, 36, 0.85); --highlight-card-swatch: #fbd2a2; }
+[data-highlight-card-tone="green"] { --highlight-card-accent: rgba(62, 168, 86, 0.85); --highlight-card-swatch: #b4e8bc; }
+[data-highlight-card-tone="blue"] { --highlight-card-accent: rgba(59, 130, 246, 0.85); --highlight-card-swatch: #b5d8fc; }
+[data-highlight-card-tone="purple"] { --highlight-card-accent: rgba(147, 83, 211, 0.85); --highlight-card-swatch: #e0c6fa; }
+[data-highlight-card-tone="pink"] { --highlight-card-accent: rgba(219, 79, 132, 0.85); --highlight-card-swatch: #f8c4d4; }
+[data-highlight-card-tone]:not([data-note-selected="true"]):not([data-note-editing="true"]) {
+  border-color: color-mix(in srgb, var(--highlight-card-accent) 32%, var(--line));
+}
 
 /* Inline text color marks: >= 4.5:1 on white and on every card tint (light). */
 .notespace-note-content .notespace-note-tc-muted { color: var(--note-tone-muted); }
@@ -707,4 +724,847 @@
     max-width: calc(100% - 16px);
   }
 
+}
+
+/* ==========================================================================
+   Block Editor (.notespace-block-editor & .ProseMirror)
+   Flat elevation (zero box-shadow, zero backdrop-blur) using semantic tokens.
+   ========================================================================== */
+
+:root {
+  --note-hl-yellow: #fae588;
+  --note-hl-red: #fca5a5;
+  --note-hl-green: #b4e8bc;
+  --note-hl-blue: #b5d8fc;
+  --note-hl-pink: #f8c4d4;
+  --note-hl-purple: #e0c6fa;
+  --note-hl-orange: #fbd2a2;
+  --note-hl-gray: var(--tint);
+
+  --note-tc-muted: var(--note-tone-muted);
+  --note-tc-red: var(--note-tone-red);
+  --note-tc-orange: var(--note-tone-orange);
+  --note-tc-yellow: var(--note-tone-yellow);
+  --note-tc-green: var(--note-tone-green);
+  --note-tc-blue: var(--note-tone-blue);
+  --note-tc-purple: var(--note-tone-purple);
+}
+
+.notespace-block-editor {
+  position: relative;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.notespace-block-editor[data-flush="true"] {
+  padding: 0;
+  line-height: 1.65;
+}
+
+.notespace-block-editor[data-compact="true"] {
+  line-height: 1.55;
+}
+
+.notespace-block-editor .ProseMirror {
+  position: relative;
+  min-height: 1.6em;
+  outline: none;
+  color: var(--ink);
+  caret-color: var(--ink);
+  word-wrap: break-word;
+}
+
+.notespace-block-editor .ProseMirror > :first-child {
+  margin-top: 0;
+}
+
+.notespace-block-editor .ProseMirror > :last-child {
+  margin-bottom: 0;
+}
+
+/* Placeholder */
+.notespace-block-editor .ProseMirror p.is-editor-empty:first-child::before,
+.notespace-block-editor .ProseMirror .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+/* Typography: paragraphs, H1-H6 hierarchy, inline marks */
+.notespace-block-editor .ProseMirror p {
+  margin: 0.25em 0 0.45em;
+}
+
+.notespace-block-editor .ProseMirror h1,
+.notespace-block-editor .ProseMirror h2,
+.notespace-block-editor .ProseMirror h3,
+.notespace-block-editor .ProseMirror h4,
+.notespace-block-editor .ProseMirror h5,
+.notespace-block-editor .ProseMirror h6 {
+  margin: 0.9em 0 0.35em;
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+}
+
+.notespace-block-editor .ProseMirror h1 { font-size: 1.5em; }
+.notespace-block-editor .ProseMirror h2 { font-size: 1.28em; }
+.notespace-block-editor .ProseMirror h3 { font-size: 1.12em; }
+.notespace-block-editor .ProseMirror h4 { font-size: 1.02em; }
+.notespace-block-editor .ProseMirror h5 { font-size: 0.94em; }
+.notespace-block-editor .ProseMirror h6 {
+  font-size: 0.88em;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.notespace-block-editor .ProseMirror strong { font-weight: 600; }
+.notespace-block-editor .ProseMirror em { font-style: italic; }
+.notespace-block-editor .ProseMirror u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.notespace-block-editor .ProseMirror s,
+.notespace-block-editor .ProseMirror del {
+  text-decoration: line-through;
+}
+
+.notespace-block-editor .ProseMirror a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.notespace-block-editor .ProseMirror a:hover {
+  color: var(--ink);
+}
+
+.notespace-block-editor .ProseMirror code {
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tint) 75%, var(--surface));
+  padding: 0.08em 0.32em;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.88em;
+  color: var(--ink);
+}
+
+/* Inline highlights (--note-hl-*) */
+.notespace-block-editor .ProseMirror mark,
+.notespace-block-editor .ProseMirror .notespace-note-hl {
+  border-radius: 3px;
+  padding: 0.02em 0.18em;
+  color: var(--note-ink);
+  background-color: var(--note-hl-yellow);
+}
+
+.notespace-block-editor .ProseMirror mark[data-tone="yellow"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-yellow { background-color: var(--note-hl-yellow); }
+.notespace-block-editor .ProseMirror mark[data-tone="red"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-red { background-color: var(--note-hl-red); }
+.notespace-block-editor .ProseMirror mark[data-tone="green"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-green { background-color: var(--note-hl-green); }
+.notespace-block-editor .ProseMirror mark[data-tone="blue"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-blue { background-color: var(--note-hl-blue); }
+.notespace-block-editor .ProseMirror mark[data-tone="pink"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-pink { background-color: var(--note-hl-pink); }
+.notespace-block-editor .ProseMirror mark[data-tone="purple"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-purple { background-color: var(--note-hl-purple); }
+.notespace-block-editor .ProseMirror mark[data-tone="orange"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-orange { background-color: var(--note-hl-orange); }
+.notespace-block-editor .ProseMirror mark[data-tone="gray"],
+.notespace-block-editor .ProseMirror .notespace-note-hl-gray { background-color: var(--note-hl-gray); }
+
+/* Inline text colors (--note-tc-*) */
+.notespace-block-editor .ProseMirror [data-color="muted"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-muted { color: var(--note-tc-muted); }
+.notespace-block-editor .ProseMirror [data-color="red"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-red { color: var(--note-tc-red); }
+.notespace-block-editor .ProseMirror [data-color="orange"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-orange { color: var(--note-tc-orange); }
+.notespace-block-editor .ProseMirror [data-color="yellow"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-yellow { color: var(--note-tc-yellow); }
+.notespace-block-editor .ProseMirror [data-color="green"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-green { color: var(--note-tc-green); }
+.notespace-block-editor .ProseMirror [data-color="blue"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-blue { color: var(--note-tc-blue); }
+.notespace-block-editor .ProseMirror [data-color="purple"],
+.notespace-block-editor .ProseMirror .notespace-note-tc-purple { color: var(--note-tc-purple); }
+
+/* Blockquotes, callouts, dividers */
+.notespace-block-editor .ProseMirror blockquote {
+  margin: 0.55em 0;
+  border-left: 3px solid var(--line);
+  padding: 0.1em 0 0.1em 0.85em;
+  color: var(--muted);
+}
+
+.notespace-block-editor .ProseMirror blockquote > :first-child { margin-top: 0; }
+.notespace-block-editor .ProseMirror blockquote > :last-child { margin-bottom: 0; }
+
+.notespace-block-editor .ProseMirror [data-type="callout"],
+.notespace-block-editor .ProseMirror .notespace-callout {
+  margin: 0.6em 0;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 3%, var(--surface));
+  padding: 0.55rem 0.8rem;
+}
+
+.notespace-block-editor .ProseMirror [data-type="callout"] > :first-child,
+.notespace-block-editor .ProseMirror .notespace-callout > :first-child { margin-top: 0; }
+.notespace-block-editor .ProseMirror [data-type="callout"] > :last-child,
+.notespace-block-editor .ProseMirror .notespace-callout > :last-child { margin-bottom: 0; }
+
+.notespace-block-editor .ProseMirror [data-type="callout"][data-tone="info"],
+.notespace-block-editor .ProseMirror .notespace-callout[data-tone="info"] {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+.notespace-block-editor .ProseMirror [data-type="callout"][data-tone="tip"],
+.notespace-block-editor .ProseMirror .notespace-callout[data-tone="tip"] {
+  border-color: color-mix(in srgb, var(--success) 30%, var(--line));
+  border-left-color: var(--success);
+  background: color-mix(in srgb, var(--success) 8%, var(--surface));
+}
+
+.notespace-block-editor .ProseMirror [data-type="callout"][data-tone="warning"],
+.notespace-block-editor .ProseMirror .notespace-callout[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
+  border-left-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+}
+
+.notespace-block-editor .ProseMirror [data-type="callout"][data-tone="danger"],
+.notespace-block-editor .ProseMirror .notespace-callout[data-tone="danger"] {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+}
+
+.notespace-block-editor .ProseMirror hr {
+  margin: 0.95em 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.notespace-block-editor .ProseMirror hr.ProseMirror-selectednode {
+  border-top-color: var(--accent);
+  outline: none;
+}
+
+/* Lists: bullet, decimal, lower-alpha, lower-roman, nested, and task lists */
+.notespace-block-editor .ProseMirror ul,
+.notespace-block-editor .ProseMirror ol {
+  margin: 0.25em 0 0.55em;
+  padding-left: 1.5em;
+}
+
+.notespace-block-editor .ProseMirror ul {
+  list-style-type: disc;
+}
+
+.notespace-block-editor .ProseMirror ul ul {
+  list-style-type: circle;
+}
+
+.notespace-block-editor .ProseMirror ul ul ul {
+  list-style-type: square;
+}
+
+.notespace-block-editor .ProseMirror ol,
+.notespace-block-editor .ProseMirror ol[data-list-style="decimal"],
+.notespace-block-editor .ProseMirror ol[type="1"] {
+  list-style-type: decimal;
+}
+
+.notespace-block-editor .ProseMirror ol[data-list-style="lower-alpha"],
+.notespace-block-editor .ProseMirror ol[data-list-type="lower-alpha"],
+.notespace-block-editor .ProseMirror ol[data-style="lower-alpha"],
+.notespace-block-editor .ProseMirror ol[type="a"] {
+  list-style-type: lower-alpha;
+}
+
+.notespace-block-editor .ProseMirror ol[data-list-style="upper-alpha"],
+.notespace-block-editor .ProseMirror ol[data-list-type="upper-alpha"],
+.notespace-block-editor .ProseMirror ol[type="A"] {
+  list-style-type: upper-alpha;
+}
+
+.notespace-block-editor .ProseMirror ol[data-list-style="lower-roman"],
+.notespace-block-editor .ProseMirror ol[data-list-type="lower-roman"],
+.notespace-block-editor .ProseMirror ol[data-style="lower-roman"],
+.notespace-block-editor .ProseMirror ol[type="i"] {
+  list-style-type: lower-roman;
+}
+
+.notespace-block-editor .ProseMirror ol[data-list-style="upper-roman"],
+.notespace-block-editor .ProseMirror ol[data-list-type="upper-roman"],
+.notespace-block-editor .ProseMirror ol[type="I"] {
+  list-style-type: upper-roman;
+}
+
+.notespace-block-editor .ProseMirror li {
+  margin: 0.16em 0;
+}
+
+.notespace-block-editor .ProseMirror li > p {
+  margin: 0;
+}
+
+.notespace-block-editor .ProseMirror li > ul,
+.notespace-block-editor .ProseMirror li > ol {
+  margin: 0.18em 0 0.12em;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.1em;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+  margin: 0.2em 0;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 0.24em;
+  user-select: none;
+  cursor: pointer;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label > span:empty {
+  display: none;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div > p {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+/* Toggle blocks & toggle headings (keep DOM mounted when collapsed) */
+.notespace-block-editor .ProseMirror [data-type="toggle"],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] {
+  margin: 0.45em 0;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"] [data-toggle-header],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] [data-toggle-header],
+.notespace-block-editor .ProseMirror .notespace-toggle-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"] [data-toggle-chevron],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] [data-toggle-chevron],
+.notespace-block-editor .ProseMirror .notespace-toggle-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  margin-top: 0.12rem;
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+  cursor: pointer;
+  transform: rotate(0deg);
+  transition: transform 150ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"] [data-toggle-chevron]:hover,
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] [data-toggle-chevron]:hover,
+.notespace-block-editor .ProseMirror .notespace-toggle-chevron:hover {
+  background: var(--tint);
+  color: var(--accent);
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-open="true"] > [data-toggle-header] [data-toggle-chevron],
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-open="true"] > .notespace-toggle-header .notespace-toggle-chevron,
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-open="true"] > [data-toggle-header] [data-toggle-chevron],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-open="true"] > .notespace-toggle-header .notespace-toggle-chevron {
+  transform: rotate(90deg);
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"] [data-toggle-summary],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] [data-toggle-summary],
+.notespace-block-editor .ProseMirror [data-type="toggleSummary"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-level="1"] [data-toggle-summary],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-level="1"] [data-toggle-summary] {
+  font-size: 1.5em;
+  line-height: 1.28;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-level="2"] [data-toggle-summary],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-level="2"] [data-toggle-summary] {
+  font-size: 1.28em;
+  line-height: 1.28;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-level="3"] [data-toggle-summary],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-level="3"] [data-toggle-summary] {
+  font-size: 1.12em;
+  line-height: 1.28;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"] > [data-toggle-content],
+.notespace-block-editor .ProseMirror [data-type="toggle"] > [data-type="toggleContent"],
+.notespace-block-editor .ProseMirror [data-type="toggle"] > .notespace-toggle-content,
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] > [data-toggle-content],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] > [data-type="toggleContent"],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] > .notespace-toggle-content {
+  padding-left: 1.7rem;
+  margin-top: 0.2em;
+}
+
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-open="false"] > [data-toggle-content],
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-open="false"] > [data-type="toggleContent"],
+.notespace-block-editor .ProseMirror [data-type="toggle"][data-open="false"] > .notespace-toggle-content,
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-open="false"] > [data-toggle-content],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-open="false"] > [data-type="toggleContent"],
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"][data-open="false"] > .notespace-toggle-content {
+  display: none;
+}
+
+/* Block selection & ProseMirror node selection (zero layout shift) */
+.notespace-block-editor .notespace-block-selected {
+  border-radius: 6px;
+  background-color: var(--tint);
+  outline: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  outline-offset: 2px;
+}
+
+.notespace-block-editor .ProseMirror .ProseMirror-selectednode {
+  border-radius: 6px;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Drag-and-drop drop indicator line */
+.notespace-block-editor .notespace-drop-indicator,
+.notespace-drop-indicator {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 2px solid var(--accent);
+  pointer-events: none;
+  z-index: var(--z-base);
+}
+
+.notespace-block-editor .notespace-drop-indicator::before,
+.notespace-drop-indicator::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: -4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* Block gutter handle (-left-10, hover/focus visible without layout shift) */
+.notespace-block-editor .notespace-block-gutter,
+.notespace-block-editor [data-notespace-block-gutter="true"] {
+  position: absolute;
+  left: -2.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  user-select: none;
+  z-index: var(--z-base);
+}
+
+.notespace-block-editor:hover .notespace-block-gutter[data-active="true"],
+.notespace-block-editor .notespace-block-gutter:hover,
+.notespace-block-editor .notespace-block-gutter:focus-within,
+.notespace-block-editor .notespace-block-gutter[data-visible="true"],
+.notespace-block-editor [data-notespace-block-gutter="true"]:hover,
+.notespace-block-editor [data-notespace-block-gutter="true"]:focus-within,
+.notespace-block-editor [data-notespace-block-gutter="true"][data-visible="true"] {
+  opacity: 1;
+}
+
+.notespace-block-editor .notespace-block-gutter button,
+.notespace-block-editor [data-notespace-block-gutter="true"] button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0;
+}
+
+.notespace-block-editor .notespace-block-gutter button:hover,
+.notespace-block-editor [data-notespace-block-gutter="true"] button:hover {
+  background: var(--tint);
+  color: var(--ink);
+}
+
+/* ProseMirror Tables */
+.notespace-block-editor .ProseMirror .tableWrapper {
+  margin: 0.7em 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.notespace-block-editor .ProseMirror table {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  table-layout: fixed;
+  overflow: hidden;
+}
+
+.notespace-block-editor .ProseMirror th,
+.notespace-block-editor .ProseMirror td {
+  position: relative;
+  min-width: 72px;
+  border: 1px solid var(--line);
+  padding: 0.4em 0.6em;
+  vertical-align: top;
+  text-align: left;
+  box-sizing: border-box;
+}
+
+.notespace-block-editor .ProseMirror .tableWrapper table tr:first-child > th,
+.notespace-block-editor .ProseMirror .tableWrapper table tr:first-child > td {
+  border-top: 0;
+}
+
+.notespace-block-editor .ProseMirror .tableWrapper table tr:last-child > th,
+.notespace-block-editor .ProseMirror .tableWrapper table tr:last-child > td {
+  border-bottom: 0;
+}
+
+.notespace-block-editor .ProseMirror .tableWrapper table tr > th:first-child,
+.notespace-block-editor .ProseMirror .tableWrapper table tr > td:first-child {
+  border-left: 0;
+}
+
+.notespace-block-editor .ProseMirror .tableWrapper table tr > th:last-child,
+.notespace-block-editor .ProseMirror .tableWrapper table tr > td:last-child {
+  border-right: 0;
+}
+
+.notespace-block-editor .ProseMirror th {
+  background: var(--canvas);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.notespace-block-editor .ProseMirror table[data-header-column="true"] tr > td:first-child,
+.notespace-block-editor .ProseMirror th[data-header-column="true"],
+.notespace-block-editor .ProseMirror td[data-header-column="true"] {
+  background: var(--canvas);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.notespace-block-editor .ProseMirror th > p,
+.notespace-block-editor .ProseMirror td > p {
+  margin: 0;
+}
+
+.notespace-block-editor .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.notespace-block-editor .ProseMirror .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: -2px;
+  width: 4px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: var(--z-base);
+}
+
+.notespace-block-editor .ProseMirror.resize-cursor {
+  cursor: col-resize;
+}
+
+/* Code blocks & lowlight (.hljs-*) readable light-palette syntax tokens */
+.notespace-block-editor .ProseMirror pre,
+.notespace-block-editor .notespace-block-code {
+  margin: 0.6em 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--ink);
+  padding: 0.65em 0.85em;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.86em;
+  line-height: 1.5;
+}
+
+.notespace-block-editor .ProseMirror pre code,
+.notespace-block-editor .notespace-block-code code {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+.notespace-block-editor .hljs-comment,
+.notespace-block-editor .hljs-quote,
+.notespace-note-content .hljs-comment,
+.notespace-note-content .hljs-quote {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.notespace-block-editor .hljs-keyword,
+.notespace-block-editor .hljs-selector-tag,
+.notespace-block-editor .hljs-meta,
+.notespace-block-editor .hljs-doctag,
+.notespace-note-content .hljs-keyword,
+.notespace-note-content .hljs-selector-tag {
+  color: var(--note-tc-purple);
+}
+
+.notespace-block-editor .hljs-string,
+.notespace-block-editor .hljs-regexp,
+.notespace-block-editor .hljs-addition,
+.notespace-block-editor .hljs-meta .hljs-string,
+.notespace-note-content .hljs-string,
+.notespace-note-content .hljs-regexp,
+.notespace-note-content .hljs-addition {
+  color: var(--note-tc-green);
+}
+
+.notespace-block-editor .hljs-number,
+.notespace-block-editor .hljs-literal,
+.notespace-block-editor .hljs-symbol,
+.notespace-block-editor .hljs-bullet,
+.notespace-block-editor .hljs-link,
+.notespace-note-content .hljs-number,
+.notespace-note-content .hljs-literal {
+  color: var(--note-tc-orange);
+}
+
+.notespace-block-editor .hljs-title,
+.notespace-block-editor .hljs-section,
+.notespace-block-editor .hljs-function,
+.notespace-block-editor .hljs-title.function_,
+.notespace-note-content .hljs-title,
+.notespace-note-content .hljs-function {
+  color: var(--note-tc-blue);
+}
+
+.notespace-block-editor .hljs-type,
+.notespace-block-editor .hljs-built_in,
+.notespace-block-editor .hljs-class,
+.notespace-block-editor .hljs-title.class_,
+.notespace-note-content .hljs-type,
+.notespace-note-content .hljs-built_in {
+  color: var(--note-tc-yellow);
+}
+
+.notespace-block-editor .hljs-attr,
+.notespace-block-editor .hljs-attribute,
+.notespace-block-editor .hljs-property,
+.notespace-block-editor .hljs-selector-attr,
+.notespace-block-editor .hljs-selector-pseudo,
+.notespace-note-content .hljs-attr,
+.notespace-note-content .hljs-attribute,
+.notespace-note-content .hljs-property {
+  color: var(--accent);
+}
+
+.notespace-block-editor .hljs-variable,
+.notespace-block-editor .hljs-template-variable,
+.notespace-block-editor .hljs-params,
+.notespace-block-editor .hljs-name,
+.notespace-block-editor .hljs-tag,
+.notespace-note-content .hljs-variable,
+.notespace-note-content .hljs-tag {
+  color: var(--note-tc-red);
+}
+
+.notespace-block-editor .hljs-deletion,
+.notespace-note-content .hljs-deletion {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.notespace-block-editor .hljs-emphasis { font-style: italic; }
+.notespace-block-editor .hljs-strong { font-weight: 600; }
+
+/* Math blocks & inline math */
+.notespace-block-editor .ProseMirror [data-type="inlineMath"],
+.notespace-block-editor .ProseMirror .notespace-inline-math {
+  display: inline-flex;
+  align-items: baseline;
+  border-radius: 4px;
+  padding: 0 0.2em;
+  cursor: pointer;
+}
+
+.notespace-block-editor .ProseMirror [data-type="inlineMath"]:hover,
+.notespace-block-editor .ProseMirror .notespace-inline-math:hover {
+  background: var(--tint);
+}
+
+.notespace-block-editor .ProseMirror [data-type="mathBlock"],
+.notespace-block-editor .ProseMirror [data-type="blockMath"],
+.notespace-block-editor .ProseMirror .notespace-math-block {
+  margin: 0.65em 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+  padding: 0.75rem 1rem;
+  text-align: center;
+  overflow-x: auto;
+}
+
+.notespace-block-editor .ProseMirror .katex-display {
+  margin: 0;
+}
+
+/* Mermaid blocks */
+.notespace-block-editor .ProseMirror [data-type="mermaidBlock"],
+.notespace-block-editor .ProseMirror .notespace-mermaid-block {
+  margin: 0.65em 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.notespace-block-editor .ProseMirror [data-type="mermaidBlock"] svg,
+.notespace-block-editor .ProseMirror .notespace-mermaid-block svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+/* Media, Image, Bookmark & Embed cards */
+.notespace-block-editor .ProseMirror img {
+  display: block;
+  max-width: 100%;
+  margin: 0.55em 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.notespace-block-editor .ProseMirror [data-type="imageBlock"],
+.notespace-block-editor .ProseMirror [data-type="mediaCard"],
+.notespace-block-editor .ProseMirror [data-type="bookmark"],
+.notespace-block-editor .ProseMirror [data-type="embed"],
+.notespace-block-editor .ProseMirror [data-type="noteEmbed"],
+.notespace-block-editor .ProseMirror .notespace-media-card,
+.notespace-block-editor .ProseMirror .notespace-bookmark-card,
+.notespace-block-editor .ProseMirror .notespace-embed-card {
+  margin: 0.6em 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.notespace-block-editor .ProseMirror [data-type="bookmark"]:hover,
+.notespace-block-editor .ProseMirror [data-type="embed"]:hover,
+.notespace-block-editor .ProseMirror [data-type="noteEmbed"]:hover,
+.notespace-block-editor .ProseMirror .notespace-bookmark-card:hover,
+.notespace-block-editor .ProseMirror .notespace-embed-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--canvas);
+}
+
+/* Find & Replace match highlights */
+.notespace-block-editor .notespace-find-match,
+.ProseMirror .notespace-find-match {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--warning) 28%, transparent);
+  color: inherit;
+}
+
+.notespace-block-editor .notespace-find-active,
+.ProseMirror .notespace-find-active {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  outline: 1px solid var(--accent);
+  color: inherit;
+}
+
+/* Target block jump highlight pulse */
+@keyframes notespace-block-jump-pulse {
+  0% { background-color: color-mix(in srgb, var(--accent) 24%, transparent); }
+  100% { background-color: color-mix(in srgb, var(--accent) 10%, transparent); }
+}
+
+.notespace-block-editor .notespace-block-jump-highlight,
+.ProseMirror .notespace-block-jump-highlight {
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+  animation: notespace-block-jump-pulse 1.4s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notespace-block-editor .notespace-block-jump-highlight,
+  .ProseMirror .notespace-block-jump-highlight {
+    animation: none;
+  }
 }

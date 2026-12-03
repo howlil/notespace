@@ -36,10 +36,10 @@ test("Quick Open destination preserves parent context", () => {
   assert.equal(rootDest.context, "Root workspace");
 });
 
-test("Quick Open keeps unplaced Note search results on a safe route", () => {
+test("Quick Open routes unplaced Note search results to their canonical card page", () => {
   const note = result({ type: "note", noteId: "note-1", workspaceId: "", workspaceTitle: "", excerpt: "  First line title\nSecond line" });
   const destination = destinationFromSearchResult(note);
-  assert.equal(searchResultHref(note), "/");
+  assert.equal(searchResultHref(note), "/cards/note-1");
   assert.equal(destination.context, "Unplaced Canvas Note");
   assert.equal(destination.title, "First line title");
 });
@@ -65,7 +65,7 @@ test("Quick Open distinguishes multiple Note instances and defaults empty excerp
   assert.notEqual(first.key, second.key);
 });
 
-test("Quick Open places unplaced Notes when on Canvas and explains why when no Workspace is open", () => {
+test("Quick Open places unplaced Notes when on Canvas and opens their card page when no Workspace is open", () => {
   const unplaced = destinationFromSearchResult(result({
     type: "note",
     noteId: "note-orphan",
@@ -82,6 +82,10 @@ test("Quick Open places unplaced Notes when on Canvas and explains why when no W
   );
   assert.deepEqual(
     resolveQuickOpenAction(unplaced, { canPlaceOnCanvas: false }),
+    { type: "navigate-card", noteId: "note-orphan" },
+  );
+  assert.deepEqual(
+    resolveQuickOpenAction({ ...unplaced, noteId: undefined }, { canPlaceOnCanvas: false }),
     { type: "toast-unplaced-note", message: UNPLACED_NOTE_TOAST_MESSAGE },
   );
 });

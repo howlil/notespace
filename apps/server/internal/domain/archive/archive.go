@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	Version          = 7
-	SchemaVersion    = 19
+	Version          = 10
+	SchemaVersion    = 22
 	ManifestPath     = "manifest.json"
 	MaxManifestBytes = 16 << 20
 )
@@ -56,18 +56,24 @@ type TrashRecord struct {
 }
 
 type Manifest struct {
-	Format        string                    `json:"format"`
-	Version       int                       `json:"version"`
-	SchemaVersion int                       `json:"schemaVersion"`
-	GeneratedAt   string                    `json:"generatedAt"`
-	Notes         []domain.Note             `json:"notes,omitempty"`
-	Tags          []domain.Tag              `json:"tags,omitempty"`
-	NoteTags      []domain.NoteTag          `json:"noteTags,omitempty"`
-	Workspaces    []WorkspaceEnvelope       `json:"workspaces"`
-	Trash         []TrashRecord             `json:"trash"`
-	Redirects     []domain.CategoryRedirect `json:"redirects,omitempty"`
-	MapCanvas     *domain.CanvasState       `json:"mapCanvas,omitempty"`
-	Blobs         []Blob                    `json:"blobs"`
+	Format             string                     `json:"format"`
+	Version            int                        `json:"version"`
+	SchemaVersion      int                        `json:"schemaVersion"`
+	GeneratedAt        string                     `json:"generatedAt"`
+	Notes              []domain.Note              `json:"notes,omitempty"`
+	NoteRevisions      []domain.NoteRevision      `json:"noteRevisions,omitempty"`
+	Tags               []domain.Tag               `json:"tags,omitempty"`
+	NoteTags           []domain.NoteTag           `json:"noteTags,omitempty"`
+	NoteHighlights     []domain.NoteHighlight     `json:"noteHighlights,omitempty"`
+	NoteTranscripts    []domain.NoteTranscript    `json:"noteTranscripts,omitempty"`
+	TagProperties      []domain.TagProperty       `json:"tagProperties,omitempty"`
+	CardPropertyValues []domain.CardPropertyValue `json:"cardPropertyValues,omitempty"`
+	TagViews           []domain.TagView           `json:"tagViews,omitempty"`
+	Workspaces         []WorkspaceEnvelope        `json:"workspaces"`
+	Trash              []TrashRecord              `json:"trash"`
+	Redirects          []domain.CategoryRedirect  `json:"redirects,omitempty"`
+	MapCanvas          *domain.CanvasState        `json:"mapCanvas,omitempty"`
+	Blobs              []Blob                     `json:"blobs"`
 }
 
 type legacyCategory struct {
@@ -108,14 +114,55 @@ type legacyManifest struct {
 	Blobs         []Blob                    `json:"blobs"`
 }
 
+// BlobOpener resolves a StoredAsset to a stream, exact byte size, and SHA-256 hex digest
+// so large externalized assets can be streamed into a ZIP without buffering into memory.
+type BlobOpener func(asset domain.StoredAsset) (io.ReadCloser, int64, string, error)
+
+// BlobSink consumes a verified blob stream during streaming ZIP restore. Returning
+// non-nil inlineData keeps the blob in memory; returning (nil, nil) indicates the
+// blob was persisted externally under sha256Hex.
+type BlobSink func(sha256Hex string, r io.Reader, size int64) (inlineData []byte, err error)
+
+type decodedBlob struct {
+	inlineData []byte
+	head       []byte
+	size       int64
+	sha        string
+}
+
+func defaultBlobOpener(asset domain.StoredAsset) (io.ReadCloser, int64, string, error) {
+	if len(asset.Data) == 0 && domain.IsValidSHA256Hex(asset.BlobSHA256) {
+		return nil, 0, "", invalidArchive("externalized asset requires blob opener")
+	}
+	return io.NopCloser(bytes.NewReader(asset.Data)), int64(len(asset.Data)), archiveHash(asset.Data), nil
+}
+
 func Encode(backup domain.LibraryBackup) ([]byte, error) {
-	blobs := map[string][]byte{}
-	manifest := buildManifest(backup, blobs)
-	return writeArchive(manifest, blobs)
+	var output bytes.Buffer
+	if err := EncodeToWriter(&output, backup, nil); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+func EncodeToWriter(w io.Writer, backup domain.LibraryBackup, openBlob BlobOpener) error {
+	if openBlob == nil {
+		openBlob = defaultBlobOpener
+	}
+	sources := map[string]domain.StoredAsset{}
+	manifest, err := buildManifestStream(backup, sources, openBlob)
+	if err != nil {
+		return err
+	}
+	return writeArchiveStream(w, manifest, sources, openBlob)
 }
 
 func Decode(data []byte) (domain.LibraryBackup, error) {
-	entries, err := archiveEntries(data)
+	return DecodeFromReaderAt(bytes.NewReader(data), int64(len(data)), nil)
+}
+
+func DecodeFromReaderAt(ra io.ReaderAt, archiveSize int64, sink BlobSink) (domain.LibraryBackup, error) {
+	entries, err := archiveEntriesFromReaderAt(ra, archiveSize)
 	if err != nil {
 		return domain.LibraryBackup{}, err
 	}
@@ -123,21 +170,21 @@ func Decode(data []byte) (domain.LibraryBackup, error) {
 	if err != nil {
 		return domain.LibraryBackup{}, err
 	}
-	blobs, err := readArchiveBlobs(manifest, entries, len(data))
+	blobs, err := readArchiveBlobsStream(manifest, entries, archiveSize, sink)
 	if err != nil {
 		return domain.LibraryBackup{}, err
 	}
 	if manifest.Version < 5 {
-		return buildBackupFromLegacyArchive(rawJSON, blobDataOrEmpty(blobs))
+		legacyBlobs := make(map[string][]byte, len(blobs))
+		for k, v := range blobs {
+			if v.inlineData == nil {
+				return domain.LibraryBackup{}, invalidArchive("legacy backup requires inline blobs")
+			}
+			legacyBlobs[k] = v.inlineData
+		}
+		return buildBackupFromLegacyArchive(rawJSON, legacyBlobs)
 	}
-	return buildBackupFromArchive(manifest, blobs)
-}
-
-func blobDataOrEmpty(blobs map[string][]byte) map[string][]byte {
-	if blobs == nil {
-		return map[string][]byte{}
-	}
-	return blobs
+	return buildBackupFromDecodedArchive(manifest, blobs)
 }
 
 func archiveHash(data []byte) string {
@@ -149,53 +196,83 @@ func invalidArchive(message string) error {
 	return apperr.Wrap(domain.ErrBackupInvalid, errors.New(message))
 }
 
-func archiveEnvelope(value domain.WorkspaceEnvelope, blobs map[string][]byte, catalog map[string]Blob) WorkspaceEnvelope {
+func archiveEnvelopeStream(value domain.WorkspaceEnvelope, sources map[string]domain.StoredAsset, catalog map[string]Blob, openBlob BlobOpener) (WorkspaceEnvelope, error) {
 	assets := make([]Asset, 0, len(value.Assets))
 	for _, stored := range value.Assets {
-		hash := archiveHash(stored.Data)
+		var hash string
+		var size int64
+		if len(stored.Data) > 0 {
+			hash = archiveHash(stored.Data)
+			size = int64(len(stored.Data))
+		} else if domain.IsValidSHA256Hex(stored.BlobSHA256) && stored.ByteSize > 0 {
+			hash = stored.BlobSHA256
+			size = stored.ByteSize
+		} else {
+			rc, sz, h, err := openBlob(stored)
+			if err != nil {
+				return WorkspaceEnvelope{}, err
+			}
+			_ = rc.Close()
+			hash = h
+			size = sz
+		}
 		path := "blobs/" + hash
-		if _, exists := blobs[path]; !exists {
-			blobs[path] = stored.Data
-			catalog[path] = Blob{Path: path, SHA256: hash, Size: int64(len(stored.Data))}
+		if _, exists := sources[path]; !exists {
+			sources[path] = stored
+			catalog[path] = Blob{Path: path, SHA256: hash, Size: size}
 		}
 		assets = append(assets, Asset{
 			ID: stored.ID, MimeType: stored.MimeType, CreatedAt: stored.CreatedAt,
-			Blob: path, SHA256: hash, Size: int64(len(stored.Data)),
+			Blob: path, SHA256: hash, Size: size,
 		})
 	}
-	return WorkspaceEnvelope{Project: value.Project, Assets: assets, NoteInstances: value.NoteInstances}
+	return WorkspaceEnvelope{Project: value.Project, Assets: assets, NoteInstances: value.NoteInstances}, nil
 }
 
-func buildManifest(backup domain.LibraryBackup, blobs map[string][]byte) Manifest {
+func buildManifestStream(backup domain.LibraryBackup, sources map[string]domain.StoredAsset, openBlob BlobOpener) (Manifest, error) {
 	catalog := map[string]Blob{}
 	manifest := Manifest{
-		Format:        domain.LibraryBackupFormat,
-		Version:       Version,
-		SchemaVersion: SchemaVersion,
-		GeneratedAt:   backup.GeneratedAt,
-		Notes:         backup.Notes,
-		Tags:          backup.Tags,
-		NoteTags:      backup.NoteTags,
-		Workspaces:    make([]WorkspaceEnvelope, 0, len(backup.Workspaces)),
-		Trash:         make([]TrashRecord, 0, len(backup.Trash)),
-		Redirects:     backup.Redirects,
-		MapCanvas:     backup.MapCanvas,
+		Format:             domain.LibraryBackupFormat,
+		Version:            Version,
+		SchemaVersion:      SchemaVersion,
+		GeneratedAt:        backup.GeneratedAt,
+		Notes:              backup.Notes,
+		NoteRevisions:      backup.NoteRevisions,
+		Tags:               backup.Tags,
+		NoteTags:           backup.NoteTags,
+		NoteHighlights:     backup.NoteHighlights,
+		NoteTranscripts:    backup.NoteTranscripts,
+		TagProperties:      backup.TagProperties,
+		CardPropertyValues: backup.CardPropertyValues,
+		TagViews:           backup.TagViews,
+		Workspaces:         make([]WorkspaceEnvelope, 0, len(backup.Workspaces)),
+		Trash:              make([]TrashRecord, 0, len(backup.Trash)),
+		Redirects:          backup.Redirects,
+		MapCanvas:          backup.MapCanvas,
 	}
 	for _, ws := range backup.Workspaces {
-		manifest.Workspaces = append(manifest.Workspaces, archiveEnvelope(ws, blobs, catalog))
+		env, err := archiveEnvelopeStream(ws, sources, catalog, openBlob)
+		if err != nil {
+			return Manifest{}, err
+		}
+		manifest.Workspaces = append(manifest.Workspaces, env)
 	}
 	for _, record := range backup.Trash {
+		env, err := archiveEnvelopeStream(record.Payload, sources, catalog, openBlob)
+		if err != nil {
+			return Manifest{}, err
+		}
 		manifest.Trash = append(manifest.Trash, TrashRecord{
 			ID: record.ID, ParentID: record.ParentID, Title: record.Title, DeletedAt: record.DeletedAt,
 			TrashGroupID: record.TrashGroupID,
-			Payload:      archiveEnvelope(record.Payload, blobs, catalog),
+			Payload:      env,
 		})
 	}
 	for _, entry := range catalog {
 		manifest.Blobs = append(manifest.Blobs, entry)
 	}
 	sort.Slice(manifest.Blobs, func(i, j int) bool { return manifest.Blobs[i].Path < manifest.Blobs[j].Path })
-	return manifest
+	return manifest, nil
 }
 
 func writeArchive(manifest Manifest, blobs map[string][]byte) ([]byte, error) {
@@ -228,8 +305,50 @@ func writeArchive(manifest Manifest, blobs map[string][]byte) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
-func archiveEntries(data []byte) (map[string]*zip.File, error) {
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+func writeArchiveStream(w io.Writer, manifest Manifest, sources map[string]domain.StoredAsset, openBlob BlobOpener) error {
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	writer := zip.NewWriter(w)
+	manifestWriter, err := writer.Create(ManifestPath)
+	if err != nil {
+		return err
+	}
+	if _, err := manifestWriter.Write(manifestJSON); err != nil {
+		return err
+	}
+	for _, entry := range manifest.Blobs {
+		header := &zip.FileHeader{Name: entry.Path, Method: zip.Store}
+		blobWriter, err := writer.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		rc, size, _, err := openBlob(sources[entry.Path])
+		if err != nil {
+			return err
+		}
+		hasher := sha256.New()
+		written, copyErr := io.Copy(io.MultiWriter(blobWriter, hasher), rc)
+		closeErr := rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if written != entry.Size || written != size || hex.EncodeToString(hasher.Sum(nil)) != entry.SHA256 {
+			return invalidArchive("blob stream changed during backup")
+		}
+	}
+	return writer.Close()
+}
+
+func archiveEntriesFromReaderAt(ra io.ReaderAt, archiveSize int64) (map[string]*zip.File, error) {
+	if archiveSize < 0 {
+		return nil, invalidArchive("invalid ZIP backup")
+	}
+	reader, err := zip.NewReader(ra, archiveSize)
 	if err != nil {
 		return nil, invalidArchive("invalid ZIP backup")
 	}
@@ -284,8 +403,25 @@ func readArchiveManifest(entries map[string]*zip.File) (Manifest, []byte, error)
 	return manifest, manifestJSON, nil
 }
 
-func readArchiveBlobs(manifest Manifest, entries map[string]*zip.File, archiveSize int) (map[string][]byte, error) {
-	blobData := map[string][]byte{}
+type headCaptureReader struct {
+	r    io.Reader
+	head []byte
+}
+
+func (h *headCaptureReader) Read(p []byte) (int, error) {
+	n, err := h.r.Read(p)
+	if n > 0 && len(h.head) < 512 {
+		need := 512 - len(h.head)
+		if need > n {
+			need = n
+		}
+		h.head = append(h.head, p[:need]...)
+	}
+	return n, err
+}
+
+func readArchiveBlobsStream(manifest Manifest, entries map[string]*zip.File, archiveSize int64, sink BlobSink) (map[string]decodedBlob, error) {
+	blobData := map[string]decodedBlob{}
 	seenBlobs := map[string]bool{}
 	var expanded uint64
 	for _, blob := range manifest.Blobs {
@@ -300,17 +436,75 @@ func readArchiveBlobs(manifest Manifest, entries map[string]*zip.File, archiveSi
 		if expanded > uint64(archiveSize) {
 			return nil, invalidArchive("backup expands beyond round-trip bound")
 		}
-		body, err := readArchiveEntry(file, file.UncompressedSize64)
+		if sink == nil || manifest.Version < 5 {
+			body, err := readArchiveEntry(file, file.UncompressedSize64)
+			if err != nil {
+				return nil, err
+			}
+			if archiveHash(body) != blob.SHA256 {
+				return nil, invalidArchive("blob checksum mismatch")
+			}
+			head := body
+			if len(head) > 512 {
+				head = head[:512]
+			}
+			seenBlobs[blob.Path] = true
+			blobData[blob.Path] = decodedBlob{
+				inlineData: body,
+				head:       head,
+				size:       blob.Size,
+				sha:        blob.SHA256,
+			}
+			continue
+		}
+
+		reader, err := file.Open()
 		if err != nil {
 			return nil, err
 		}
-		if archiveHash(body) != blob.SHA256 {
+		limited := io.LimitReader(reader, blob.Size+1)
+		hasher := sha256.New()
+		headCapture := &headCaptureReader{r: io.TeeReader(limited, hasher)}
+		var countingBytes int64
+		counter := &countingReader{r: headCapture, n: &countingBytes}
+		inline, sinkErr := sink(blob.SHA256, counter, blob.Size)
+		// Drain any unread bytes if sink didn't consume EOF (only up to 1 extra byte)
+		if sinkErr == nil {
+			_, _ = io.Copy(io.Discard, counter)
+		}
+		closeErr := reader.Close()
+		if sinkErr != nil {
+			return nil, sinkErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if countingBytes != blob.Size {
+			return nil, invalidArchive("blob entry size mismatch")
+		}
+		if hex.EncodeToString(hasher.Sum(nil)) != blob.SHA256 {
 			return nil, invalidArchive("blob checksum mismatch")
 		}
 		seenBlobs[blob.Path] = true
-		blobData[blob.Path] = body
+		blobData[blob.Path] = decodedBlob{
+			inlineData: inline,
+			head:       headCapture.head,
+			size:       blob.Size,
+			sha:        blob.SHA256,
+		}
 	}
 	return blobData, nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n *int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	*c.n += int64(n)
+	return n, err
 }
 
 func restoreArchiveAssets(refs []Asset, workspaceID string, blobData map[string][]byte) ([]domain.StoredAsset, error) {
@@ -326,14 +520,46 @@ func restoreArchiveAssets(refs []Asset, workspaceID string, blobData map[string]
 		}
 		seen[ref.ID] = true
 		assets = append(assets, domain.StoredAsset{
-			ID: ref.ID, WorkspaceID: workspaceID, MimeType: ref.MimeType, Data: data, CreatedAt: ref.CreatedAt,
+			ID: ref.ID, WorkspaceID: workspaceID, MimeType: ref.MimeType, Data: data, ByteSize: ref.Size, CreatedAt: ref.CreatedAt,
 		})
 	}
 	return assets, nil
 }
 
-func restoreArchiveEnvelope(value WorkspaceEnvelope, blobData map[string][]byte) (domain.WorkspaceEnvelope, error) {
-	assets, err := restoreArchiveAssets(value.Assets, value.Project.ID, blobData)
+func restoreArchiveAssetsDecoded(refs []Asset, workspaceID string, blobData map[string]decodedBlob) ([]domain.StoredAsset, error) {
+	assets := make([]domain.StoredAsset, 0, len(refs))
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		if ref.ID == "" || ref.MimeType == "" || seen[ref.ID] || ref.Size <= 0 || ref.Blob != "blobs/"+ref.SHA256 || len(ref.SHA256) != 64 {
+			return nil, invalidArchive("invalid asset manifest")
+		}
+		blob, ok := blobData[ref.Blob]
+		if !ok || blob.size != ref.Size || blob.sha != ref.SHA256 {
+			return nil, invalidArchive("asset checksum mismatch")
+		}
+		if _, err := domain.ValidateAssetHeader(ref.ID, workspaceID, ref.MimeType, blob.head, ref.Size); err != nil {
+			return nil, invalidArchive("invalid asset payload")
+		}
+		seen[ref.ID] = true
+		stored := domain.StoredAsset{
+			ID:          ref.ID,
+			WorkspaceID: workspaceID,
+			MimeType:    ref.MimeType,
+			ByteSize:    ref.Size,
+			CreatedAt:   ref.CreatedAt,
+		}
+		if blob.inlineData != nil {
+			stored.Data = blob.inlineData
+		} else {
+			stored.BlobSHA256 = ref.SHA256
+		}
+		assets = append(assets, stored)
+	}
+	return assets, nil
+}
+
+func restoreArchiveEnvelopeDecoded(value WorkspaceEnvelope, blobData map[string]decodedBlob) (domain.WorkspaceEnvelope, error) {
+	assets, err := restoreArchiveAssetsDecoded(value.Assets, value.Project.ID, blobData)
 	if err != nil {
 		return domain.WorkspaceEnvelope{}, err
 	}
@@ -352,28 +578,34 @@ func normalizeArchiveNotes(notes []domain.Note) []domain.Note {
 	return out
 }
 
-func buildBackupFromArchive(manifest Manifest, blobData map[string][]byte) (domain.LibraryBackup, error) {
+func buildBackupFromDecodedArchive(manifest Manifest, blobData map[string]decodedBlob) (domain.LibraryBackup, error) {
 	result := domain.LibraryBackup{
-		Format:      domain.LibraryBackupFormat,
-		Version:     manifest.Version,
-		GeneratedAt: manifest.GeneratedAt,
-		Notes:       normalizeArchiveNotes(manifest.Notes),
-		Tags:        manifest.Tags,
-		NoteTags:    manifest.NoteTags,
-		Workspaces:  make([]domain.WorkspaceEnvelope, 0, len(manifest.Workspaces)),
-		Trash:       make([]domain.TrashRecord, 0, len(manifest.Trash)),
-		Redirects:   manifest.Redirects,
-		MapCanvas:   manifest.MapCanvas,
+		Format:             domain.LibraryBackupFormat,
+		Version:            manifest.Version,
+		GeneratedAt:        manifest.GeneratedAt,
+		Notes:              normalizeArchiveNotes(manifest.Notes),
+		NoteRevisions:      manifest.NoteRevisions,
+		Tags:               manifest.Tags,
+		NoteTags:           manifest.NoteTags,
+		NoteHighlights:     manifest.NoteHighlights,
+		NoteTranscripts:    manifest.NoteTranscripts,
+		TagProperties:      manifest.TagProperties,
+		CardPropertyValues: manifest.CardPropertyValues,
+		TagViews:           manifest.TagViews,
+		Workspaces:         make([]domain.WorkspaceEnvelope, 0, len(manifest.Workspaces)),
+		Trash:              make([]domain.TrashRecord, 0, len(manifest.Trash)),
+		Redirects:          manifest.Redirects,
+		MapCanvas:          manifest.MapCanvas,
 	}
 	for _, ws := range manifest.Workspaces {
-		envelope, err := restoreArchiveEnvelope(ws, blobData)
+		envelope, err := restoreArchiveEnvelopeDecoded(ws, blobData)
 		if err != nil {
 			return domain.LibraryBackup{}, err
 		}
 		result.Workspaces = append(result.Workspaces, envelope)
 	}
 	for _, record := range manifest.Trash {
-		envelope, err := restoreArchiveEnvelope(record.Payload, blobData)
+		envelope, err := restoreArchiveEnvelopeDecoded(record.Payload, blobData)
 		if err != nil {
 			return domain.LibraryBackup{}, err
 		}

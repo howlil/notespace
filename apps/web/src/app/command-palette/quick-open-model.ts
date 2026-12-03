@@ -12,6 +12,7 @@ export type QuickOpenDestination = {
 
 export type QuickOpenAction =
   | { type: "navigate-workspace"; workspaceId: string; noteId?: string }
+  | { type: "navigate-card"; noteId: string }
   | { type: "place-note"; noteId: string }
   | { type: "toast-unplaced-note"; message: string };
 
@@ -22,7 +23,7 @@ export function searchResultHref(result: SearchResult) {
     return `/workspaces/${encodeURIComponent(result.workspaceId)}`;
   }
   if (result.type === "note" && result.noteId) {
-    if (!result.workspaceId) return "/";
+    if (!result.workspaceId) return `/cards/${encodeURIComponent(result.noteId)}`;
     return `/workspaces/${encodeURIComponent(result.workspaceId)}?noteId=${encodeURIComponent(result.noteId)}`;
   }
   return `/workspaces/${encodeURIComponent(result.workspaceId)}`;
@@ -62,6 +63,9 @@ export function resolveQuickOpenAction(
   if (destination.kind === "note" && !destination.workspaceId) {
     if (options.canPlaceOnCanvas && destination.noteId) {
       return { type: "place-note", noteId: destination.noteId };
+    }
+    if (destination.noteId) {
+      return { type: "navigate-card", noteId: destination.noteId };
     }
     return { type: "toast-unplaced-note", message: UNPLACED_NOTE_TOAST_MESSAGE };
   }

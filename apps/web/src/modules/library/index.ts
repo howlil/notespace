@@ -1,4 +1,5 @@
 export { useWorkspaceLibrary } from "./collection/use-workspace-library";
+export { useLibraryRevision } from "./collection/use-library-revision";
 export {
   WorkspaceMapCanvas,
   type MapCanvasRenderProps,

@@ -15,7 +15,14 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
   const instanceId = `dock-inst-${stamp}`;
   const elementId = `dock-el-${stamp}`;
   const noteTitle = `Dockable Card ${stamp}`;
-  const noteBody = `# ${noteTitle}\n\nSpatial knowledge card body for M3 dock verification.`;
+  const noteDocument = {
+    type: "doc",
+    version: 2,
+    content: [
+      { type: "heading", attrs: { blockId: `h-${stamp}`, level: 1 }, content: [{ type: "text", text: noteTitle }] },
+      { type: "paragraph", attrs: { blockId: `p-${stamp}` }, content: [{ type: "text", text: "Spatial knowledge card body for M3 dock verification." }] },
+    ],
+  };
 
   try {
     // Create a canonical Note placed on ws via API.
@@ -27,7 +34,7 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
         clientInstanceId: instanceId,
         elementId,
         expectedCanvasVersion: ws.canvasVersion,
-        document: { type: "markdown", text: noteBody },
+        document: noteDocument,
         canvas: {
           format: "excalidraw",
           version: 1,

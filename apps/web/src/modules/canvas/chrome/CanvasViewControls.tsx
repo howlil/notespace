@@ -1,4 +1,4 @@
-import { Copy, FolderOpen, Grip, ImageDown, Laptop, Map, Maximize2, Mouse, PanelRight, Save, WrapText } from "lucide-react";
+import { Copy, FolderOpen, Grip, ImageDown, Laptop, LayoutGrid, Map, Maximize2, Mouse, PanelRight, Save, Tags, Type, WrapText } from "lucide-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -58,6 +58,7 @@ function ViewMenuAction({ api, name, label, active, onClick }: { api: Excalidraw
 
 function CanvasCommandMenu({
   api,
+  mode = "workspace",
   anchorRef,
   open,
   backgroundColor,
@@ -65,6 +66,8 @@ function CanvasCommandMenu({
   objectsSnapModeEnabled,
   prefs,
   onUpdatePrefs,
+  subWhiteboardView = "list",
+  onSubWhiteboardViewChange,
   fullMode = false,
   onToggleFullMode,
   onBackgroundChange,
@@ -72,6 +75,7 @@ function CanvasCommandMenu({
   onClose,
 }: {
   api: ExcalidrawImperativeAPI | null;
+  mode?: "workspace" | "map";
   anchorRef: { current: HTMLDivElement | null };
   open: boolean;
   backgroundColor: string;
@@ -79,6 +83,8 @@ function CanvasCommandMenu({
   objectsSnapModeEnabled: boolean;
   prefs: CanvasDisplayPrefs;
   onUpdatePrefs: (patch: Partial<CanvasDisplayPrefs>) => void;
+  subWhiteboardView?: "list" | "preview";
+  onSubWhiteboardViewChange?: (view: "list" | "preview") => void;
   fullMode?: boolean;
   onToggleFullMode?: () => void;
   onBackgroundChange: (color: string) => void;
@@ -119,6 +125,32 @@ function CanvasCommandMenu({
           className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", prefs.fullFoldedTitles && "bg-tint/65")}
           onClick={() => onUpdatePrefs({ fullFoldedTitles: !prefs.fullFoldedTitles })}
         />
+        <MenuItem
+          role="button"
+          icon={<Tags strokeWidth={1.5} aria-hidden="true" />}
+          label="Show tags and properties"
+          checked={prefs.showTagsAndProperties}
+          className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", prefs.showTagsAndProperties && "bg-tint/65")}
+          onClick={() => onUpdatePrefs({ showTagsAndProperties: !prefs.showTagsAndProperties })}
+        />
+        <MenuItem
+          role="button"
+          icon={<Type strokeWidth={1.5} aria-hidden="true" />}
+          label="Large text at small zoom"
+          checked={prefs.largeTextAtSmallZoom}
+          className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", prefs.largeTextAtSmallZoom && "bg-tint/65")}
+          onClick={() => onUpdatePrefs({ largeTextAtSmallZoom: !prefs.largeTextAtSmallZoom })}
+        />
+        {mode === "map" && onSubWhiteboardViewChange && (
+          <MenuItem
+            role="button"
+            icon={<LayoutGrid strokeWidth={1.5} aria-hidden="true" />}
+            label="Sub-whiteboard preview"
+            checked={subWhiteboardView === "preview"}
+            className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", subWhiteboardView === "preview" && "bg-tint/65")}
+            onClick={() => onSubWhiteboardViewChange(subWhiteboardView === "preview" ? "list" : "preview")}
+          />
+        )}
         <MenuItem
           role="button"
           icon={<Map strokeWidth={1.5} aria-hidden="true" />}
@@ -186,10 +218,13 @@ function CanvasCommandMenu({
 }
 export function CanvasViewControls({
   api,
+  mode = "workspace",
   gridModeEnabled,
   objectsSnapModeEnabled,
   prefs,
   onUpdatePrefs,
+  subWhiteboardView = "list",
+  onSubWhiteboardViewChange,
   fullMode = false,
   onToggleFullMode,
   onAction,
@@ -201,10 +236,13 @@ export function CanvasViewControls({
   onToggleRightPanel,
 }: {
   api: ExcalidrawImperativeAPI | null;
+  mode?: "workspace" | "map";
   gridModeEnabled: boolean;
   objectsSnapModeEnabled: boolean;
   prefs: CanvasDisplayPrefs;
   onUpdatePrefs: (patch: Partial<CanvasDisplayPrefs>) => void;
+  subWhiteboardView?: "list" | "preview";
+  onSubWhiteboardViewChange?: (view: "list" | "preview") => void;
   fullMode?: boolean;
   onToggleFullMode?: () => void;
   onAction: (name: CanvasActionName) => void;
@@ -223,7 +261,23 @@ export function CanvasViewControls({
   useEffect(() => {
     if (!api) return;
     setBackgroundColor(api.getAppState().viewBackgroundColor);
+    const unsubBg = api.onStateChange("viewBackgroundColor", (color) => {
+      setBackgroundColor(color);
+    });
+    const unsubTheme = api.onStateChange("theme", () => {
+      setBackgroundColor(api.getAppState().viewBackgroundColor);
+    });
+    return () => {
+      unsubBg();
+      unsubTheme();
+    };
   }, [api]);
+
+  useEffect(() => {
+    if (commandMenuOpen && api) {
+      setBackgroundColor(api.getAppState().viewBackgroundColor);
+    }
+  }, [api, commandMenuOpen]);
 
   useEffect(() => {
     if (toolOverlayOpen) closeCommandMenu();
@@ -244,7 +298,7 @@ export function CanvasViewControls({
       initial={{ opacity: 0, y: -3 }}
       animate={{ opacity: 1, y: 0 }}
       transition={motionTransition}
-      className="pointer-events-auto absolute top-0 z-20 flex h-10 items-center gap-0.5"
+      className="pointer-events-auto absolute top-0 z-[var(--z-sticky)] flex h-10 items-center gap-0.5"
       style={{ right: "calc(8px + var(--desktop-top-right-inset, 0px))" }}
       role="toolbar"
       aria-label="Canvas view controls"
@@ -257,7 +311,7 @@ export function CanvasViewControls({
           variant="ghost"
           aria-label="Toggle side panel"
           aria-pressed={rightPanelOpen}
-          title={rightPanelOpen ? "Hide side panel · Alt+1" : "Side panel · Alt+1"}
+          title={rightPanelOpen ? "Hide side panel · Ctrl+Alt+\\" : "Side panel · Ctrl+Alt+\\"}
           className={cn(
             "!size-7 rounded-md text-ink/70 hover:bg-ink/[0.06] hover:text-ink",
             rightPanelOpen && "!bg-tint !text-accent",
@@ -271,6 +325,7 @@ export function CanvasViewControls({
         <IconButton id="canvas-options-trigger" type="button" variant="ghost" className={cn("!size-7 rounded-md text-ink/70 hover:bg-ink/[0.06] hover:text-ink", commandMenuOpen && "!bg-tint !text-accent")} aria-label="More canvas actions" aria-haspopup="dialog" aria-expanded={commandMenuOpen} aria-controls="canvas-command-menu" title="Canvas options" onClick={() => { if (!commandMenuOpen) { onToolOverlayOpen(); onOverlayOpen?.(); } setCommandMenuOpen((open) => !open); }}><NativeDotsHorizontalIcon className="size-4" /></IconButton>
         <CanvasCommandMenu
           api={api}
+          mode={mode}
           anchorRef={commandMenuRef}
           open={commandMenuOpen}
           backgroundColor={backgroundColor}
@@ -278,6 +333,8 @@ export function CanvasViewControls({
           objectsSnapModeEnabled={objectsSnapModeEnabled}
           prefs={prefs}
           onUpdatePrefs={onUpdatePrefs}
+          subWhiteboardView={subWhiteboardView}
+          onSubWhiteboardViewChange={onSubWhiteboardViewChange}
           fullMode={fullMode}
           onToggleFullMode={onToggleFullMode}
           onBackgroundChange={changeBackground}

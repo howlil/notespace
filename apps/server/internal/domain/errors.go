@@ -42,6 +42,7 @@ var (
 
 	ErrAssetNotFound = apperr.NotFound("Image asset not found")
 	ErrAssetInvalid  = apperr.Invalid("Invalid image asset")
+	ErrAssetTooLarge = apperr.Invalid("Asset exceeds maximum allowed size")
 
 	ErrBackupInvalid = apperr.Invalid("Invalid backup archive")
 )

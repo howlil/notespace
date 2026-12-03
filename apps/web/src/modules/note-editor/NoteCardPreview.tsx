@@ -29,6 +29,7 @@ export type NoteCardPreviewProps = {
   onTrash?: (note: NoteSummary) => void;
   onPointerDown?: (event: PointerEvent<HTMLElement>, note: NoteSummary) => void;
   placeLabel?: string;
+  hidePlacementBadge?: boolean;
 };
 
 function excerptText(note: NoteSummary): string {
@@ -55,6 +56,7 @@ export function NoteCardPreview({
   onTrash,
   onPointerDown,
   placeLabel = "Place",
+  hidePlacementBadge = false,
 }: NoteCardPreviewProps) {
   const title = note.label.trim() || "Untitled card";
   const preview = excerptText(note);
@@ -193,7 +195,7 @@ export function NoteCardPreview({
   };
 
   if (layout === "compact") {
-    const metaParts: string[] = [placementLabel];
+    const metaParts: string[] = hidePlacementBadge ? [] : [placementLabel];
     if (note.tags && note.tags.length > 0) {
       metaParts.push(note.tags.slice(0, 2).map((tag) => `#${tag.name}`).join(" "));
       if (note.tags.length > 2) metaParts.push(`+${note.tags.length - 2}`);
@@ -228,9 +230,11 @@ export function NoteCardPreview({
               {preview}
             </p>
           )}
-          <div className="mt-1 truncate pl-[19px] text-xs text-muted/85 tabular-nums">
-            {metaParts.join(" · ")}
-          </div>
+          {metaParts.length > 0 && (
+            <div className="mt-1 truncate pl-[19px] text-xs text-muted/85 tabular-nums">
+              {metaParts.join(" · ")}
+            </div>
+          )}
         </button>
         {(onOpenSideCard || onPlace) && (
           <div className="flex shrink-0 items-center gap-0.5 pt-1.5 pr-1.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100">

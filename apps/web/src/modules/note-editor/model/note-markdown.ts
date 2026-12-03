@@ -2,14 +2,16 @@ import { Marked, type Tokens } from "marked";
 
 type Token = Tokens.Generic;
 import {
+  isLegacyMarkdownNoteDocument,
   NOTE_HIGHLIGHT_TONES,
   NOTE_TEXT_COLOR_TONES,
   normalizeNoteHexColor,
   noteFirstLine,
-  type NoteDocument,
+  type AnyNoteDocument,
   type NoteHighlightValue,
   type NoteTextColorValue,
 } from "../../../entities/note.ts";
+import { noteDocumentToMarkdown } from "./note-markdown-codec.ts";
 
 /**
  * Notes are Markdown and nothing else. Rendering and export lex the text with marked and read
@@ -48,11 +50,16 @@ const inlineMath = {
 
 const notes = new Marked({ gfm: true, extensions: [blockMath, inlineMath] });
 
-export function lexNote(document: NoteDocument): Token[] {
+function documentMarkdownText(document: AnyNoteDocument): string {
+  return isLegacyMarkdownNoteDocument(document) ? document.text : noteDocumentToMarkdown(document);
+}
+
+export function lexNote(document: AnyNoteDocument): Token[] {
+  const text = documentMarkdownText(document);
   try {
-    return notes.lexer(document.text) as Token[];
+    return notes.lexer(text) as Token[];
   } catch {
-    return [{ type: "paragraph", raw: document.text, text: document.text, tokens: [{ type: "text", raw: document.text, text: document.text }] }];
+    return [{ type: "paragraph", raw: text, text, tokens: [{ type: "text", raw: text, text }] }];
   }
 }
 
@@ -141,11 +148,21 @@ function takeBlockId(token: Token): { token: Token; id: string; solo: boolean } 
   return { token: { ...token, tokens: rest }, id: match[2], solo: rest.length === 0 };
 }
 
-type Frame = { summary: string; open: boolean; index: number; raw: string; tokens: NoteToken[] };
+type Frame = { summary: string; headingDepth?: 1 | 2 | 3; open: boolean; index: number; raw: string; tokens: NoteToken[] };
 
 const DETAILS_OPEN = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>\s*$/i;
 const DETAILS_WHOLE = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>\s*([\s\S]*?)\s*<\/details>\s*$/i;
 const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
+
+function parseDetailsSummary(rawSummary: string): { summary: string; headingDepth?: 1 | 2 | 3 } {
+  const decoded = decodeEntities(rawSummary.trim());
+  const headingMatch = /^(#{1,3})\s+(.*)$/.exec(decoded);
+  if (!headingMatch) return { summary: decoded };
+  return {
+    summary: headingMatch[2].trim(),
+    headingDepth: headingMatch[1].length as 1 | 2 | 3,
+  };
+}
 
 /**
  * Turns lexer output into the blocks a renderer draws: callouts and toggles are assembled,
@@ -158,7 +175,17 @@ export function noteBlocks(tokens: readonly Token[], ctx: { details: number } = 
   const sink = () => stack.at(-1)?.tokens ?? out;
   const close = () => {
     const frame = stack.pop();
-    if (frame) sink().push({ type: "details", raw: frame.raw, summary: frame.summary, open: frame.open, index: frame.index, tokens: frame.tokens });
+    if (frame) {
+      sink().push({
+        type: "details",
+        raw: frame.raw,
+        summary: frame.summary,
+        ...(frame.headingDepth ? { headingDepth: frame.headingDepth } : {}),
+        open: frame.open,
+        index: frame.index,
+        tokens: frame.tokens,
+      });
+    }
   };
 
   for (const token of tokens) {
@@ -170,9 +197,26 @@ export function noteBlocks(tokens: readonly Token[], ctx: { details: number } = 
       const opener = DETAILS_OPEN.exec(raw);
       if (whole) {
         const index = ctx.details++;
-        sink().push({ type: "details", raw: token.raw, summary: decodeEntities(whole[2].trim()), open: Boolean(whole[1]), index, tokens: noteBlocks(notes.lexer(whole[3]), ctx) });
+        const parsedSummary = parseDetailsSummary(whole[2]);
+        sink().push({
+          type: "details",
+          raw: token.raw,
+          summary: parsedSummary.summary,
+          ...(parsedSummary.headingDepth ? { headingDepth: parsedSummary.headingDepth } : {}),
+          open: Boolean(whole[1]),
+          index,
+          tokens: noteBlocks(notes.lexer(whole[3]), ctx),
+        });
       } else if (opener) {
-        stack.push({ summary: decodeEntities(opener[2].trim()), open: Boolean(opener[1]), index: ctx.details++, raw: token.raw, tokens: [] });
+        const parsedSummary = parseDetailsSummary(opener[2]);
+        stack.push({
+          summary: parsedSummary.summary,
+          ...(parsedSummary.headingDepth ? { headingDepth: parsedSummary.headingDepth } : {}),
+          open: Boolean(opener[1]),
+          index: ctx.details++,
+          raw: token.raw,
+          tokens: [],
+        });
       } else if (DETAILS_CLOSE.test(raw) && stack.length) {
         close();
       } else {
@@ -239,7 +283,7 @@ function findBlock(tokens: readonly Token[], blockId: string): NoteToken | null 
 const BLOCK_PREVIEW_MAX = 120;
 
 /** Preview of the block carrying `^blockId` in another Note, or null when it no longer exists. */
-export function findBlockPreview(document: NoteDocument | null | undefined, blockId: string): string | null {
+export function findBlockPreview(document: AnyNoteDocument | null | undefined, blockId: string): string | null {
   if (!document || !blockId) return null;
   const block = findBlock(noteBlocks(lexNote(document)), blockId);
   const text = block ? blockText(block).replace(/\s+/g, " ").trim() : "";
@@ -282,8 +326,10 @@ export function parseNoteRoute(href: string): NoteRoute | null {
 }
 
 /** Plain-text excerpt of a Note's body, skipping the leading title block when it matches `noteFirstLine`. */
-export function noteBodyExcerpt(document: NoteDocument | null | undefined, maxLength = 180): string {
-  if (!document || !document.text.trim() || maxLength <= 0) return "";
+export function noteBodyExcerpt(document: AnyNoteDocument | null | undefined, maxLength = 180): string {
+  if (!document || maxLength <= 0) return "";
+  const text = documentMarkdownText(document);
+  if (!text.trim()) return "";
   const blocks = noteBlocks(lexNote(document));
   if (blocks.length === 0) return "";
   const title = noteFirstLine(document);

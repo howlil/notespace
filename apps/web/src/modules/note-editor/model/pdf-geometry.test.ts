@@ -10,6 +10,10 @@ import {
   mergeLineRects,
   normalizeClientRectsToPage,
   normalizeDragBoxToPage,
+  normalizeRotation,
+  rotateNormalizedRect,
+  rotatedAspectRatio,
+  unrotateNormalizedRect,
   type NoteHighlight,
 } from "./pdf-geometry.ts";
 
@@ -76,6 +80,72 @@ describe("normalizeClientRectsToPage", () => {
       }),
       [],
     );
+  });
+
+  it("drops tall container-box artifacts from PDF.js TextLayer multi-span selections", () => {
+    const result = normalizeClientRectsToPage(
+      [
+        { left: 150, top: 300, width: 80, height: 18 },
+        { left: 232, top: 300, width: 90, height: 18 },
+        { left: 150, top: 324, width: 120, height: 18 },
+        // Simulated .endOfContent / wrapper container rect spanning the rest of the page
+        { left: 100, top: 300, width: 500, height: 600 },
+        // Zero-area / non-finite artifacts
+        { left: 150, top: 300, width: 0, height: 18 },
+        { left: 150, top: 300, width: Number.NaN, height: 18 },
+      ],
+      pageBox,
+    );
+    assert.equal(result.length, 2);
+    assert.ok(Math.abs(result[0].y - 0.1) < 1e-5);
+    assert.ok(Math.abs(result[0].width - 0.344) < 1e-5);
+    assert.ok(Math.abs(result[1].y - 0.124) < 1e-5);
+    assert.ok(Math.abs(result[1].width - 0.24) < 1e-5);
+  });
+
+  it("unrotates rects back to canonical page coordinates when page is rotated", () => {
+    // 90 deg rotated page box: width=1000, height=500
+    const rotatedBox = { left: 0, top: 0, width: 1000, height: 500 };
+    // Displayed rect at x:[0.7, 0.8], y:[0.1, 0.4] under 90deg CW corresponds to canonical x:[0.1, 0.4], y:[0.2, 0.3]
+    const result = normalizeClientRectsToPage(
+      [{ left: 700, top: 50, width: 100, height: 150 }],
+      rotatedBox,
+      90,
+    );
+    assert.equal(result.length, 1);
+    assert.ok(Math.abs(result[0].x - 0.1) < 1e-5);
+    assert.ok(Math.abs(result[0].y - 0.2) < 1e-5);
+    assert.ok(Math.abs(result[0].width - 0.3) < 1e-5);
+    assert.ok(Math.abs(result[0].height - 0.1) < 1e-5);
+  });
+});
+
+describe("rotation geometry helpers", () => {
+  it("normalizes arbitrary degree values to 0 | 90 | 180 | 270", () => {
+    assert.equal(normalizeRotation(0), 0);
+    assert.equal(normalizeRotation(90), 90);
+    assert.equal(normalizeRotation(360), 0);
+    assert.equal(normalizeRotation(-90), 270);
+    assert.equal(normalizeRotation(450), 90);
+    assert.equal(normalizeRotation(Number.NaN), 0);
+  });
+
+  it("round-trips rotateNormalizedRect and unrotateNormalizedRect for every quarter turn", () => {
+    const original = { x: 0.15, y: 0.25, width: 0.3, height: 0.1 };
+    for (const rot of [0, 90, 180, 270] as const) {
+      const roundTripped = unrotateNormalizedRect(rotateNormalizedRect(original, rot), rot);
+      assert.ok(Math.abs(roundTripped.x - original.x) < 1e-5);
+      assert.ok(Math.abs(roundTripped.y - original.y) < 1e-5);
+      assert.ok(Math.abs(roundTripped.width - original.width) < 1e-5);
+      assert.ok(Math.abs(roundTripped.height - original.height) < 1e-5);
+    }
+  });
+
+  it("inverts aspect ratio on 90 and 270 degree rotations", () => {
+    assert.ok(Math.abs(rotatedAspectRatio(1.25, 0) - 1.25) < 1e-5);
+    assert.ok(Math.abs(rotatedAspectRatio(1.25, 90) - 0.8) < 1e-5);
+    assert.ok(Math.abs(rotatedAspectRatio(1.25, 180) - 1.25) < 1e-5);
+    assert.ok(Math.abs(rotatedAspectRatio(1.25, 270) - 0.8) < 1e-5);
   });
 });
 

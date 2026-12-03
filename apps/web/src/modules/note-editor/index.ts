@@ -25,32 +25,67 @@ export {
 } from "./note-surface-actions";
 export { renderNoteLatex } from "./lib/note-math";
 export { InternalNoteLink, NoteEmbedCard, NoteBlockReferenceCard } from "./NoteReferenceCards";
-export { MarkdownNoteEditor, type NoteActivationPoint } from "./MarkdownNoteEditor";
+export {
+  BlockNoteEditor,
+  type BlockNoteEditorProps,
+  type NoteActivationPoint,
+} from "./BlockNoteEditor";
+export { MarkdownNoteEditor, type MarkdownNoteEditorProps } from "./MarkdownNoteEditor";
+export { NoteLinkPopover, type NoteLinkPopoverProps } from "./NoteLinkPopover";
+export { NoteTableToolbar, type NoteTableToolbarProps } from "./NoteTableToolbar";
 export { NoteVersionHistoryDialog, type NoteVersionHistoryDialogProps } from "./NoteVersionHistoryDialog";
 export { NoteInfoContent, type NoteInfoContentProps } from "./NoteInfoContent";
 export { NoteMentionPopover, type NoteMentionPopoverProps } from "./NoteMentionPopover";
 export { NoteReadView } from "./NoteReadView";
 export { NoteMediaEmbed } from "./NoteMediaEmbed";
-export { NoteSourcePanel, type NoteSourcePanelProps } from "./NoteSourcePanel";
+export {
+  NoteSourcePanel,
+  type NoteSourcePanelProps,
+  type SourceHighlightsMindmapInput,
+} from "./NoteSourcePanel";
 export { PdfInteractiveReader, type PdfInteractiveReaderProps } from "./PdfInteractiveReader";
+export { PDF_HIGHLIGHT_SWATCHES } from "./model/pdf-geometry";
+export {
+  exportTranscript,
+  formatTranscriptClock,
+  formatTranscriptEditLines,
+  parseTranscriptInput,
+  type TranscriptExportFormat,
+  type TranscriptSegment,
+} from "./model/note-transcript";
 export {
   extractPrimaryMediaFromMarkdown,
   extractSourceLocationFromMarkdown,
   formatHighlightCardMarkdown,
   formatSourceMediaMarkdown,
   formatTimestamp,
+  parseInlinePdfCardLink,
   parseMediaLink,
+  parseMediaPlaceholder,
   parseSourceLocationFromHref,
   parseTimestampSeconds,
   parseYouTubeVideoId,
   restorePrimaryMediaDirectiveInMarkdown,
   stripPrimaryMediaDirectiveFromMarkdown,
+  withMediaWidth,
   type NoteMediaItem,
   type NoteMediaType,
   type SourceLocation,
 } from "./model/note-media";
 export { NoteCardPreview } from "./NoteCardPreview";
 export { TagPickerChips, type TagPickerChipsProps } from "./TagPickerChips";
+export { CardTagPropertiesSection, TagPropertyValueCell } from "./TagPropertyEditors";
+export {
+  TAG_OPTION_COLORS,
+  TAG_PROPERTY_KINDS,
+  evaluateTagFilter,
+  formatPropertyDisplayValue,
+  serializeTagTableCsv,
+  serializeTagTableExcelXml,
+  serializeTagTableTsv,
+  sortTagCards,
+  type TagCardRecord,
+} from "./model/tag-database";
 export { DockedCardLibraryView } from "./DockedCardLibraryView";
 export { DockedSideCardsView, type SideCardsLayout } from "./DockedSideCardsView";
 export { CardDetailView } from "./CardDetailView";
@@ -63,7 +98,31 @@ export type {
   NoteSortMode,
   NoteSummary,
 } from "../../platform/api/note-api";
-export type { Tag } from "../../platform/api/tag-api";
+export type {
+  CardPropertyValue,
+  NotePropertiesResponse,
+  NotePropertyDisplay,
+  Tag,
+  TagDatabase,
+  TagFilterGroup,
+  TagFilterOperator,
+  TagFilterRule,
+  TagProperty,
+  TagPropertyKind,
+  TagPropertyOption,
+  TagSortRule,
+  TagView,
+} from "../../platform/api/tag-api";
+export type { NoteHighlight } from "../../platform/api/note-highlight-api";
+export type {
+  HighlightSourceSummary,
+  HighlightsOverview,
+} from "../../platform/api/note-transcript-api";
+export type {
+  JournalDayEntry,
+  JournalDueTodo,
+  JournalOverview,
+} from "../../platform/api/journal-api";
 export {
   detectMentionTrigger,
   formatNoteMentionLink,
@@ -71,4 +130,52 @@ export {
   type MentionTriggerKind,
 } from "./model/mention-trigger";
 export { extractMarkdownHeadings, type MarkdownHeadingItem } from "./model/note-headings";
-export { noteCardSurfaceColors, renderNoteDocumentSvgBody } from "./export/note-svg-renderer";
+export {
+  noteCardSurfaceColors,
+  renderNoteDocumentSvgBody,
+  type NoteExportPropertyBadge,
+  type NoteExportTagBadge,
+} from "./export/note-svg-renderer";
+export {
+  extractAnnotationFromHighlightSummary,
+  updateHighlightNoteAnnotation,
+  formatHighlightsForNotes,
+  type HighlightForNotes,
+  type HighlightSummaryLike,
+} from "./model/highlight-annotation";
+export {
+  emitHighlightSyncEvent,
+  subscribeHighlightSync,
+  rememberHighlightTone,
+  readCachedHighlightTone,
+  hydrateHighlightTones,
+  forgetHighlightTone,
+  type HighlightSyncEvent,
+  type HighlightSyncEventType,
+  type HighlightSyncFilter,
+} from "./highlight-sync";
+export {
+  InlineMarkPopover,
+  HIGHLIGHT_SWATCH_COLORS,
+  type InlineMarkPopoverProps,
+} from "./InlineMarkPopover";
+export {
+  markdownToNoteDocument,
+  noteDocumentToMarkdown,
+  ensureNoteDocument,
+} from "./model/note-markdown-codec";
+export {
+  extractPrimaryMediaFromDoc,
+  stripPrimaryMediaFromDoc,
+  restorePrimaryMediaInDoc,
+  splitCardDocTitleAndBody,
+  joinCardDocTitleAndBody,
+  noteDocBodyExcerpt,
+  toggleTaskInDoc,
+  toggleCollapseInDoc,
+  extractDocHeadings,
+  findBlockById,
+  findBlockPreviewInDoc,
+  type DocHeadingItem,
+  type CardDocSections,
+} from "./model/note-doc-helpers";

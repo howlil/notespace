@@ -5,6 +5,8 @@ export type CanvasDisplayPrefs = {
   minimapOpen: boolean;
   fullFoldedTitles: boolean;
   dottedGrid: boolean;
+  showTagsAndProperties: boolean;
+  largeTextAtSmallZoom: boolean;
 };
 
 export const DEFAULT_CANVAS_DISPLAY_PREFS: CanvasDisplayPrefs = {
@@ -12,6 +14,8 @@ export const DEFAULT_CANVAS_DISPLAY_PREFS: CanvasDisplayPrefs = {
   minimapOpen: false,
   fullFoldedTitles: false,
   dottedGrid: false,
+  showTagsAndProperties: true,
+  largeTextAtSmallZoom: false,
 };
 
 const CANVAS_DISPLAY_PREFS_KEY = "notespace-canvas-display-prefs-v1";
@@ -56,6 +60,12 @@ export function loadCanvasDisplayPrefs(): CanvasDisplayPrefs {
       dottedGrid: typeof record.dottedGrid === "boolean"
         ? record.dottedGrid
         : DEFAULT_CANVAS_DISPLAY_PREFS.dottedGrid,
+      showTagsAndProperties: typeof record.showTagsAndProperties === "boolean"
+        ? record.showTagsAndProperties
+        : DEFAULT_CANVAS_DISPLAY_PREFS.showTagsAndProperties,
+      largeTextAtSmallZoom: typeof record.largeTextAtSmallZoom === "boolean"
+        ? record.largeTextAtSmallZoom
+        : DEFAULT_CANVAS_DISPLAY_PREFS.largeTextAtSmallZoom,
     };
   } catch {
     return { ...DEFAULT_CANVAS_DISPLAY_PREFS };

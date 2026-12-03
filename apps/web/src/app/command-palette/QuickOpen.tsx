@@ -10,6 +10,7 @@ import {
   cn,
 } from "../../shared/ui";
 import { useStore } from "../../shared/lib/use-store";
+import { hasActiveOverlay, isBlockEditorTarget } from "../../shared/browser/keyboard-guards";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import { listRecentWorkspaces, searchNotespace } from "../../platform/api/workspace-api";
 import type { SearchResult } from "../../platform/api/workspace-api";
@@ -52,22 +53,15 @@ export function QuickOpen() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.isComposing || event.shiftKey || !(event.metaKey || event.ctrlKey) || event.altKey) return;
       const lower = event.key.toLowerCase();
-      if (lower === "o") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        setRecentStatus("loading");
-        openQuickOpen();
-        return;
-      }
-      if (lower === "k") {
-        const activeElement = document.activeElement;
-        const canvasOwnsShortcut = activeElement instanceof Element
-          && Boolean(activeElement.closest(".notespace-canvas-surface"));
-        if (canvasOwnsShortcut) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
+      if (lower !== "o" && lower !== "k") return;
+      const alreadyOpen = appShellStore.getSnapshot().quickOpen;
+      if (lower === "k" && !alreadyOpen && isBlockEditorTarget(event.target)) return;
+      if (!alreadyOpen && hasActiveOverlay()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!alreadyOpen) {
         setRecentStatus("loading");
         openQuickOpen();
       }
@@ -194,6 +188,13 @@ export function QuickOpen() {
       return;
     }
     setQuickOpen(false);
+    if (action.type === "navigate-card") {
+      void navigate({
+        to: "/cards/$noteId",
+        params: { noteId: action.noteId },
+      });
+      return;
+    }
     if (action.type === "toast-unplaced-note") {
       showToast({ kind: "info", message: action.message });
       return;
@@ -248,7 +249,10 @@ export function QuickOpen() {
           <button
             type="button"
             className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left focus-visible:outline-2 focus-visible:outline-accent"
-            onClick={() => openDestination(destination)}
+            onClick={(event) => openDestination(destination, {
+              ctrlOrMeta: event.ctrlKey || event.metaKey,
+              alt: event.altKey,
+            })}
           >
             {destination.kind === "note"
               ? <CardEntityIcon size={14} className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")} />

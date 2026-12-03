@@ -1,10 +1,14 @@
 package domain
 
-import "github.com/howlil/notespace/apps/server/internal/domain/apperr"
+import (
+	"strconv"
+
+	"github.com/howlil/notespace/apps/server/internal/domain/apperr"
+)
 
 const (
 	LibraryBackupFormat  = "notespace-backup"
-	LibraryBackupVersion = 7
+	LibraryBackupVersion = 10
 )
 
 type WorkspaceEnvelope struct {
@@ -23,16 +27,22 @@ type TrashRecord struct {
 }
 
 type LibraryBackup struct {
-	Format      string              `json:"format"`
-	Version     int                 `json:"version"`
-	GeneratedAt string              `json:"generatedAt"`
-	Notes       []Note              `json:"notes,omitempty"`
-	Tags        []Tag               `json:"tags,omitempty"`
-	NoteTags    []NoteTag           `json:"noteTags,omitempty"`
-	Workspaces  []WorkspaceEnvelope `json:"workspaces"`
-	Trash       []TrashRecord       `json:"trash"`
-	Redirects   []CategoryRedirect  `json:"redirects,omitempty"`
-	MapCanvas   *CanvasState        `json:"mapCanvas,omitempty"`
+	Format             string              `json:"format"`
+	Version            int                 `json:"version"`
+	GeneratedAt        string              `json:"generatedAt"`
+	Notes              []Note              `json:"notes,omitempty"`
+	NoteRevisions      []NoteRevision      `json:"noteRevisions,omitempty"`
+	Tags               []Tag               `json:"tags,omitempty"`
+	NoteTags           []NoteTag           `json:"noteTags,omitempty"`
+	NoteHighlights     []NoteHighlight     `json:"noteHighlights,omitempty"`
+	NoteTranscripts    []NoteTranscript    `json:"noteTranscripts,omitempty"`
+	TagProperties      []TagProperty       `json:"tagProperties,omitempty"`
+	CardPropertyValues []CardPropertyValue `json:"cardPropertyValues,omitempty"`
+	TagViews           []TagView           `json:"tagViews,omitempty"`
+	Workspaces         []WorkspaceEnvelope `json:"workspaces"`
+	Trash              []TrashRecord       `json:"trash"`
+	Redirects          []CategoryRedirect  `json:"redirects,omitempty"`
+	MapCanvas          *CanvasState        `json:"mapCanvas,omitempty"`
 }
 
 func ValidateWorkspaceEnvelope(envelope WorkspaceEnvelope) error {
@@ -40,7 +50,8 @@ func ValidateWorkspaceEnvelope(envelope WorkspaceEnvelope) error {
 		return apperr.Wrap(ErrBackupInvalid, err)
 	}
 	for _, stored := range envelope.Assets {
-		if stored.ID == "" || stored.WorkspaceID != envelope.Project.ID || stored.MimeType == "" || len(stored.Data) == 0 {
+		externalized := len(stored.Data) == 0 && IsValidSHA256Hex(stored.BlobSHA256) && stored.ByteSize > 0
+		if stored.ID == "" || stored.WorkspaceID != envelope.Project.ID || stored.MimeType == "" || (!externalized && len(stored.Data) == 0) {
 			return ErrBackupInvalid
 		}
 		if _, err := NormalizeStoredAsset(stored); err != nil {
@@ -78,6 +89,22 @@ func ValidateLibraryBackup(value LibraryBackup) error {
 		}
 		noteIDs[n.ID] = true
 	}
+	seenNoteRevs := map[string]bool{}
+	for _, rev := range value.NoteRevisions {
+		if !noteIDs[rev.NoteID] || rev.Revision < 1 || rev.CreatedAt == "" {
+			return ErrBackupInvalid
+		}
+		if _, err := ParseDocument(rev.Document); err != nil {
+			if _, mdErr := ParseLegacyMarkdownDocument(rev.Document); mdErr != nil {
+				return ErrBackupInvalid
+			}
+		}
+		key := rev.NoteID + "\x00" + strconv.Itoa(rev.Revision)
+		if seenNoteRevs[key] {
+			return ErrBackupInvalid
+		}
+		seenNoteRevs[key] = true
+	}
 	tagIDs := map[string]bool{}
 	tagKeys := map[string]bool{}
 	for _, tag := range value.Tags {
@@ -94,6 +121,48 @@ func ValidateLibraryBackup(value LibraryBackup) error {
 			return ErrBackupInvalid
 		}
 		seenNoteTags[key] = true
+	}
+	seenHighlightNotes := map[string]bool{}
+	for _, nh := range value.NoteHighlights {
+		if nh.ID == "" || !noteIDs[nh.SourceNoteID] || !noteIDs[nh.HighlightNoteID] ||
+			seenHighlightNotes[nh.HighlightNoteID] || !ValidNoteHighlightKind(nh.Kind) ||
+			!ValidNoteHighlightColor(nh.Color) || nh.CreatedAt == "" {
+			return ErrBackupInvalid
+		}
+		seenHighlightNotes[nh.HighlightNoteID] = true
+	}
+	seenTranscripts := map[string]bool{}
+	for _, nt := range value.NoteTranscripts {
+		if !noteIDs[nt.NoteID] || seenTranscripts[nt.NoteID] || !ValidTranscriptStatus(nt.Status) ||
+			!ValidTranscriptSourceKind(nt.Source) || nt.UpdatedAt == "" {
+			return ErrBackupInvalid
+		}
+		if _, err := ValidateTranscriptSegments(nt.Segments); err != nil {
+			return ErrBackupInvalid
+		}
+		seenTranscripts[nt.NoteID] = true
+	}
+	propIDs := map[string]bool{}
+	for _, prop := range value.TagProperties {
+		if !ValidID(prop.ID, MaxIDLength) || propIDs[prop.ID] || !tagIDs[prop.TagID] || !ValidTagPropertyKind(prop.Kind) {
+			return ErrBackupInvalid
+		}
+		if _, err := ValidateTagPropertyName(prop.Name); err != nil {
+			return ErrBackupInvalid
+		}
+		propIDs[prop.ID] = true
+	}
+	for _, val := range value.CardPropertyValues {
+		if !noteIDs[val.NoteID] || !propIDs[val.PropertyID] {
+			return ErrBackupInvalid
+		}
+	}
+	seenViews := map[string]bool{}
+	for _, v := range value.TagViews {
+		if !ValidID(v.ID, MaxIDLength) || seenViews[v.ID] || !tagIDs[v.TagID] || !ValidTagViewKind(v.Kind) {
+			return ErrBackupInvalid
+		}
+		seenViews[v.ID] = true
 	}
 	workspaceIDs := map[string]bool{}
 	parentByID := map[string]*string{}

@@ -1,15 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Note } from "../../../platform/api/note-api";
-import type { NoteDocument } from "../../../entities/note";
-import { aggregateSaveStatus, createCanvasNoteStore, type CanvasNoteStoreDeps } from "./note-store.ts";
+import { isNoteDocumentV2, notePlainText, type NoteDocument } from "../../../entities/note.ts";
+import {
+  aggregateSaveStatus,
+  areNoteDocumentsEqual,
+  createCanvasNoteStore,
+  type CanvasNoteStoreDeps,
+  type NoteExternalUpdateEvent,
+} from "./note-store.ts";
 
-const doc = (text: string): NoteDocument => ({ type: "markdown", text });
+const doc = (text: string): NoteDocument => ({
+  type: "doc",
+  version: 2,
+  content: [
+    {
+      type: "paragraph",
+      attrs: { blockId: "p1" },
+      ...(text ? { content: [{ type: "text", text }] } : {}),
+    },
+  ],
+});
 const source = (document: NoteDocument): string => {
-  assert.equal(document.type, "markdown");
-  return document.text;
+  assert.equal(isNoteDocumentV2(document), true);
+  return notePlainText(document);
 };
-const note = (id: string, revision: number, document = doc(`r${revision}`)): Note => ({ id, schemaVersion: 1, revision, document, createdAt: "", updatedAt: "" });
+const note = (id: string, revision: number, document = doc(`r${revision}`)): Note => ({
+  id,
+  schemaVersion: 2,
+  revision,
+  document,
+  createdAt: "",
+  updatedAt: "",
+});
 const httpError = (status: number, message = `HTTP ${status}`) => Object.assign(new Error(message), { status });
 
 function deferred<T>() {
@@ -278,7 +301,7 @@ test("retry refreshes a trashed Note entry after an external restore or permanen
   assert.equal(store.getSnapshot().entries.a?.status, "ready");
 
   state = "trashed";
-  store. ensure(["b"]);
+  store.ensure(["b"]);
   await settle();
   assert.equal(store.getSnapshot().entries.b?.status, "trashed");
 
@@ -362,8 +385,8 @@ test("seed populates missing entries, updates newer revisions or trash state, ig
   assert.equal(source(store.readDocument("missing-note")!), "found");
 });
 
-test("refresh silently re-fetches without flashing loading, handles 404, and skips pending drafts", async () => {
-  let current = note("a", 1, doc("initial"));
+test("refresh silently re-fetches without flashing loading, handles 404, guards stale revisions, and skips pending drafts", async () => {
+  let current = note("a", 2, doc("initial"));
   let failMode: "none" | "404" | "500" = "none";
   const pendingGet = deferred<Note>();
   let useDeferred = false;
@@ -383,7 +406,7 @@ test("refresh silently re-fetches without flashing loading, handles 404, and ski
 
   // Silent refresh does not flash loading
   useDeferred = true;
-  current = note("a", 2, doc("updated"));
+  current = note("a", 3, doc("updated"));
   const statuses: string[] = [];
   const unsub = store.subscribe(() => {
     const entry = store.getSnapshot().entries.a;
@@ -397,6 +420,12 @@ test("refresh silently re-fetches without flashing loading, handles 404, and ski
   unsub();
   assert.equal(source(store.readDocument("a")!), "updated");
   useDeferred = false;
+
+  // Revision guard: stale lower revision on refresh is ignored
+  current = note("a", 1, doc("stale-rewind"));
+  store.refresh("a");
+  await settle();
+  assert.equal(source(store.readDocument("a")!), "updated");
 
   // Non-404 error preserves existing ready entry
   failMode = "500";
@@ -462,4 +491,97 @@ test("markDeleted cancels pending drafts, transitions ready->trashed->missing, f
   inflight.resolve(note("loading-note", 1, doc("stale")));
   await settle();
   assert.deepEqual(store.getSnapshot().entries["loading-note"], { status: "missing" });
+});
+
+test("409 conflict captures server snapshot without blind overwrite and supports keep-server vs keep-local + replaceFromServer", async () => {
+  let serverNote = note("a", 2, doc("server-v2"));
+  const { store } = setup({
+    getNote: async () => serverNote,
+    updateNote: async (id, document, expectedRevision) => {
+      if (expectedRevision !== serverNote.revision) throw httpError(409, "conflict");
+      serverNote = note(id, expectedRevision + 1, document);
+      return serverNote;
+    },
+  });
+  store.seed(note("a", 1, doc("initial-v1")));
+  store.queue("a", doc("local-draft"));
+  await assert.rejects(() => store.flush("a"));
+  await settle();
+
+  assert.equal(store.getSnapshot().saves.a, "conflict");
+  assert.equal(source(store.getSnapshot().conflicts.a!.document), "server-v2");
+  // Server was NOT overwritten automatically.
+  assert.equal(source(serverNote.document), "server-v2");
+
+  // Keep server discards conflicting draft and adopts server snapshot.
+  await store.resolveConflictKeepServer("a");
+  assert.equal(store.getSnapshot().saves.a, undefined);
+  assert.equal(store.getSnapshot().conflicts.a, undefined);
+  assert.equal(source(store.readDocument("a")!), "server-v2");
+
+  // Trigger conflict again, then explicitly keep local.
+  serverNote = note("a", 5, doc("server-v5"));
+  store.queue("a", doc("my-override"));
+  await assert.rejects(() => store.flush("a"));
+  await settle();
+  await store.resolveConflictKeepLocal("a");
+  assert.equal(store.getSnapshot().saves.a, undefined);
+  assert.equal(source(serverNote.document), "my-override");
+  assert.equal(serverNote.revision, 6);
+
+  // replaceFromServer cancels pending drafts (e.g. version history restore).
+  store.queue("a", doc("unsaved-before-restore"));
+  store.replaceFromServer(note("a", 7, doc("restored-v1")));
+  assert.equal(store.getSnapshot().saves.a, undefined);
+  assert.equal(source(store.readDocument("a")!), "restored-v1");
+});
+
+test("multi-surface live sync emits onExternalUpdate with sourceId and suppresses structurally identical feedback loops", async () => {
+  const events: NoteExternalUpdateEvent[] = [];
+  const { store, timers } = setup({
+    onExternalUpdate: (event) => events.push(event),
+  });
+
+  // Legacy markdown note seeded from historical data is automatically normalized to v2
+  const legacyNote = {
+    id: "n1",
+    schemaVersion: 1,
+    revision: 1,
+    document: { type: "markdown", text: "# Legacy Heading" } as unknown as NoteDocument,
+    createdAt: "",
+    updatedAt: "",
+  };
+  store.seed(legacyNote);
+  const loadedDoc = store.readDocument("n1")!;
+  assert.equal(isNoteDocumentV2(loadedDoc), true);
+  assert.equal(source(loadedDoc), "Legacy Heading");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].reason, "seed");
+
+  // Queueing a structurally identical document is a complete no-op (zero feedback loop)
+  const cloneSame = structuredClone(loadedDoc);
+  assert.equal(areNoteDocumentsEqual(loadedDoc, cloneSame), true);
+  store.queue("n1", cloneSame, { sourceId: "surface-A" });
+  assert.equal(timers.size, 0);
+  assert.equal(store.getSnapshot().saves.n1, undefined);
+  assert.equal(events.length, 1);
+
+  // Surface A edits -> emits external update carrying sourceId so Surface B syncs while A skips self
+  const edited = doc("Edited from A");
+  store.queue("n1", edited, { sourceId: "surface-A" });
+  assert.equal(events.length, 2);
+  assert.equal(events[1].reason, "queue");
+  assert.equal(events[1].sourceId, "surface-A");
+  assert.equal(source(events[1].document), "Edited from A");
+
+  // Flushing own save does not echo an extra external update when server echoes the same document
+  await store.flush("n1");
+  assert.equal(events.length, 2);
+
+  // replaceFromServer emits external update without sourceId so all surfaces adopt it
+  store.replaceFromServer(note("n1", 3, doc("Restored revision")));
+  assert.equal(events.length, 3);
+  assert.equal(events[2].reason, "replace");
+  assert.equal(events[2].sourceId, undefined);
+  assert.equal(source(events[2].document), "Restored revision");
 });

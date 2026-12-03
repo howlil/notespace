@@ -20,3 +20,10 @@ await cp(
   pdfWorkerSrc,
   fileURLToPath(new URL("public/pdfjs/pdf.worker.min.mjs", root)),
 );
+
+const mermaidBundleSrc = require.resolve("mermaid/dist/mermaid.min.js");
+await mkdir(new URL("public/mermaid/", root), { recursive: true });
+await cp(
+  mermaidBundleSrc,
+  fileURLToPath(new URL("public/mermaid/mermaid.min.js", root)),
+);

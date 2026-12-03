@@ -3,14 +3,16 @@ import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/t
 import { useCallback, useEffect, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from "react";
 import { readCanvasNoteReference } from "../../../entities/note";
 import { readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
+import { hasActiveOverlay, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import type { CanvasNavMode } from "../chrome/canvas-viewport-prefs";
 import { readCanvasCodeBlock } from "../objects/code-block/model/canvas-code-block";
 import { codeElementContainsClientPoint } from "../objects/code-block/model/canvas-code-block-layout";
+import { computeArrowMidpoint, readConnectionLabel } from "../objects/connection/model/connection-model";
 import { directionFromKey, type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
 import type { CanvasController, CanvasOverlayMode } from "./canvas-controller";
 
 const MOUSE_WHEEL_EXCLUSION_SELECTOR =
-  '[data-note-scroll], .cm-editor, [role="dialog"], [role="menu"], [data-object-context-menu]';
+  '[data-note-scroll], [data-mindmap-canvas-mode="standalone"], .ProseMirror, [data-notespace-block-editor="true"], [role="dialog"], [role="menu"], [data-object-context-menu]';
 
 export function useCanvasSurfaceEvents({
   controller,
@@ -33,6 +35,7 @@ export function useCanvasSurfaceEvents({
   startNoteEditing,
   onActivateNoteCard,
   onOpenWorkspaceShortcut,
+  onStartEditArrow,
   setEditingCodeBlockId,
   spawnDiagramBranch,
   beginNativeFlowchartPreview,
@@ -58,6 +61,7 @@ export function useCanvasSurfaceEvents({
   startNoteEditing: (elementId: string, point: { clientX: number; clientY: number } | null) => void;
   onActivateNoteCard?: (elementId: string, noteId: string, point: { clientX: number; clientY: number }) => boolean;
   onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
+  onStartEditArrow?: (arrowId: string) => void;
   setEditingCodeBlockId: (id: string | null) => void;
   spawnDiagramBranch: (direction: DirectionalSpawnDirection) => boolean;
   beginNativeFlowchartPreview: (direction: DirectionalSpawnDirection) => boolean;
@@ -106,8 +110,7 @@ export function useCanvasSurfaceEvents({
   useEffect(() => {
     const onFullModeKey = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.key.toLowerCase() !== "z") return;
-      const target = event.target;
-      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.isComposing || hasActiveOverlay() || isTextInputTarget(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       toggleFullMode();
@@ -118,7 +121,9 @@ export function useCanvasSurfaceEvents({
 
   const handleDirectionalSpawnKeyDown = useCallback((event: KeyboardEvent) => {
     const direction = directionFromKey(event.key);
-    if (!direction || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.repeat) return;
+    // Require Alt+Shift+Arrow so Alt+ArrowLeft/Right stays unambiguous for global Back/Forward history.
+    if (!direction || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.repeat) return;
+    if (event.isComposing || hasActiveOverlay() || isTextInputTarget(event.target)) return;
     if (canvasOverlayInteractionActive) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -203,7 +208,7 @@ export function useCanvasSurfaceEvents({
     if (viewModeEnabled) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
-    if (target.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], .cm-editor")) return;
+    if (isTextInputTarget(target) || target.closest("[contenteditable='']")) return;
     const codeHost = target.closest<HTMLElement>("[data-canvas-code-block]");
     if (codeHost && !editingCodeBlockId) {
       const codeId = codeHost.dataset.canvasCodeBlock;
@@ -223,7 +228,7 @@ export function useCanvasSurfaceEvents({
   const onDoubleClickCapture = useCallback((event: MouseEvent<HTMLDivElement>) => {
     if (editingCodeBlockId || editingNoteElementId) return;
     const target = event.target;
-    if (target instanceof Element && target.closest(".notespace-selection-actions, .notespace-note-ui, [role='toolbar'], [role='dialog'], [data-flowchart-handle]")) return;
+    if (target instanceof Element && target.closest(".notespace-selection-actions, .notespace-note-ui, [data-mindmap-node-id], [data-mindmap-canvas-mode='standalone'], [role='toolbar'], [role='dialog'], [data-flowchart-handle]")) return;
     const value = apiRef.current;
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!value || !rect) return;
@@ -247,12 +252,37 @@ export function useCanvasSurfaceEvents({
       void insertNoteAt(sceneX, sceneY);
       return;
     }
+    if (!viewModeEnabled && onStartEditArrow) {
+      const appState = value.getAppState();
+      const zoom = appState.zoom.value || 1;
+      const sceneX = (event.clientX - rect.left) / zoom - appState.scrollX;
+      const sceneY = (event.clientY - rect.top) / zoom - appState.scrollY;
+      const labeledArrow = value.getSceneElementsIncludingDeleted().find((candidate) => {
+        if (candidate.isDeleted || candidate.type !== "arrow") return false;
+        if (!readConnectionLabel(candidate)) return false;
+        const mid = computeArrowMidpoint(candidate);
+        return Math.abs(sceneX - mid.x) <= 92 / zoom && Math.abs(sceneY - mid.y) <= 18 / zoom;
+      });
+      if (labeledArrow) {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.setSelection({ selectedElementId: labeledArrow.id });
+        onStartEditArrow(labeledArrow.id);
+        return;
+      }
+    }
     const selectedIds = Object.entries(value.getAppState().selectedElementIds)
       .filter(([, selected]) => selected)
       .map(([id]) => id);
     if (selectedIds.length !== 1) return;
     const element = value.getSceneElementsIncludingDeleted().find((candidate) => candidate.id === selectedIds[0] && !candidate.isDeleted);
     if (!element) return;
+    if (!viewModeEnabled && onStartEditArrow && element.type === "arrow" && readConnectionLabel(element)) {
+      event.preventDefault();
+      event.stopPropagation();
+      onStartEditArrow(element.id);
+      return;
+    }
     const noteRef = readCanvasNoteReference(element);
     if (noteRef) {
       if (!codeElementContainsClientPoint(element, viewport, rect, event.clientX, event.clientY)) return;
@@ -290,6 +320,7 @@ export function useCanvasSurfaceEvents({
     insertNoteAt,
     onActivateNoteCard,
     onOpenWorkspaceShortcut,
+    onStartEditArrow,
     setEditingCodeBlockId,
     startNoteEditing,
     surfaceRef,

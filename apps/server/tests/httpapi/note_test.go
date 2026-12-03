@@ -30,7 +30,7 @@ func TestCanvasNoteCreateUpdateConflictRetryAndRemove(t *testing.T) {
 		ClientInstanceID:      "instance-1",
 		ElementID:             "element-1",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                canvas,
 		X:                     40,
 		Y:                     64,
@@ -58,7 +58,7 @@ func TestCanvasNoteCreateUpdateConflictRetryAndRemove(t *testing.T) {
 		t.Fatalf("idempotent retry changed identity: first=%+v retry=%+v", created, retried)
 	}
 
-	updatedDocument := json.RawMessage(`{"type":"markdown","text":"edited"}`)
+	updatedDocument := mdDoc("edited")
 	updated := call(t, api, http.MethodPut, "/api/notes/"+created.Note.ID, domain.UpdateNoteRequest{Document: updatedDocument, ExpectedRevision: created.Note.Revision})
 	expect(t, updated, http.StatusOK)
 	var updatedNote domain.Note
@@ -145,7 +145,7 @@ func TestCanvasNoteCreateRollsBackOnUnknownWorkspace(t *testing.T) {
 		ClientInstanceID:      "orphan-instance",
 		ElementID:             "orphan-element",
 		ExpectedCanvasVersion: 1,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                testNoteCanvas("orphan-element", "orphan-note", "orphan-instance", false),
 		X:                     40,
 		Y:                     64,
@@ -298,7 +298,7 @@ func TestUpdateNoteAcceptsOnlyMarkdownOverHTTP(t *testing.T) {
 	ws := decodeWorkspace(t, call(t, api, http.MethodPost, "/api/workspaces", map[string]string{"title": "Slice 4"}))
 	createRes := call(t, api, http.MethodPost, "/api/workspaces/"+ws.ID+"/note-instances", domain.CreateNoteInstanceRequest{
 		ClientRequestID: "s4-req-1", ClientNoteID: "s4-note-1", ClientInstanceID: "s4-inst-1", ElementID: "s4-el-1",
-		ExpectedCanvasVersion: ws.CanvasVersion, Document: json.RawMessage(`{"type":"markdown","text":""}`),
+		ExpectedCanvasVersion: ws.CanvasVersion, Document: domain.EmptyDocV2(),
 		Canvas: testNoteCanvas("s4-el-1", "s4-note-1", "s4-inst-1", false),
 		X:      20, Y: 30, Width: 320, Height: 180,
 	})
@@ -309,16 +309,19 @@ func TestUpdateNoteAcceptsOnlyMarkdownOverHTTP(t *testing.T) {
 
 	for _, badDoc := range []string{
 		`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"retired rich document"}]}]}`,
-		`{"type":"markdown","text":"x","html":"<b>x</b>"}`,
-		`{"type":"markdown","text":42}`,
-		`{"type":"markdown","text":"a\u0000b"}`,
+		`{"type":"markdown","text":"legacy markdown"}`,
+		`{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:alert(1)"}}]}]}]}`,
+		`{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"a\u0000b"}]}]}`,
 	} {
 		expect(t, call(t, api, http.MethodPut, "/api/notes/s4-note-1", domain.UpdateNoteRequest{Document: json.RawMessage(badDoc), ExpectedRevision: 2}), http.StatusBadRequest)
 	}
 }
 
 func mdDoc(text string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]string{"type": "markdown", "text": text})
+	raw, err := domain.ConvertMarkdownToDocV2(text)
+	if err != nil {
+		panic(err)
+	}
 	return raw
 }
 
@@ -355,7 +358,7 @@ func TestDeleteNoteRequiresEmptyUnplacedNote(t *testing.T) {
 		ClientInstanceID:      "delete-instance",
 		ElementID:             "delete-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                testNoteCanvas("delete-element", "delete-note", "delete-instance", false),
 		X:                     40, Y: 64, Width: 320, Height: 180,
 	})
@@ -397,7 +400,7 @@ func TestNoteTrashRoutesCoexistWithWorkspaceTrash(t *testing.T) {
 	created := call(t, api, http.MethodPost, "/api/workspaces/"+workspace.ID+"/note-instances", domain.CreateNoteInstanceRequest{
 		ClientRequestID: "r1", ClientNoteID: "trash-note", ClientInstanceID: "trash-instance", ElementID: "trash-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"keep me"}`),
+		Document:              mdDoc("keep me"),
 		Canvas:                testNoteCanvas("trash-element", "trash-note", "trash-instance", false),
 		X:                     40, Y: 64, Width: 320, Height: 180,
 	})
@@ -458,7 +461,7 @@ func TestCreateStandaloneNoteOverHTTP(t *testing.T) {
 	if err := json.Unmarshal(emptyRes.Body.Bytes(), &emptyNote); err != nil {
 		t.Fatal(err)
 	}
-	if emptyNote.ID == "" || emptyNote.Revision != 1 || string(emptyNote.Document) != `{"type":"markdown","text":""}` {
+	if emptyNote.ID == "" || emptyNote.Revision != 1 || string(emptyNote.Document) != string(domain.EmptyDocV2()) {
 		t.Fatalf("empty standalone note = %+v", emptyNote)
 	}
 	expect(t, call(t, api, http.MethodGet, "/api/notes/"+emptyNote.ID, nil), http.StatusOK)

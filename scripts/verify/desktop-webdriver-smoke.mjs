@@ -578,9 +578,14 @@ async function assertCodeModule(session) {
 }
 
 async function assertProductPersistence(session, marker) {
-  const workspaceLink = await visibleElement(session, By.xpath(`//a[@aria-label=${xpathLiteral(`Open ${marker.workspaceTitle}`)}]`));
-  await workspaceLink.click();
-  await waitForUrl(session, /\/workspaces\//);
+  // Relaunch resumes the last open Workspace; a build without session restore lands on Home instead.
+  const resumed = await waitForUrl(session, /\/workspaces\//, 10_000).then(() => true, () => false);
+  if (!resumed) {
+    const workspaceLink = await visibleElement(session, By.xpath(`//a[@aria-label=${xpathLiteral(`Open ${marker.workspaceTitle}`)}]`));
+    await workspaceLink.click();
+    await waitForUrl(session, /\/workspaces\//);
+  }
+  assert.ok((await session.getCurrentUrl()).includes(marker.workspaceId), "relaunch must reach the persisted Workspace");
   await visibleElement(session, By.css(".excalidraw__canvas.interactive"));
   const stored = await requestLocal(`/api/workspaces/${encodeURIComponent(marker.workspaceId)}/canvas`);
   const elements = (stored.canvas?.data?.elements ?? []).filter((element) => !element.isDeleted);

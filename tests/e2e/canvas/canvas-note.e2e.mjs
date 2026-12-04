@@ -1367,3 +1367,49 @@ test("Section turned into a sub-workspace keeps inner connections and re-attache
     if (childId) await cleanupWorkspace(childId);
   }
 });
+
+test("critical: a Card lists its connected objects apart from backlinks and follows them", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Neighbors ${Date.now()}`);
+  try {
+    await openWorkspace(workspace.id);
+    const addCard = async (title) => {
+      await createNoteOnCanvas(workspace.id);
+      await fill('[data-note-editing="true"] .ProseMirror', title);
+      await waitSaved();
+      await press("Escape");
+      await expectCount("[data-note-element] .ProseMirror", 0);
+      await press("Escape");
+    };
+    await addCard("Alpha card");
+    await addCard("Beta card");
+    const cards = () => execute(() => [...document.querySelectorAll("[data-note-element]")].map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { text: node.textContent, x: x + width / 2, y: y + height / 2 };
+    }));
+    const placed = await cards();
+    const alpha = placed.find((card) => card.text.includes("Alpha card"));
+    const beta = placed.find((card) => card.text.includes("Beta card"));
+    await press("c");
+    await drag({ x: alpha.x, y: alpha.y }, { x: beta.x, y: beta.y }, 20);
+    await waitFor(async () => (await liveElements(workspace.id)).some((candidate) => candidate.type === "arrow" && candidate.startBinding && candidate.endBinding), "The Cards are connected");
+    await labelSelectedConnection("supports");
+    await press("Escape");
+
+    // Clear of the connection, which starts at the middle of the Card.
+    await clickAt(alpha.x - 120, alpha.y - 60);
+    await press("Alt+3");
+    const connected = '[aria-label="Connected Objects"]';
+    await containsText(connected, "Beta card");
+    await containsText(connected, "supports");
+    await containsText(connected, "To");
+    await containsText('[aria-label="Incoming Backlinks"]', "No incoming backlinks yet");
+
+    await click(`${connected} button`);
+    await containsText(connected, "Alpha card");
+    await containsText(connected, "From");
+    await click(`${connected} button`);
+    await containsText(connected, "Beta card");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});

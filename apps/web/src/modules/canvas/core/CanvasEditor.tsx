@@ -18,6 +18,7 @@ import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/ty
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "@tanstack/react-router";
 import "@excalidraw/excalidraw/index.css";
+import type { ConnectedObject } from "../../../entities/connected-object";
 import type { Snapshot } from "../../../entities/workspace";
 import {
   collectKnownNoteInstanceIds,
@@ -159,6 +160,7 @@ import {
   computeAutoGrownSectionUpdates,
   type WorkspaceOutlineSection,
 } from "../objects/frame/section-model";
+import { listConnectedObjects } from "../objects/connection/model/connected-objects";
 import { readConnectionLabel, withConnectionLabelData } from "../objects/connection/model/connection-model";
 
 const canvasUIOptions = {
@@ -261,7 +263,7 @@ type CanvasEditorProps = {
   onOpenNoteInfo?: (noteId: string) => void;
   onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
   renderShortcutContextMenu?: (workspaceId: string, helpers: { onClose: () => void }) => ReactNode;
-  onOutlineChange?: (items: CanvasOutlineItem[], tree?: CanvasOutlineTree) => void;
+  onOutlineChange?: (items: CanvasOutlineItem[], tree?: CanvasOutlineTree, connected?: ReadonlyMap<string, readonly ConnectedObject[]>) => void;
   onCreateNote?: (request: CreateNoteInstanceRequest) => Promise<CreateNoteInstanceResult>;
   onUpdateNote?: (noteId: string, document: Note["document"], expectedRevision: number) => Promise<Note>;
   onDeleteNoteInstance?: (workspaceId: string, instanceId: string, canvas: Snapshot, expectedCanvasVersion: number) => Promise<{ canvas: Snapshot; version: number; updatedAt: string }>;
@@ -1612,7 +1614,8 @@ export default function CanvasEditor({
         ...tree.sections.flatMap((section) => flattenOutlineSection(section)),
         ...tree.ungrouped,
       ];
-      onOutlineChange(items, tree);
+      const connected = listConnectedObjects(sceneState.elements, readNoteTitle, (wsId) => workspaceTitles?.get(wsId) ?? "Workspace");
+      onOutlineChange(items, tree, connected);
     };
 
     let lastTitlesSignature = computeTitlesSignature();

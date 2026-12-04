@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { listPlacedNotesForMap, type NoteSummary } from "../platform/api/note-api";
 import {
+  fetchAllWorkspaces,
   getMapCanvas,
-  listAllWorkspaces,
   listRootWorkspaces,
   type CanvasState,
 } from "../platform/api/workspace-api";
@@ -19,9 +19,10 @@ export const Route = createFileRoute("/map")({
   loader: async () => {
     const emptyPage = { items: [], offset: 0, limit: 50, total: 0, snapshot: "" };
     try {
-      const [initialPage, allPage, initialMapCanvas, initialNotes] = await Promise.all([
+      const [initialPage, initialAllWorkspaces, initialMapCanvas, initialNotes] = await Promise.all([
         listRootWorkspaces({ limit: 50, snapshot: "start" }),
-        listAllWorkspaces({ limit: 100, snapshot: "start" }),
+        // The tree has no pager; the server snapshot row limit bounds this walk.
+        fetchAllWorkspaces(Number.POSITIVE_INFINITY),
         getMapCanvas().catch(() => EMPTY_MAP_CANVAS),
         listPlacedNotesForMap().catch(() => [] as NoteSummary[]),
       ]);
@@ -30,7 +31,7 @@ export const Route = createFileRoute("/map")({
         initialView: "roots" as const,
         initialPage,
         initialError: null as string | null,
-        initialAllWorkspaces: allPage.items,
+        initialAllWorkspaces,
         initialMapCanvas,
         initialNotes,
       };

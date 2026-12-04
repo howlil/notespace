@@ -17,6 +17,9 @@ type ArrowElementLike = {
   y: number;
   width: number;
   height: number;
+  angle?: number;
+  elbowed?: boolean;
+  roundness?: unknown;
   points?: readonly (readonly [number, number])[];
   customData?: Record<string, unknown> | null;
   startBinding?: unknown;
@@ -45,15 +48,38 @@ export function withConnectionLabelData(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-export function computeArrowMidpoint(
-  arrow: Pick<ArrowElementLike, "x" | "y" | "width" | "height" | "points">,
-): { x: number; y: number } {
+type RoutedArrow = Pick<ArrowElementLike, "x" | "y" | "width" | "height" | "points" | "angle" | "elbowed" | "roundness">;
+
+/** Where a connection's label and floating controls sit, in world coordinates. */
+export function computeArrowMidpoint(arrow: RoutedArrow): { x: number; y: number } {
+  const point = routeMidpoint(arrow);
+  if (!arrow.angle || !arrow.points?.length) return point;
+  const xs = arrow.points.map((p) => p[0]);
+  const ys = arrow.points.map((p) => p[1]);
+  const cx = arrow.x + (Math.min(...xs) + Math.max(...xs)) / 2;
+  const cy = arrow.y + (Math.min(...ys) + Math.max(...ys)) / 2;
+  const cos = Math.cos(arrow.angle);
+  const sin = Math.sin(arrow.angle);
+  return {
+    x: cx + (point.x - cx) * cos - (point.y - cy) * sin,
+    y: cy + (point.x - cx) * sin + (point.y - cy) * cos,
+  };
+}
+
+function routeMidpoint(arrow: RoutedArrow): { x: number; y: number } {
   const pts = arrow.points;
   if (!pts || pts.length === 0) {
     return { x: arrow.x + arrow.width / 2, y: arrow.y + arrow.height / 2 };
   }
   if (pts.length === 1) {
     return { x: arrow.x + pts[0]![0], y: arrow.y + pts[0]![1] };
+  }
+
+  // A curve passes through its points but not along the chords between them, so with an
+  // odd count the middle point is the one place known to be on the drawn line.
+  if (arrow.roundness && !arrow.elbowed && pts.length > 2 && pts.length % 2 === 1) {
+    const middle = pts[(pts.length - 1) / 2]!;
+    return { x: arrow.x + middle[0], y: arrow.y + middle[1] };
   }
 
   let totalLength = 0;

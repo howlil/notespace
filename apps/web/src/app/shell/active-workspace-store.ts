@@ -1,3 +1,4 @@
+import type { ConnectedObject } from "../../entities/connected-object.ts";
 import type { NoteHighlightTone } from "../../entities/note.ts";
 import { createStore } from "../../shared/lib/store.ts";
 
@@ -56,6 +57,8 @@ export interface ActiveWorkspaceState {
   elementFocusHandler: ((elementId: string) => void) | null;
   outlineItems: ActiveCanvasOutlineItem[];
   outlineTree: ActiveCanvasOutlineTree;
+  /** Direct connections of each Card on the active board. */
+  connectedObjects: ReadonlyMap<string, readonly ConnectedObject[]>;
   pendingPlaceNote: { workspaceId: string; noteId: string } | null;
 }
 
@@ -67,6 +70,7 @@ const initialActiveWorkspaceState: ActiveWorkspaceState = {
   elementFocusHandler: null,
   outlineItems: [],
   outlineTree: { sections: [], ungrouped: [] },
+  connectedObjects: new Map(),
   pendingPlaceNote: null,
 };
 
@@ -164,11 +168,13 @@ export function registerActiveCanvasFocusHandlers(handlers: {
 export function setActiveCanvasOutlineItems(
   outlineItems: ActiveCanvasOutlineItem[],
   outlineTree?: ActiveCanvasOutlineTree,
+  connectedObjects: ReadonlyMap<string, readonly ConnectedObject[]> = new Map(),
 ) {
   activeWorkspaceStore.setState((current) => ({
     ...current,
     outlineItems,
     outlineTree: outlineTree ?? { sections: [], ungrouped: outlineItems },
+    connectedObjects,
   }));
 }
 

@@ -4,6 +4,7 @@ import type { Arrowhead, OrderedExcalidrawElement, StrokeStyle } from "@excalidr
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { ArrowLeftRight, Minus, Palette, Pencil, Trash2 } from "lucide-react";
 import { IconButton, cn } from "../../../../shared/ui";
+import { executeNativeAction } from "../../core/excalidraw-bridge/CanvasNativeActions";
 import { applyArrowType, selectionContext, type ArrowType } from "../../selection/canvas-selection-styles";
 import {
   CONNECTION_COLORS,
@@ -123,15 +124,8 @@ export function ConnectionFloatingToolbar({
 
   const handleRemove = () => {
     setOpenMenu(null);
-    const elements = api.getSceneElementsIncludingDeleted().map((el) =>
-      el.id === arrow.id ? newElementWith(el, { isDeleted: true }) : el,
-    ) as OrderedExcalidrawElement[];
-    api.updateScene({
-      elements,
-      appState: { selectedElementIds: {} },
-      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-    });
-    onCommitSnapshot?.(elements, api.getAppState());
+    // The same removal as the Delete key: it also unbinds both objects and drops bound text.
+    executeNativeAction(api, "deleteSelectedElements");
   };
 
   return (

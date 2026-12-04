@@ -66,6 +66,8 @@ export function CanvasConnectionLabelLayer({
                 onBlur={() => onCommitLabel(arrow.id, draft)}
                 onKeyDown={(e) => {
                   e.stopPropagation();
+                  // Enter and Escape belong to the input method while it is composing.
+                  if (e.nativeEvent.isComposing) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     onCommitLabel(arrow.id, draft);

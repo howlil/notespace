@@ -4,6 +4,7 @@ import { useTheme } from "../../../shared/ui/theme/theme-provider";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
 import { useWorkspaceSession } from "./use-workspace-session";
 import { normalizeWorkspaceContent } from "../model/workspace-content";
+import type { ConnectedObject } from "../../../entities/connected-object";
 import type { NoteHighlightTone } from "../../../entities/note";
 import { workspaceContentOf, type Workspace } from "../../../entities/workspace";
 import { registerDesktopFlush } from "../../../platform/runtime/durability-barrier";
@@ -84,6 +85,7 @@ export function useWorkspaceAuthoring({
       }>;
       ungrouped: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>;
     },
+    connected?: ReadonlyMap<string, readonly ConnectedObject[]>,
   ) => void;
 }) {
   const { dark, palette } = useTheme();

@@ -44,6 +44,16 @@ describe("connection-model", () => {
     assert.deepEqual(mid, { x: 110, y: 20 });
   });
 
+  it("keeps the label on a curve through its control point and follows rotation", () => {
+    const points: [number, number][] = [[0, 0], [10, 80], [300, 80]];
+    assert.deepEqual(
+      computeArrowMidpoint({ x: 0, y: 0, width: 300, height: 80, points, roundness: { type: 2 } }),
+      { x: 10, y: 80 },
+    );
+    const turned = computeArrowMidpoint({ x: 0, y: 0, width: 100, height: 0, points: [[0, 0], [25, 0], [100, 0]], angle: Math.PI / 2 });
+    assert.ok(Math.abs(turned.x - 50) < 1e-9 && Math.abs(turned.y) < 1e-9);
+  });
+
   it("flips arrow direction, points, bindings, and arrowheads", () => {
     const flipped = computeFlippedArrowGeometry({
       type: "arrow",

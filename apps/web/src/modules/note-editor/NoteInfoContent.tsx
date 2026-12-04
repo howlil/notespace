@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { ArrowUpRight, ChevronRight, Link2, MapPin, Plus, Tag as TagIcon } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Link2, MapPin, Plus, Spline, Tag as TagIcon } from "lucide-react";
+import type { ConnectedObject } from "../../entities/connected-object";
 import {
   subscribeEntityEvents,
   subscribeLibraryChanges,
@@ -39,6 +40,9 @@ export type NoteInfoContentProps = {
   currentWorkspaceId?: string;
   onAfterNavigate?: () => void;
   onFocusNote?: (noteId: string) => void;
+  /** Drawn connections on the active board, separate from backlinks; absent when no board is open. */
+  connectedObjects?: readonly ConnectedObject[];
+  onFocusElement?: (elementId: string) => void;
   onNavigateNote?: (noteId: string, options?: { blockId?: string; openInSidePanel?: boolean }) => void;
   onOpenNoteInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onPlaceNote?: (noteId: string) => void;
@@ -67,6 +71,8 @@ type BacklinkGroup = {
   primaryKind: NoteBacklinkKind;
   items: ExtendedBacklink[];
 };
+
+const DIRECTION_LABEL: Record<ConnectedObject["direction"], string> = { out: "To", in: "From", both: "Both ways", none: "Linked" };
 
 const BACKLINK_KIND_LABEL: Record<NoteBacklinkKind, string> = {
   link: "Link",
@@ -103,6 +109,8 @@ export function NoteInfoContent({
   currentWorkspaceId,
   onAfterNavigate,
   onFocusNote,
+  connectedObjects,
+  onFocusElement,
   onNavigateNote,
   onOpenNoteInSideCards,
   onPlaceNote,
@@ -478,6 +486,42 @@ export function NoteInfoContent({
               </div>
             )}
           </section>
+
+          {connectedObjects && (
+            <section aria-label="Connected Objects">
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                  <Spline size={12} aria-hidden="true" />
+                  <span>Connected in this Workspace</span>
+                </h3>
+                <span className="text-2xs font-medium tabular-nums text-muted">{connectedObjects.length}</span>
+              </div>
+              {connectedObjects.length === 0 ? (
+                <EmptyState compact message="No connections drawn here yet" />
+              ) : (
+                <div className="grid gap-1">
+                  {connectedObjects.map((item) => (
+                    <button
+                      key={item.connectionId}
+                      type="button"
+                      disabled={!onFocusElement}
+                      className="flex w-full items-center justify-between gap-2 rounded-md border border-transparent px-2.5 py-1.5 text-left transition-colors duration-100 hover:bg-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      onClick={() => {
+                        onAfterNavigate?.();
+                        onFocusElement?.(item.elementId);
+                      }}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-ink">{item.label}</span>
+                        {item.connectionLabel && <span className="block truncate text-2xs text-muted">{item.connectionLabel}</span>}
+                      </span>
+                      <Badge variant="outline" className="shrink-0">{DIRECTION_LABEL[item.direction]}</Badge>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           <section aria-label="Incoming Backlinks">
             <div className="mb-1.5 flex items-center justify-between gap-2 px-1">

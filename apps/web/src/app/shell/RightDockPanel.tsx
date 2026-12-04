@@ -20,7 +20,9 @@ import { useDesktopChrome } from "../../platform/desktop";
 import { useLibraryExplorer } from "../../modules/library";
 import { IconButton, cn } from "../../shared/ui";
 import {
+  activeWorkspaceStore,
   requestCreateMindmapFromHighlightsOnActiveCanvas,
+  requestFocusElementOnActiveCanvas,
   requestFocusNoteOnActiveCanvas,
   requestPlaceNoteOnActiveCanvas,
 } from "./active-workspace-store";
@@ -65,6 +67,7 @@ const RAIL_ITEMS: ReadonlyArray<{
 export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   const navigate = useNavigate();
   const dock = useStore(rightDockStore);
+  const connectedObjects = useStore(activeWorkspaceStore, (state) => state.connectedObjects);
   const { setPreference } = useLibraryExplorer();
   const { customChromeActive, platform } = useDesktopChrome();
   const isWindowsCustom = customChromeActive && platform === "windows";
@@ -279,6 +282,8 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
               }
             : undefined}
           onFocusNote={activeWorkspace ? handleFocusNote : undefined}
+          connectedObjects={activeWorkspace ? connectedObjects : undefined}
+          onFocusElement={requestFocusElementOnActiveCanvas}
           onOpenNoteInSideCards={(noteId, options) => openNoteInSideCards(noteId, { focusDock: true, ...options })}
           onFilterByTag={(tagId) => {
             filterRightDockLibraryByTag(tagId);
@@ -295,6 +300,8 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
               active={dock.open && dock.mode === "info"}
               currentWorkspaceId={activeWorkspace?.id}
               onFocusNote={activeWorkspace ? handleFocusNote : undefined}
+              connectedObjects={activeWorkspace && contextNoteId ? connectedObjects.get(contextNoteId) ?? [] : undefined}
+              onFocusElement={requestFocusElementOnActiveCanvas}
               onOpenNoteInSideCards={(noteId) => openNoteInSideCards(noteId, { focusDock: true })}
               onPlaceNote={activeWorkspace
                 ? (noteId) => handlePlaceNote(noteId)

@@ -34,6 +34,7 @@ import {
   type DiagramSelection,
   type StructuredDiagram,
 } from "../objects/diagram/model/diagram";
+import { captureConnectionSnapshot, syncConnections, type ConnectionSnapshot } from "../objects/connection/model/connection-sync";
 import { isDiagramNodeRenderGroupId } from "../objects/diagram/palette/eraser-icons";
 import { pruneBoundElements, releaseArrowBindings } from "../objects/note-card/model/note-connectors";
 import type { CanvasController } from "./canvas-controller";
@@ -46,6 +47,7 @@ import {
   sameElementVersions,
   sceneSignature,
 } from "./canvas-scene-state";
+import { excalidrawConnectionRouter } from "./excalidraw-bridge/connection-router";
 import { mergeDiagramHistory, mergeDiagramSets } from "./canvas-state";
 import { useCanvasPeerChannel } from "./sync/use-canvas-peer-channel";
 
@@ -205,6 +207,7 @@ export function useCanvasExcalidrawBridge({
   const lastStableElementsRef = useRef<readonly OrderedExcalidrawElement[]>([]);
   const preManipulationElementsRef = useRef<readonly OrderedExcalidrawElement[] | null>(null);
   const cancelledManipulationSnapshotRef = useRef<readonly OrderedExcalidrawElement[] | null>(null);
+  const connectionSnapshotRef = useRef<ConnectionSnapshot | null>(null);
   const onCanvasHistoryCommitRef = useRef(onCanvasHistoryCommit);
   onCanvasHistoryCommitRef.current = onCanvasHistoryCommit;
 
@@ -339,6 +342,7 @@ export function useCanvasExcalidrawBridge({
       knownNoteInstanceIdsRef.current.add(id);
     }
     lastStableElementsRef.current = mergedElements;
+    connectionSnapshotRef.current = captureConnectionSnapshot(mergedElements);
     updateDiagramState(nextDiagrams);
     mindmapsRef.current = nextMindmaps;
     updateMindmapState(nextMindmaps);
@@ -421,6 +425,7 @@ export function useCanvasExcalidrawBridge({
     expectedAutoFitHeightRef.current.clear();
     knownNoteInstanceIdsRef.current = collectKnownNoteInstanceIds(elements);
     lastStableElementsRef.current = elements;
+    connectionSnapshotRef.current = captureConnectionSnapshot(elements);
     controller.setScene({
       elements,
       overlayElements: codeOverlayElements(elements, CANVAS_RESIZE_ADAPTERS),
@@ -536,6 +541,19 @@ export function useCanvasExcalidrawBridge({
       apiRef.current?.updateScene({ elements: authoredElements, captureUpdate: CaptureUpdateAction.NEVER });
     }
 
+    // Gestures route their own connections; code that moves or resizes objects (fold, auto-fit,
+    // tidy, section growth, replayed history) does not. Derived routes add no history entry:
+    // the follow-up change persists them.
+    if (!manipulating && !state.viewModeEnabled) {
+      const synced = syncConnections(connectionSnapshotRef.current, authoredElements, excalidrawConnectionRouter);
+      connectionSnapshotRef.current = synced.snapshot;
+      if (synced.elements !== authoredElements) {
+        const routed = synced.elements as OrderedExcalidrawElement[];
+        controller.setScene({ elements: routed });
+        apiRef.current?.updateScene({ elements: routed, captureUpdate: CaptureUpdateAction.NEVER });
+      }
+    }
+
     const hasStructuredDiagrams = diagramHistoryRef.current.length > 0;
     const nextDiagrams = hasStructuredDiagrams
       ? syncDiagramsFromElements(diagramHistoryRef.current, authoredElements)
@@ -646,6 +664,7 @@ export function useCanvasExcalidrawBridge({
     }
     knownNoteInstanceIdsRef.current = collectKnownNoteInstanceIds(initializedElements);
     lastStableElementsRef.current = initializedElements;
+    connectionSnapshotRef.current = captureConnectionSnapshot(initializedElements);
     codeGeometryRef.current = captureObjectGeometryMap(initializedElements, CANVAS_RESIZE_ADAPTERS);
     controller.setScene({
       elements: initializedElements,

@@ -8,6 +8,7 @@ import {
   type NoteHighlightTone,
   type NoteMediaBlockNode,
 } from "../../entities/note";
+import type { ConnectedObject } from "../../entities/connected-object";
 import { duplicateNote } from "../../platform/api/note-api";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import {
@@ -79,6 +80,9 @@ export type DockedSideCardsViewProps = {
   onPlaceNoteElsewhere?: (noteId: string) => void;
   onCreateMindmapFromHighlights?: (input: SourceHighlightsMindmapInput) => void;
   onFocusNote?: (noteId: string) => void;
+  /** Per Card, on the active board; absent when no board is open. */
+  connectedObjects?: ReadonlyMap<string, readonly ConnectedObject[]>;
+  onFocusElement?: (elementId: string) => void;
   onOpenCardPage?: (noteId: string) => void;
   onOpenNoteInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onFilterByTag?: (tagId: string) => void;
@@ -235,6 +239,8 @@ export function DockedSideCardsView({
   onPlaceNoteElsewhere,
   onCreateMindmapFromHighlights,
   onFocusNote,
+  connectedObjects,
+  onFocusElement,
   onOpenCardPage,
   onOpenNoteInSideCards,
   onFilterByTag,
@@ -841,6 +847,8 @@ export function DockedSideCardsView({
               active={true}
               currentWorkspaceId={activeWorkspaceId}
               onFocusNote={onFocusNote}
+              connectedObjects={connectedObjects ? connectedObjects.get(noteId) ?? [] : undefined}
+              onFocusElement={onFocusElement}
               onOpenNoteInSideCards={onOpenNoteInSideCards}
               onPlaceNote={onPlaceNote ?? onPlaceNoteElsewhere}
               onFilterByTag={onFilterByTag ? (tag) => onFilterByTag(tag.id) : undefined}

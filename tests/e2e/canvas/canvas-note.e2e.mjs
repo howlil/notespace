@@ -1368,7 +1368,7 @@ test("Section turned into a sub-workspace keeps inner connections and re-attache
   }
 });
 
-test("critical: a Card lists its connected objects apart from backlinks and follows them", { timeout: 180_000 }, async () => {
+test("a Card lists its connected objects apart from backlinks and follows them", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Neighbors ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
@@ -1409,6 +1409,73 @@ test("critical: a Card lists its connected objects apart from backlinks and foll
     await containsText(connected, "From");
     await click(`${connected} button`);
     await containsText(connected, "Beta card");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});
+
+test("connections remap on duplicate, reconnect with their identity and keep a bend", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Connection Editing ${Date.now()}`);
+  try {
+    await openWorkspace(workspace.id);
+    const surface = await visualBox(".excalidraw__canvas.interactive");
+    const origin = { x: surface.x + 220, y: surface.y + 200 };
+    const at = (x, y) => ({ x: origin.x + x, y: origin.y + y });
+    await drawShape(origin, 0, 0);
+    await drawShape(origin, 300, 0);
+    await drawShape(origin, 300, 220);
+    await drawConnection(origin, [110, 40], [310, 40]);
+    await labelSelectedConnection("kept");
+    await press("Escape");
+    const arrows = async () => (await liveElements(workspace.id)).filter((candidate) => candidate.type === "arrow");
+    await waitFor(async () => (await arrows())[0]?.customData?.notespaceConnectionLabel === "kept", "The labeled connection is stored");
+    const [original] = await arrows();
+    const shapes = (await liveElements(workspace.id)).filter((candidate) => candidate.type === "rectangle").sort((a, b) => a.x - b.x || a.y - b.y);
+    const [, second, third] = shapes;
+    const clickConnection = () => clickAt(at(180, 40).x, at(180, 40).y);
+
+    await drag(at(-60, -60), at(480, 130));
+    await press("Control+d");
+    await waitFor(async () => {
+      const copy = (await arrows()).find((candidate) => candidate.id !== original.id);
+      const known = new Set(shapes.map((shape) => shape.id));
+      return Boolean(copy?.startBinding && copy.endBinding)
+        && !known.has(copy.startBinding.elementId) && !known.has(copy.endBinding.elementId)
+        && copy.customData?.notespaceConnectionLabel === "kept";
+    }, "The duplicated connection joins the duplicated objects");
+    await press("Control+z");
+    await waitFor(async () => (await arrows()).length === 1, "One undo removes the duplicate");
+
+    const reconnected = (target, message) => waitFor(async () => {
+      const [arrow] = await arrows();
+      return arrow.id === original.id && arrow.endBinding?.elementId === target.id && arrow.customData?.notespaceConnectionLabel === "kept";
+    }, message);
+    await press("Escape");
+    await clickConnection();
+    await drag(at(310, 40), at(340, 260), 20);
+    await reconnected(third, "Dragging the end re-attaches the same connection");
+    await press("Control+z");
+    await reconnected(second, "Undo restores the previous end");
+
+    await press("Escape");
+    await clickConnection();
+    await drag(at(210, 40), at(210, 130), 20);
+    const bend = async (count, message) => waitFor(async () => (await arrows())[0].points.length === count, message);
+    await bend(3, "Dragging the middle adds a control point");
+    await press("Control+z");
+    await bend(2, "One undo removes the control point");
+    await press("Control+Shift+z");
+    await bend(3, "Redo restores it");
+    await waitSaved();
+    const bent = (await arrows())[0];
+    await press("Escape");
+    await clickAt(at(300, 78).x, at(300, 78).y);
+    await drag(at(300, 60), at(400, 60), 15);
+    await waitFor(async () => {
+      const [arrow] = await arrows();
+      return arrow.points.at(-1)[0] > bent.points.at(-1)[0] + 80
+        && Math.hypot(arrow.points[1][0] - bent.points[1][0], arrow.points[1][1] - bent.points[1][1]) < 1;
+    }, "Moving an end keeps the control point where it was put");
   } finally {
     await cleanupWorkspace(workspace.id);
   }

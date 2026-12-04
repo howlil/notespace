@@ -5,6 +5,7 @@ import {
   APIError,
   createWorkspace,
   deleteWorkspace,
+  fetchAllWorkspaces,
   listAllWorkspaces,
   listRootWorkspaces,
   moveWorkspaceParent,
@@ -117,12 +118,12 @@ export function useWorkspaceLibrary({
     const loader = view === "all"
       ? listAllWorkspaces({ limit: 50, snapshot: "start" })
       : listRootWorkspaces({ limit: 50, snapshot: "start" });
-    void Promise.all([loader, listAllWorkspaces({ limit: 100, snapshot: "start" })])
+    void Promise.all([loader, fetchAllWorkspaces(Number.POSITIVE_INFINITY)])
       .then(([nextPage, nextAll]) => {
         if (pageRequestGeneration.current !== generation) return;
         snapshotRef.current = nextPage.snapshot ? { view, token: nextPage.snapshot } : null;
         setPage(nextPage);
-        setAllWorkspaces(nextAll.items);
+        setAllWorkspaces(nextAll);
       })
       .catch((err) => {
         if (pageRequestGeneration.current !== generation) return;

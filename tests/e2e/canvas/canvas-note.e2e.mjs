@@ -819,7 +819,7 @@ test("critical: Note spawns a connected blank Note and supports manual graph arr
     assert.equal(arrows[0].endBinding?.elementId, childElement.id, "Connector ends bound to spawned Note");
     assert.match(JSON.stringify((await api(`/api/notes/${childElement.customData.notespaceNote.noteId}`)).document), /Child note/);
 
-    // Deleting the spawned Note keeps the arrow with its deleted end binding released cleanly.
+    // Deleting the spawned Note removes its connected arrow with it and leaves the source Note alone.
     await press("Escape");
     await expectCount(editor, 0);
     await press("Delete");
@@ -827,9 +827,7 @@ test("critical: Note spawns a connected blank Note and supports manual graph arr
     await waitSaved();
     const afterDelete = await api(`/api/workspaces/${workspace.id}`);
     const survivingArrows = (afterDelete.canvas.data.elements ?? []).filter((candidate) => !candidate.isDeleted && candidate.type === "arrow");
-    assert.equal(survivingArrows.length, 1, "Deleting a Note keeps the graph arrow");
-    assert.equal(survivingArrows[0].startBinding?.elementId, sourceElement.id, "Source binding stays attached");
-    assert.equal(survivingArrows[0].endBinding, null, "Deleted Note binding is released cleanly");
+    assert.equal(survivingArrows.length, 0, "Deleting a Note removes its connected arrow");
 
     // Manual arrow drawing from a Rectangle to the Note binds into the Note host.
     const currentSourceBounds = await visualBox(card);

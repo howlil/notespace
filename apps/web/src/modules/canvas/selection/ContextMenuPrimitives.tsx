@@ -126,7 +126,7 @@ export function SubmenuItem({
       >
         <span className="grid size-3.5 shrink-0 place-items-center text-muted [&_svg]:size-3.5">{icon}</span>
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {valueLabel && <span className="max-w-20 truncate text-[11px] text-muted">{valueLabel}</span>}
+        {valueLabel && <span className="max-w-20 truncate text-xs text-muted">{valueLabel}</span>}
         <ChevronRight className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
       </button>
       {open && (

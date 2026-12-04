@@ -1,10 +1,11 @@
-import { Code2, Network, StickyNote } from "lucide-react";
+import { CalendarDays, CalendarRange, Code2, CornerUpRight, FolderPlus, GitBranch, Network, Search, StickyNote, Upload } from "lucide-react";
 import type { MouseEvent, ReactNode, Ref } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { IconButton, MenuItem, cn } from "../../../shared/ui";
+import { hasActiveOverlay, isFocusedInCanvasSurface, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import { useAnchoredPanelDismiss } from "../../../shared/ui/overlays/anchored-panel";
 import { primaryToolGroups, supportedTools, ToolGlyph, controlGlyphClass, type ToolDefinition, type ToolGroupDefinition, type ToolbarTool } from "./canvas-tool-catalog";
 import { motionTransition } from "./CanvasChromeMenu";
@@ -155,7 +156,7 @@ function ToolGroupSlot({
               aria-label={`${group.label} tools`}
               onPointerDown={(event) => event.stopPropagation()}
             >
-              <header className="px-2 pt-0.5 pb-1"><span className="text-[10px] font-medium text-muted">{group.label}</span></header>
+              <header className="px-2 pt-0.5 pb-1"><span className="text-2xs font-medium text-muted">{group.label}</span></header>
               <div className="grid">
                 {tools.map((tool, index) => (
                   <CompactMenuTool
@@ -199,18 +200,29 @@ function CompactMenuTool({ api, tool, active, buttonRef, onClick }: { api: Excal
 export function CanvasToolRail(props: {
   api: ExcalidrawImperativeAPI | null;
   activeTool: AppState["activeTool"]["type"];
+  allowedTools?: ReadonlySet<ToolbarTool>;
   diagramAnchorRef: { current: HTMLDivElement | null };
   diagramOpen: boolean;
   onOverlayOpen: () => void;
   onDiagramToggle: () => void;
   onCoreToolSelect: () => void;
   onOpenToolSettings?: (type: ToolbarTool) => void;
-  onInsertCodeBlock: () => void;
-  onInsertNote: () => void;
-  diagramPanel: ReactNode;
+  onInsertCodeBlock?: () => void;
+  onInsertNote?: () => void;
+  onInsertJournal?: () => void;
+  onInsertCalendar?: () => void;
+  onInsertMindmap?: () => void;
+  onSearchWhiteboard?: () => void;
+  onUploadMedia?: () => void;
+  onCreateSubBoard?: () => void;
+  onInsertShortcut?: () => void;
+  diagramPanel?: ReactNode;
 }) {
-  const { api, activeTool, diagramAnchorRef, diagramOpen, onOverlayOpen, onDiagramToggle, onCoreToolSelect, onOpenToolSettings, onInsertCodeBlock, onInsertNote, diagramPanel } = props;
-  const availableTools = supportedTools(api);
+  const { api, activeTool, allowedTools, diagramAnchorRef, diagramOpen, onOverlayOpen, onDiagramToggle, onCoreToolSelect, onOpenToolSettings, onInsertCodeBlock, onInsertNote, onInsertJournal, onInsertCalendar, onInsertMindmap, onSearchWhiteboard, onUploadMedia, onCreateSubBoard, onInsertShortcut, diagramPanel } = props;
+  const supported = supportedTools(api);
+  const availableTools = allowedTools
+    ? new Set(Array.from(supported).filter((tool) => allowedTools.has(tool)))
+    : supported;
   const [openGroupId, setOpenGroupId] = useState<string | null>(null);
   const railRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -240,10 +252,11 @@ export function CanvasToolRail(props: {
   };
 
   useEffect(() => {
+    if (!diagramPanel) return;
     const openDiagramFromSlash = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || hasActiveOverlay()) return;
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target;
-      if (target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (!isFocusedInCanvasSurface(event.target) || isTextInputTarget(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       if (!diagramOpen) {
@@ -256,12 +269,12 @@ export function CanvasToolRail(props: {
     };
     document.addEventListener("keydown", openDiagramFromSlash, true);
     return () => document.removeEventListener("keydown", openDiagramFromSlash, true);
-  }, [diagramOpen, onDiagramToggle]);
+  }, [diagramOpen, diagramPanel, onDiagramToggle]);
 
   const [navigateGroup, ...drawingGroups] = primaryToolGroups;
 
   return (
-    <motion.div ref={railRef} initial={{ opacity: 1, x: -3 }} animate={{ opacity: 1, x: 0 }} transition={motionTransition} className="pointer-events-auto relative flex flex-col items-center gap-0.5 overflow-visible rounded-lg border border-line bg-surface p-1 [box-shadow:var(--shadow-float)]" role="toolbar" aria-label="Canvas tools" onPointerDown={(event) => event.stopPropagation()}>
+    <motion.div ref={railRef} initial={{ opacity: 1, x: -3 }} animate={{ opacity: 1, x: 0 }} transition={motionTransition} className="pointer-events-auto relative flex flex-col items-center gap-0.5 overflow-visible rounded-lg border border-line bg-surface p-1" role="toolbar" aria-label="Canvas tools" onPointerDown={(event) => event.stopPropagation()}>
       <div className="flex min-h-0 flex-col items-center gap-0.5 overflow-y-auto no-scrollbar">
         {navigateGroup && (
           <ToolGroupSlot
@@ -297,13 +310,43 @@ export function CanvasToolRail(props: {
             onOpenToolSettings={onOpenToolSettings}
           />
         ))}
-        <span className="my-0.5 h-px w-5 shrink-0 bg-line" aria-hidden="true" />
-        <ToolButton icon={<StickyNote className={controlGlyphClass} strokeWidth={1.5} />} label="Note" shortcut="N" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertNote(); }} />
-        <ToolButton icon={<Code2 className={controlGlyphClass} strokeWidth={1.5} />} label="Code block" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertCodeBlock(); }} />
-        <div ref={diagramAnchorRef} data-canvas-menu-trigger="true" className="group relative flex shrink-0">
-          <ToolButton icon={<Network className={controlGlyphClass} strokeWidth={1.5} />} label="Diagram" shortcut="/" active={diagramOpen} onClick={() => { setOpenGroupId(null); if (!diagramOpen) onOverlayOpen(); onDiagramToggle(); }} />
-          {diagramPanel}
-        </div>
+        {(onInsertNote || onUploadMedia || onInsertCodeBlock || diagramPanel) && (
+          <span className="my-0.5 h-px w-5 shrink-0 bg-line" aria-hidden="true" />
+        )}
+        {onInsertNote && (
+          <ToolButton icon={<StickyNote className={controlGlyphClass} strokeWidth={1.5} />} label="Note" shortcut="N" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertNote(); }} />
+        )}
+        {onInsertJournal && (
+          <ToolButton icon={<CalendarDays className={controlGlyphClass} strokeWidth={1.5} />} label="Today's Journal" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertJournal(); }} />
+        )}
+        {onInsertCalendar && (
+          <ToolButton icon={<CalendarRange className={controlGlyphClass} strokeWidth={1.5} />} label="Calendar" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertCalendar(); }} />
+        )}
+        {onInsertMindmap && (
+          <ToolButton toolType="mindmap" icon={<GitBranch className={controlGlyphClass} strokeWidth={1.5} />} label="Mindmap" shortcut="M" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertMindmap(); }} />
+        )}
+        {onSearchWhiteboard && (
+          <ToolButton toolType="search" icon={<Search className={controlGlyphClass} strokeWidth={1.5} />} label="Search this whiteboard" shortcut="⌘F" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onSearchWhiteboard(); }} />
+        )}
+        {onUploadMedia && (
+          <ToolButton icon={<Upload className={controlGlyphClass} strokeWidth={1.5} />} label="Upload files (⌘U)" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onUploadMedia(); }} />
+        )}
+        {onInsertCodeBlock && (
+          <ToolButton icon={<Code2 className={controlGlyphClass} strokeWidth={1.5} />} label="Code block" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertCodeBlock(); }} />
+        )}
+        {diagramPanel && (
+          <div ref={diagramAnchorRef} data-canvas-menu-trigger="true" className="group relative flex shrink-0">
+            <ToolButton icon={<Network className={controlGlyphClass} strokeWidth={1.5} />} label="Diagram" shortcut="/" active={diagramOpen} onClick={() => { setOpenGroupId(null); if (!diagramOpen) onOverlayOpen(); onDiagramToggle(); }} />
+            {diagramPanel}
+          </div>
+        )}
+        {(onCreateSubBoard || onInsertShortcut) && <span className="my-0.5 h-px w-5 shrink-0 bg-line" aria-hidden="true" />}
+        {onCreateSubBoard && (
+          <ToolButton toolType="subboard" icon={<FolderPlus className={controlGlyphClass} strokeWidth={1.5} />} label="+ Sub-board" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onCreateSubBoard(); }} />
+        )}
+        {onInsertShortcut && (
+          <ToolButton toolType="shortcut" icon={<CornerUpRight className={controlGlyphClass} strokeWidth={1.5} />} label="+ Shortcut" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertShortcut(); }} />
+        )}
       </div>
     </motion.div>
   );

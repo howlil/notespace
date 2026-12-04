@@ -3,6 +3,7 @@ package domain
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 type CanvasSnapshot struct {
@@ -47,6 +48,82 @@ type rawExcalidrawScene struct {
 	Elements []json.RawMessage          `json:"elements"`
 	AppState map[string]json.RawMessage `json:"appState"`
 	Files    map[string]json.RawMessage `json:"files"`
+	Mindmaps []json.RawMessage          `json:"notespaceMindmaps"`
+}
+
+type rawNativeMindmapNode struct {
+	ID string `json:"id"`
+}
+
+type rawNativeMindmap struct {
+	ID    string                 `json:"id"`
+	Nodes []rawNativeMindmapNode `json:"nodes"`
+}
+
+func isValidNonEmptyNativeMindmap(mm rawNativeMindmap) bool {
+	if strings.TrimSpace(mm.ID) == "" || len(mm.Nodes) == 0 {
+		return false
+	}
+	for _, node := range mm.Nodes {
+		if strings.TrimSpace(node.ID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAndCountNativeMindmaps(rawMindmaps []json.RawMessage) (int, error) {
+	if len(rawMindmaps) == 0 {
+		return 0, nil
+	}
+	seen := make(map[string]struct{}, len(rawMindmaps))
+	count := 0
+	for _, rawMindmap := range rawMindmaps {
+		var objectCheck map[string]json.RawMessage
+		if err := json.Unmarshal(rawMindmap, &objectCheck); err != nil || objectCheck == nil {
+			return 0, ErrWorkspaceInvalid
+		}
+		var mm rawNativeMindmap
+		if err := json.Unmarshal(rawMindmap, &mm); err != nil {
+			return 0, ErrWorkspaceInvalid
+		}
+		if !isValidNonEmptyNativeMindmap(mm) {
+			continue
+		}
+		id := strings.TrimSpace(mm.ID)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		count++
+	}
+	return count, nil
+}
+
+func countNativeMindmapsRaw(raw json.RawMessage) int {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0
+	}
+	var rawMindmaps []json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawMindmaps); err != nil || len(rawMindmaps) == 0 {
+		return 0
+	}
+	seen := make(map[string]struct{}, len(rawMindmaps))
+	count := 0
+	for _, rawMindmap := range rawMindmaps {
+		var mm rawNativeMindmap
+		if err := json.Unmarshal(rawMindmap, &mm); err != nil || !isValidNonEmptyNativeMindmap(mm) {
+			continue
+		}
+		id := strings.TrimSpace(mm.ID)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		count++
+	}
+	return count
 }
 
 type rawExcalidrawElement struct {
@@ -113,6 +190,11 @@ func ParseScene(snapshot CanvasSnapshot) (ParsedScene, error) {
 			placements = append(placements, placement)
 		}
 	}
+	mindmapCount, err := validateAndCountNativeMindmaps(scene.Mindmaps)
+	if err != nil {
+		return ParsedScene{}, err
+	}
+	activeCount += mindmapCount
 	return ParsedScene{
 		snapshot:           snapshot,
 		activeElementCount: activeCount,
@@ -149,6 +231,7 @@ func (p ParsedScene) LiveInstanceIDs(noteID string) map[string]bool {
 func ParseSceneData(data json.RawMessage) (ParsedScene, error) {
 	var scene struct {
 		Elements []rawExcalidrawElement `json:"elements"`
+		Mindmaps json.RawMessage        `json:"notespaceMindmaps"`
 	}
 	if err := json.Unmarshal(data, &scene); err != nil {
 		return ParsedScene{}, ErrNoteInvalid
@@ -174,6 +257,7 @@ func ParseSceneData(data json.RawMessage) (ParsedScene, error) {
 			})
 		}
 	}
+	activeCount += countNativeMindmapsRaw(scene.Mindmaps)
 	return ParsedScene{
 		snapshot:           CanvasSnapshot{Format: "excalidraw", Version: 1, Data: data},
 		activeElementCount: activeCount,
@@ -197,7 +281,7 @@ func ScrubRetiredSnapshot(snapshot CanvasSnapshot) (CanvasSnapshot, bool, int, e
 	}
 	rawElements, ok := scene["elements"]
 	if !ok || bytes.Equal(bytes.TrimSpace(rawElements), []byte("null")) {
-		return snapshot, false, 0, nil
+		return snapshot, false, countNativeMindmapsRaw(scene["notespaceMindmaps"]), nil
 	}
 	var elements []json.RawMessage
 	if err := json.Unmarshal(rawElements, &elements); err != nil {
@@ -226,6 +310,7 @@ func ScrubRetiredSnapshot(snapshot CanvasSnapshot) (CanvasSnapshot, bool, int, e
 			elementCount++
 		}
 	}
+	elementCount += countNativeMindmapsRaw(scene["notespaceMindmaps"])
 	if !changed {
 		return snapshot, false, elementCount, nil
 	}

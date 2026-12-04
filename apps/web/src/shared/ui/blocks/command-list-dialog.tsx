@@ -31,6 +31,7 @@ export function CommandListDialog<T>({
   bodyHeader,
   renderItem,
   bodyClassName,
+  footer,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -50,7 +51,7 @@ export function CommandListDialog<T>({
   onRetry?: () => void;
   items: readonly T[];
   selectedIndex: number;
-  onSelect: (item: T) => void;
+  onSelect: (item: T, modifiers?: { ctrlOrMeta: boolean; alt: boolean }) => void;
   onSelectedIndexChange: (index: number) => void;
   emptyFallback?: ReactNode;
   listRole?: "listbox";
@@ -58,6 +59,7 @@ export function CommandListDialog<T>({
   bodyHeader?: ReactNode;
   renderItem: (item: T, state: { selected: boolean; index: number }) => ReactNode;
   bodyClassName?: string;
+  footer?: ReactNode;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -83,7 +85,12 @@ export function CommandListDialog<T>({
             } else if (event.key === "Enter" && items.length > 0) {
               event.preventDefault();
               const chosen = items[selectedIndex] ?? items[0];
-              if (chosen !== undefined) onSelect(chosen);
+              if (chosen !== undefined) {
+                onSelect(chosen, {
+                  ctrlOrMeta: event.ctrlKey || event.metaKey,
+                  alt: event.altKey,
+                });
+              }
             }
           }}
         />
@@ -105,6 +112,8 @@ export function CommandListDialog<T>({
             </div>
           </AsyncStateView>
         </div>
+
+        {footer}
       </DialogContent>
     </Dialog>
   );

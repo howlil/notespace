@@ -32,15 +32,15 @@ export function DialogContent({
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.12, ease: "easeOut" }}
-          className="fixed inset-0 z-[var(--z-dialog-overlay)] bg-black/35 backdrop-blur-[2px]"
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-[var(--z-dialog-overlay)] bg-black/30"
         />
       </DialogPrimitive.Overlay>
       <DialogPrimitive.Content asChild {...props}>
         <motion.div
           initial={{ opacity: 0, y: 8, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 0.16, ease: "easeOut" }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
           className={cn(
             "fixed left-1/2 top-1/2 z-[var(--z-dialog)] max-h-[calc(100dvh_-_24px)] -translate-x-1/2 -translate-y-1/2 overscroll-contain rounded-xl border border-line bg-surface text-ink no-scrollbar focus:outline-none max-[480px]:w-[calc(100vw_-_24px)]",
             dialogSizeClasses[size],

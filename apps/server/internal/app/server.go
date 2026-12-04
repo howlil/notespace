@@ -18,6 +18,7 @@ import (
 	"github.com/howlil/notespace/apps/server/internal/infra/eraser"
 	"github.com/howlil/notespace/apps/server/internal/infra/sqlite"
 	"github.com/howlil/notespace/apps/server/internal/infra/store"
+	"github.com/howlil/notespace/apps/server/internal/infra/transcript"
 )
 
 // RunSnapshotOnly executes the read-only desktop recovery backup worker without
@@ -48,8 +49,9 @@ func Run(cfg Config) error {
 	defer func() { _ = st.Close() }()
 
 	api := httpapi.WithSameOriginMutations(httpapi.New(httpapi.Dependencies{
-		Library: st,
-		Icons:   eraser.NewEraserSource(&http.Client{Timeout: 5 * time.Second}, eraser.DefaultOrigin),
+		Library:     st,
+		Icons:       eraser.NewEraserSource(&http.Client{Timeout: 5 * time.Second}, eraser.DefaultOrigin),
+		Transcripts: transcript.NewSource(&http.Client{Timeout: 5 * time.Minute}, transcript.DefaultYouTubeOrigin),
 	}))
 	api = httpapi.WithRequestObservability(api, func() httpapi.PoolStats {
 		stats := st.PoolStats()
@@ -107,8 +109,8 @@ func Run(cfg Config) error {
 		Addr:              actualAddress,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      2 * time.Minute,
+		ReadTimeout:       5 * time.Minute,
+		WriteTimeout:      5 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
 

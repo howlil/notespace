@@ -1,0 +1,2597 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  Columns3,
+  Copy,
+  Download,
+  ExternalLink,
+  Filter,
+  Kanban,
+  MapPin,
+  MoreHorizontal,
+  PanelLeft,
+  Pencil,
+  Plus,
+  Table2,
+  Tags,
+  Trash2,
+  X,
+} from "lucide-react";
+import type { WorkspaceSummary } from "../../entities/workspace";
+import {
+  KANBAN_NONE_COLUMN,
+  TAG_OPTION_COLORS,
+  TAG_PROPERTY_KINDS,
+  TagPropertyValueCell,
+  applyCardOrderToGroup,
+  buildTagTree,
+  collectTagDescendantIds,
+  computeUpdatedCardOrder,
+  formatPropertyDisplayValue,
+  groupCardsByKanbanColumn,
+  isKanbanGroupKind,
+  isValidTagParent,
+  kanbanColumnsForProperty,
+  kanbanOrderGroupKey,
+  kanbanValueAfterMove,
+  moveCardInOrder,
+  serializeTagTableCsv,
+  serializeTagTableExcelXml,
+  serializeTagTableTsv,
+  type CardPropertyValue,
+  type Note,
+  type NoteSummary,
+  type Tag,
+  type TagDatabase,
+  type TagFilterGroup,
+  type TagFilterOperator,
+  type TagProperty,
+  type TagPropertyKind,
+  type TagPropertyOption,
+  type TagSortRule,
+  type TagTreeNode,
+  type TagView,
+} from "../../modules/note-editor";
+import {
+  AsyncStateView,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  IconButton,
+  Input,
+  SearchInput,
+  cn,
+} from "../../shared/ui";
+import { useToast } from "../../shared/ui/feedback/toast-provider";
+import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
+import { openNoteInSideCards } from "../shell/right-dock-store";
+import { TabHistoryControls } from "../shell/TabHistoryControls";
+import { TagBulkActionBar } from "./TagBulkActionBar";
+import { TagTreeList, type TagRow } from "./TagTreeList";
+
+const TAG_DATABASE_PAGE_SIZE = 100;
+const FILTER_DEBOUNCE_MS = 300;
+
+type TagDatabaseQuery = {
+  limit?: number;
+  offset?: number;
+  includeDescendants?: boolean;
+  filter?: TagFilterGroup;
+  sort?: TagSortRule[];
+};
+
+type TagsPageProps = {
+  initialTagId?: string;
+  listTags: () => Promise<Tag[]>;
+  createTag: (name: string, parentId?: string | null) => Promise<Tag>;
+  renameTag: (tagId: string, name: string) => Promise<Tag>;
+  updateTag: (tagId: string, patch: { name?: string; parentId?: string | null }) => Promise<Tag>;
+  deleteTag: (tagId: string) => Promise<void>;
+  getTagDatabase: (tagId: string, options?: TagDatabaseQuery) => Promise<TagDatabase>;
+  batchUpdateNoteTags: (noteIds: string[], addTagIds: string[], removeTagIds: string[]) => Promise<void>;
+  batchUpdateTagPropertyValues: (
+    tagId: string,
+    input: { noteIds: string[]; propertyId: string; value: unknown },
+  ) => Promise<void>;
+  batchTrashNotes: (noteIds: string[]) => Promise<void>;
+  createTagProperty: (
+    tagId: string,
+    input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[] },
+  ) => Promise<TagProperty>;
+  updateTagProperty: (
+    tagId: string,
+    propId: string,
+    patch: { name?: string; kind?: TagPropertyKind; options?: TagPropertyOption[]; sortOrder?: number },
+  ) => Promise<TagProperty>;
+  deleteTagProperty: (tagId: string, propId: string) => Promise<void>;
+  createTagView: (
+    tagId: string,
+    input: { name: string; kind: "table" | "kanban"; groupByPropertyId?: string },
+  ) => Promise<TagView>;
+  updateTagView: (
+    tagId: string,
+    viewId: string,
+    patch: {
+      name?: string;
+      kind?: "table" | "kanban";
+      groupByPropertyId?: string;
+      filter?: TagFilterGroup;
+      sort?: TagSortRule[];
+      hiddenColumns?: string[];
+      cardOrder?: Record<string, string[]>;
+      sortOrder?: number;
+    },
+  ) => Promise<TagView>;
+  deleteTagView: (tagId: string, viewId: string) => Promise<void>;
+  putCardPropertyValue: (
+    noteId: string,
+    propId: string,
+    value: unknown,
+  ) => Promise<CardPropertyValue>;
+  createNoteWithTitle: (title: string) => Promise<Note>;
+  assignNoteTag: (noteId: string, tagId: string) => Promise<void>;
+  loadWorkspaces: () => Promise<WorkspaceSummary[]>;
+};
+
+type FilterOperatorOption = { value: TagFilterOperator; label: string };
+
+const NUMBER_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "=" },
+  { value: "is_not", label: "!=" },
+  { value: "gt", label: ">" },
+  { value: "lt", label: "<" },
+  { value: "is_empty", label: "Is empty" },
+  { value: "is_not_empty", label: "Is not empty" },
+];
+
+const CHECKBOX_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is_checked", label: "Is checked" },
+  { value: "is_unchecked", label: "Is unchecked" },
+];
+
+const DATE_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "=" },
+  { value: "lt", label: "Before" },
+  { value: "gt", label: "After" },
+  { value: "is_empty", label: "Is empty" },
+];
+
+const SELECT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "Is" },
+  { value: "is_not", label: "Is not" },
+  { value: "is_empty", label: "Is empty" },
+];
+
+const TEXT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "contains", label: "Contains" },
+  { value: "does_not_contain", label: "Not contains" },
+  { value: "is", label: "=" },
+  { value: "is_empty", label: "Is empty" },
+];
+
+function operatorsForField(
+  field: string,
+  propertiesById: ReadonlyMap<string, TagProperty>,
+): ReadonlyArray<FilterOperatorOption> {
+  if (field === "title") return TEXT_OPERATORS;
+  if (field === "created_at" || field === "updated_at") return DATE_OPERATORS;
+  const kind = propertiesById.get(field)?.kind;
+  switch (kind) {
+    case "number":
+      return NUMBER_OPERATORS;
+    case "checkbox":
+      return CHECKBOX_OPERATORS;
+    case "date":
+      return DATE_OPERATORS;
+    case "select":
+    case "multi_select":
+      return SELECT_OPERATORS;
+    case "text":
+    case "url":
+    case "email":
+    case "phone":
+    default:
+      return TEXT_OPERATORS;
+  }
+}
+
+function operatorNeedsValue(operator: TagFilterOperator): boolean {
+  return (
+    operator !== "is_empty"
+    && operator !== "is_not_empty"
+    && operator !== "is_checked"
+    && operator !== "is_unchecked"
+  );
+}
+
+function optionColorClasses(colorId: string): string {
+  const found = TAG_OPTION_COLORS.find((c) => c.id === colorId) ?? TAG_OPTION_COLORS[0];
+  return `${found.bg} ${found.text} border-line`;
+}
+
+function queryKeyOf(query: TagDatabaseQuery): string {
+  return JSON.stringify([query.includeDescendants ?? false, query.filter ?? null, query.sort ?? []]);
+}
+
+function downloadFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function TagsPage({
+  initialTagId,
+  listTags,
+  createTag,
+  renameTag,
+  updateTag,
+  deleteTag,
+  getTagDatabase,
+  batchUpdateNoteTags,
+  batchUpdateTagPropertyValues,
+  batchTrashNotes,
+  createTagProperty,
+  updateTagProperty,
+  deleteTagProperty,
+  createTagView,
+  updateTagView,
+  deleteTagView,
+  putCardPropertyValue,
+  createNoteWithTitle,
+  assignNoteTag,
+  loadWorkspaces,
+}: TagsPageProps) {
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [selectedTagId, setSelectedTagId] = useState<string | null>(initialTagId ?? null);
+  const [tagQuery, setTagQuery] = useState("");
+  const [newTagName, setNewTagName] = useState("");
+  const [creatingTag, setCreatingTag] = useState(false);
+
+  const [database, setDatabase] = useState<TagDatabase | null>(null);
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  const [loadingTags, setLoadingTags] = useState(true);
+  const [loadingDb, setLoadingDb] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [openMenu, setOpenMenu] = useState<
+    "filter" | "sort" | "columns" | "export" | "addView" | "addProp" | null
+  >(null);
+  const [mobileTagsOpen, setMobileTagsOpen] = useState(false);
+  const [editingViewId, setEditingViewId] = useState<string | null>(null);
+  const [editingViewName, setEditingViewName] = useState("");
+
+  const [newPropName, setNewPropName] = useState("");
+  const [newPropKind, setNewPropKind] = useState<TagPropertyKind>("text");
+  const [editingPropId, setEditingPropId] = useState<string | null>(null);
+  const [editingPropName, setEditingPropName] = useState("");
+
+  const [newCardTitle, setNewCardTitle] = useState("");
+  const [kanbanDraftByCol, setKanbanDraftByCol] = useState<Record<string, string>>({});
+  const [newOptionLabel, setNewOptionLabel] = useState("");
+  const [addingOption, setAddingOption] = useState(false);
+  const [openKanbanOptionId, setOpenKanbanOptionId] = useState<string | null>(null);
+  const [editingOptionId, setEditingOptionId] = useState<string | null>(null);
+  const [editingOptionLabel, setEditingOptionLabel] = useState("");
+  const [deletingKanbanOption, setDeletingKanbanOption] = useState<TagPropertyOption | null>(null);
+  const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
+  const [dragOverColId, setDragOverColId] = useState<string | null>(null);
+  const [draggingFromColId, setDraggingFromColId] = useState<string | null>(null);
+  const [collapsedTagIds, setCollapsedTagIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [includeSubtags, setIncludeSubtags] = useState(false);
+  const [selectedNoteIds, setSelectedNoteIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [refetching, setRefetching] = useState(false);
+  const [debouncedQuery, setDebouncedQuery] = useState<{
+    scope: string;
+    filter?: TagFilterGroup;
+    sort: TagSortRule[];
+  }>({ scope: "", sort: [] });
+  const appliedQueryRef = useRef<TagDatabaseQuery>({});
+  const loadSeqRef = useRef(0);
+  const loadedTagIdRef = useRef<string | null>(null);
+  const queryScopeRef = useRef("");
+  const [placingNote, setPlacingNote] = useState<{ id: string; title: string } | null>(null);
+  const [deletingTag, setDeletingTag] = useState<Tag | null>(null);
+  const [deletingProperty, setDeletingProperty] = useState<TagProperty | null>(null);
+
+  const [filterDraft, setFilterDraft] = useState<TagFilterGroup | null>(null);
+  const filterDebounceRef = useRef<number | null>(null);
+
+  const clearFilterDebounce = useCallback(() => {
+    if (filterDebounceRef.current !== null) {
+      window.clearTimeout(filterDebounceRef.current);
+      filterDebounceRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearFilterDebounce, [clearFilterDebounce]);
+
+  useEffect(() => {
+    clearFilterDebounce();
+    setFilterDraft(null);
+    setOpenKanbanOptionId(null);
+    setEditingOptionId(null);
+  }, [activeViewId, clearFilterDebounce, selectedTagId]);
+
+  useEffect(() => {
+    if (!openMenu && !openKanbanOptionId) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpenMenu(null);
+        setOpenKanbanOptionId(null);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-tag-popover-root]")) {
+        return;
+      }
+      setOpenMenu(null);
+      setOpenKanbanOptionId(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [openKanbanOptionId, openMenu]);
+
+  const refreshTags = useCallback(async (preferredId?: string | null) => {
+    setLoadingTags(true);
+    setError(null);
+    try {
+      const list = await listTags();
+      setTags(list);
+      setSelectedTagId((prev) => {
+        const candidate = preferredId ?? prev ?? initialTagId ?? null;
+        if (candidate && list.some((t) => t.id === candidate)) return candidate;
+        return list[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load tags");
+    } finally {
+      setLoadingTags(false);
+    }
+  }, [initialTagId, listTags]);
+
+  const refreshDatabase = useCallback(async (tagId: string, opts?: { fresh?: boolean }) => {
+    const fresh = opts?.fresh === true;
+    const seq = ++loadSeqRef.current;
+    if (fresh) {
+      appliedQueryRef.current = { includeDescendants: false };
+      setLoadingDb(true);
+      setError(null);
+    } else {
+      setRefetching(true);
+    }
+    try {
+      const db = await getTagDatabase(tagId, {
+        ...appliedQueryRef.current,
+        offset: 0,
+        limit: TAG_DATABASE_PAGE_SIZE,
+      });
+      if (seq !== loadSeqRef.current) return;
+      setDatabase((prev) => {
+        if (fresh || !prev || prev.tag.id !== db.tag.id) return db;
+        // Views are patched locally (filter, sort, card order); keep them authoritative.
+        return {
+          ...prev,
+          tag: db.tag,
+          properties: db.properties,
+          cards: db.cards,
+          values: db.values,
+          totalCards: db.totalCards,
+          hasMore: db.hasMore,
+        };
+      });
+      setActiveViewId((prev) => {
+        if (prev && db.views.some((v) => v.id === prev)) return prev;
+        return db.views[0]?.id ?? null;
+      });
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      const message = err instanceof Error ? err.message : "Failed to load tag database";
+      if (fresh) setError(message);
+      else showToast({ kind: "error", message });
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setLoadingDb(false);
+        setRefetching(false);
+      }
+    }
+  }, [getTagDatabase, showToast]);
+
+  const handleLoadMoreCards = useCallback(async () => {
+    if (!database || !database.hasMore || loadingMore) return;
+    const seq = loadSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const page = await getTagDatabase(database.tag.id, {
+        ...appliedQueryRef.current,
+        offset: database.cards.length,
+        limit: TAG_DATABASE_PAGE_SIZE,
+      });
+      if (seq !== loadSeqRef.current) return;
+      setDatabase((prev) => {
+        if (!prev || prev.tag.id !== database.tag.id) return prev;
+        const seenCards = new Set(prev.cards.map((c) => c.id));
+        const nextCards = [...prev.cards];
+        for (const card of page.cards) {
+          if (!seenCards.has(card.id)) {
+            seenCards.add(card.id);
+            nextCards.push(card);
+          }
+        }
+        const valueMap = new Map<string, CardPropertyValue>();
+        for (const val of prev.values) valueMap.set(`${val.noteId}:${val.propertyId}`, val);
+        for (const val of page.values) valueMap.set(`${val.noteId}:${val.propertyId}`, val);
+        return {
+          ...prev,
+          cards: nextCards,
+          values: Array.from(valueMap.values()),
+          totalCards: page.totalCards ?? prev.totalCards ?? nextCards.length,
+          hasMore: Boolean(page.hasMore),
+        };
+      });
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to load more cards",
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [database, getTagDatabase, loadingMore, showToast]);
+
+  useEffect(() => {
+    void refreshTags();
+  }, [refreshTags]);
+
+  useEffect(() => {
+    if (!selectedTagId) {
+      loadedTagIdRef.current = null;
+      setDatabase(null);
+      setActiveViewId(null);
+      return;
+    }
+    loadedTagIdRef.current = selectedTagId;
+    setIncludeSubtags(false);
+    setSelectedNoteIds(new Set());
+    void refreshDatabase(selectedTagId, { fresh: true });
+  }, [refreshDatabase, selectedTagId]);
+  const selectTag = (tagId: string) => {
+    setSelectedTagId(tagId);
+    setOpenMenu(null);
+    setOpenKanbanOptionId(null);
+    setMobileTagsOpen(false);
+    void navigate({ to: "/tags" as "/", search: { tagId } as Record<string, unknown> });
+  };
+
+  const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+
+  const tagPathById = useMemo(() => {
+    const map = new Map<string, string>();
+    const walk = (nodes: TagTreeNode[], prefix: string) => {
+      for (const node of nodes) {
+        const path = prefix ? `${prefix} / ${node.tag.name}` : node.tag.name;
+        map.set(node.tag.id, path);
+        walk(node.children, path);
+      }
+    };
+    walk(tagTree, "");
+    return map;
+  }, [tagTree]);
+
+  const visibleTagRows = useMemo(() => {
+    const q = tagQuery.trim().toLowerCase();
+    const rows: TagRow[] = [];
+    const matches = (node: TagTreeNode): boolean =>
+      node.tag.name.toLowerCase().includes(q) || node.children.some(matches);
+    const walk = (nodes: TagTreeNode[]) => {
+      for (const node of nodes) {
+        if (q && !matches(node)) continue;
+        const hasChildren = node.children.length > 0;
+        const expanded = q ? true : !collapsedTagIds.has(node.tag.id);
+        rows.push({ tag: node.tag, depth: node.depth, hasChildren, expanded });
+        if (hasChildren && expanded) walk(node.children);
+      }
+    };
+    walk(tagTree);
+    return rows;
+  }, [collapsedTagIds, tagQuery, tagTree]);
+
+  const selectedTagHasSubtags = useMemo(
+    () => (selectedTagId ? collectTagDescendantIds(tags, selectedTagId).length > 0 : false),
+    [selectedTagId, tags],
+  );
+
+  const moveTargetsFor = useCallback(
+    (tag: Tag) =>
+      tags
+        .filter((t) => t.id !== tag.parentId && isValidTagParent(tags, tag.id, t.id))
+        .map((t) => ({ id: t.id, label: tagPathById.get(t.id) ?? t.name }))
+        .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" })),
+    [tagPathById, tags],
+  );
+
+  const tagOptions = useMemo(
+    () => tags.map((t) => ({ id: t.id, label: tagPathById.get(t.id) ?? t.name })),
+    [tagPathById, tags],
+  );
+
+  const activeView = useMemo(() => {
+    if (!database) return null;
+    return database.views.find((v) => v.id === activeViewId) ?? database.views[0] ?? null;
+  }, [activeViewId, database]);
+
+  const propertiesById = useMemo(() => {
+    const map = new Map<string, TagProperty>();
+    for (const p of database?.properties ?? []) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [database]);
+
+  const cardTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of database?.cards ?? []) {
+      map.set(c.id, c.label || "Untitled");
+    }
+    return map;
+  }, [database]);
+
+  const valuesByCardId = useMemo(() => {
+    const outer = new Map<string, Map<string, unknown>>();
+    if (!database) return outer;
+    for (const row of database.values) {
+      let inner = outer.get(row.noteId);
+      if (!inner) {
+        inner = new Map<string, unknown>();
+        outer.set(row.noteId, inner);
+      }
+      inner.set(row.propertyId, row.value);
+    }
+    return outer;
+  }, [database]);
+
+  const visibleProperties = useMemo(() => {
+    if (!database) return [];
+    const hiddenSet = new Set(activeView?.hiddenColumns ?? []);
+    return database.properties.filter((p) => !hiddenSet.has(p.id));
+  }, [activeView, database]);
+
+  const groupableProperties = useMemo(
+    () => (database?.properties ?? []).filter((p) => isKanbanGroupKind(p.kind)),
+    [database],
+  );
+
+  const kanbanGroupProperty = useMemo(() => {
+    if (!database) return null;
+    if (activeView?.groupByPropertyId) {
+      const found = groupableProperties.find((p) => p.id === activeView.groupByPropertyId);
+      if (found) return found;
+    }
+    return groupableProperties[0] ?? null;
+  }, [activeView, database, groupableProperties]);
+
+  const effectiveFilter = useMemo<TagFilterGroup>(
+    () => filterDraft ?? activeView?.filter ?? { conjunction: "and", rules: [] },
+    [activeView?.filter, filterDraft],
+  );
+
+  // Rules still awaiting a value are not sent to the server (they would only produce 400s).
+  const serverQueryFilter = useMemo<TagFilterGroup | undefined>(() => {
+    const rules = effectiveFilter.rules.filter(
+      (r) => !operatorNeedsValue(r.operator) || (r.value ?? "").trim() !== "",
+    );
+    return rules.length > 0 ? { conjunction: effectiveFilter.conjunction, rules } : undefined;
+  }, [effectiveFilter]);
+
+  const dbTagId = database?.tag.id ?? null;
+  const activeViewKey = activeView?.id ?? null;
+  const activeViewSort = activeView?.sort;
+  const queryScope = dbTagId && activeViewKey ? `${dbTagId}:${activeViewKey}` : "";
+
+  // Debounce filter/sort edits; switching tag/view applies immediately.
+  useEffect(() => {
+    if (!queryScope) return undefined;
+    const next = { scope: queryScope, filter: serverQueryFilter, sort: activeViewSort ?? [] };
+    if (queryScopeRef.current !== queryScope) {
+      queryScopeRef.current = queryScope;
+      setDebouncedQuery(next);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(next), FILTER_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeViewSort, queryScope, serverQueryFilter]);
+
+  // Server-side filter/sort/descendants: refetch the first page when the effective query changes.
+  useEffect(() => {
+    if (!selectedTagId || dbTagId !== selectedTagId || loadedTagIdRef.current !== selectedTagId) return;
+    if (!queryScope || debouncedQuery.scope !== queryScope) return;
+    const next: TagDatabaseQuery = {
+      includeDescendants: includeSubtags,
+      filter: debouncedQuery.filter,
+      sort: debouncedQuery.sort,
+    };
+    if (queryKeyOf(next) === queryKeyOf(appliedQueryRef.current)) return;
+    appliedQueryRef.current = next;
+    void refreshDatabase(selectedTagId);
+  }, [dbTagId, debouncedQuery, includeSubtags, queryScope, refreshDatabase, selectedTagId]);
+
+  // The server already filtered and sorted the full set; the page renders it as-is.
+  const displayedCards = useMemo(() => database?.cards ?? [], [database]);
+
+  const hasActiveSort = (activeView?.sort?.length ?? 0) > 0;
+
+  const kanbanColumns = useMemo(
+    () => (kanbanGroupProperty ? kanbanColumnsForProperty(kanbanGroupProperty) : []),
+    [kanbanGroupProperty],
+  );
+
+  const kanbanColumnCards = useMemo(() => {
+    const result = new Map<string, NoteSummary[]>();
+    if (!kanbanGroupProperty) return result;
+    const grouped = groupCardsByKanbanColumn(
+      displayedCards,
+      kanbanGroupProperty,
+      valuesByCardId,
+      kanbanGroupProperty.id,
+    );
+    for (const [columnId, cards] of grouped) {
+      result.set(
+        columnId,
+        hasActiveSort
+          ? cards
+          : applyCardOrderToGroup(
+              cards,
+              activeView?.cardOrder?.[kanbanOrderGroupKey(kanbanGroupProperty.id, columnId)],
+            ),
+      );
+    }
+    return result;
+  }, [activeView?.cardOrder, displayedCards, hasActiveSort, kanbanGroupProperty, valuesByCardId]);
+
+  // Drop selections for cards that are no longer loaded (filter change, trash, untag).
+  useEffect(() => {
+    setSelectedNoteIds((prev) => {
+      if (prev.size === 0) return prev;
+      const loaded = new Set(displayedCards.map((c) => c.id));
+      const next = new Set([...prev].filter((id) => loaded.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [displayedCards]);
+  const handleCreateTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newTagName.trim().replace(/^#/, "");
+    if (!trimmed) return;
+    setCreatingTag(true);
+    try {
+      const created = await createTag(trimmed);
+      setNewTagName("");
+      await refreshTags(created.id);
+      selectTag(created.id);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to create tag",
+      });
+    } finally {
+      setCreatingTag(false);
+    }
+  };
+
+  const handleCreateSubtag = async (parentId: string, name: string) => {
+    setCreatingTag(true);
+    try {
+      const created = await createTag(name, parentId);
+      setCollapsedTagIds((prev) => {
+        const next = new Set(prev);
+        next.delete(parentId);
+        return next;
+      });
+      await refreshTags(created.id);
+      selectTag(created.id);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to create subtag",
+      });
+    } finally {
+      setCreatingTag(false);
+    }
+  };
+
+  const toggleTagCollapsed = (tagId: string) => {
+    setCollapsedTagIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(tagId)) next.delete(tagId);
+      else next.add(tagId);
+      return next;
+    });
+  };
+
+  const handleMoveTag = async (tag: Tag, parentId: string | null) => {
+    if ((tag.parentId ?? null) === parentId) return;
+    if (!isValidTagParent(tags, tag.id, parentId)) {
+      showToast({ kind: "error", message: "A tag cannot be moved under itself or its own subtags." });
+      return;
+    }
+    try {
+      const saved = await updateTag(tag.id, { parentId });
+      const updated: Tag = { ...saved, parentId: saved.parentId ?? null };
+      setTags((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setDatabase((prev) => (prev && prev.tag.id === updated.id ? { ...prev, tag: updated } : prev));
+      if (parentId) {
+        setCollapsedTagIds((prev) => {
+          const next = new Set(prev);
+          next.delete(parentId);
+          return next;
+        });
+      }
+      if (includeSubtags && selectedTagId) void refreshDatabase(selectedTagId);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to move tag",
+      });
+    }
+  };
+
+  const handleRenameTag = async (tagId: string, name: string) => {
+    try {
+      const updated = await renameTag(tagId, name);
+      setTags((prev) => prev.map((t) => (t.id === tagId ? updated : t)));
+      if (database && database.tag.id === tagId) {
+        setDatabase({ ...database, tag: updated });
+      }
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to rename tag",
+      });
+    }
+  };
+
+  const handleConfirmDeleteTag = async () => {
+    if (!deletingTag) return;
+    const tag = deletingTag;
+    setDeletingTag(null);
+    try {
+      await deleteTag(tag.id);
+      const remaining = tags.filter((t) => t.id !== tag.id);
+      setTags(remaining);
+      if (selectedTagId === tag.id) {
+        const nextId = remaining[0]?.id ?? null;
+        setSelectedTagId(nextId);
+        void navigate({
+          to: "/tags" as "/",
+          search: (nextId ? { tagId: nextId } : {}) as Record<string, unknown>,
+        });
+      }
+      showToast({ kind: "success", message: `Deleted #${tag.name}` });
+      // Resync: the server decides how a deleted parent's subtags are re-parented.
+      void listTags().then(setTags).catch(() => undefined);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to delete tag",
+      });
+    }
+  };
+
+  const patchViewById = async (
+    targetTagId: string,
+    targetViewId: string,
+    patch: Partial<{
+      name: string;
+      kind: "table" | "kanban";
+      groupByPropertyId: string;
+      filter: TagFilterGroup;
+      sort: TagSortRule[];
+      hiddenColumns: string[];
+      cardOrder: Record<string, string[]>;
+      sortOrder: number;
+    }>,
+  ) => {
+    try {
+      const updated = await updateTagView(targetTagId, targetViewId, patch);
+      setDatabase((prev) =>
+        prev && prev.tag.id === targetTagId
+          ? { ...prev, views: prev.views.map((v) => (v.id === updated.id ? updated : v)) }
+          : prev,
+      );
+      if (patch.filter !== undefined) {
+        setFilterDraft((current) => (current === patch.filter ? null : current));
+      }
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to update view",
+      });
+    }
+  };
+
+  const patchActiveView = async (
+    patch: Partial<{
+      name: string;
+      kind: "table" | "kanban";
+      groupByPropertyId: string;
+      filter: TagFilterGroup;
+      sort: TagSortRule[];
+      hiddenColumns: string[];
+      cardOrder: Record<string, string[]>;
+      sortOrder: number;
+    }>,
+  ) => {
+    if (!database || !activeView) return;
+    if (patch.filter !== undefined) {
+      clearFilterDebounce();
+      setFilterDraft(patch.filter);
+    }
+    await patchViewById(database.tag.id, activeView.id, patch);
+  };
+
+  const scheduleFilterPatch = (nextFilter: TagFilterGroup) => {
+    if (!database || !activeView) return;
+    const targetTagId = database.tag.id;
+    const targetViewId = activeView.id;
+    setFilterDraft(nextFilter);
+    clearFilterDebounce();
+    filterDebounceRef.current = window.setTimeout(() => {
+      filterDebounceRef.current = null;
+      void patchViewById(targetTagId, targetViewId, { filter: nextFilter });
+    }, FILTER_DEBOUNCE_MS);
+  };
+
+  const handleCreateView = async (kind: "table" | "kanban") => {
+    if (!database) return;
+    setOpenMenu(null);
+    const name = kind === "kanban" ? "Kanban" : "Table";
+    try {
+      const created = await createTagView(database.tag.id, {
+        name,
+        kind,
+        groupByPropertyId: kind === "kanban" ? groupableProperties[0]?.id : undefined,
+      });
+      setDatabase((prev) => (prev ? { ...prev, views: [...prev.views, created] } : prev));
+      setActiveViewId(created.id);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to create view",
+      });
+    }
+  };
+
+  const handleDeleteView = async (view: TagView) => {
+    if (!database || database.views.length <= 1) return;
+    try {
+      await deleteTagView(database.tag.id, view.id);
+      const nextViews = database.views.filter((v) => v.id !== view.id);
+      setDatabase({ ...database, views: nextViews });
+      if (activeViewId === view.id) {
+        setActiveViewId(nextViews[0]?.id ?? null);
+      }
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to delete view",
+      });
+    }
+  };
+
+  const handleCreateProperty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!database) return;
+    const trimmed = newPropName.trim();
+    if (!trimmed) return;
+    try {
+      const defaultOptions: TagPropertyOption[] =
+        newPropKind === "select" || newPropKind === "multi_select"
+          ? [
+              { id: "opt_1", label: "To Do", color: "neutral" },
+              { id: "opt_2", label: "In Progress", color: "blue" },
+              { id: "opt_3", label: "Done", color: "green" },
+            ]
+          : [];
+      const created = await createTagProperty(database.tag.id, {
+        name: trimmed,
+        kind: newPropKind,
+        options: defaultOptions,
+      });
+      setDatabase((prev) =>
+        prev ? { ...prev, properties: [...prev.properties, created] } : prev,
+      );
+      setNewPropName("");
+      setOpenMenu(null);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to add property",
+      });
+    }
+  };
+
+  const handleRenameProperty = async (prop: TagProperty) => {
+    if (!database) return;
+    const trimmed = editingPropName.trim();
+    setEditingPropId(null);
+    if (!trimmed || trimmed === prop.name) return;
+    try {
+      const updated = await updateTagProperty(database.tag.id, prop.id, { name: trimmed });
+      setDatabase((prev) =>
+        prev
+          ? { ...prev, properties: prev.properties.map((p) => (p.id === prop.id ? updated : p)) }
+          : prev,
+      );
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to rename property",
+      });
+    }
+  };
+
+  const handleConfirmDeleteProperty = async () => {
+    if (!database || !deletingProperty) return;
+    const prop = deletingProperty;
+    setDeletingProperty(null);
+    try {
+      await deleteTagProperty(database.tag.id, prop.id);
+      setDatabase((prev) =>
+        prev
+          ? {
+              ...prev,
+              properties: prev.properties.filter((p) => p.id !== prop.id),
+              values: prev.values.filter((v) => v.propertyId !== prop.id),
+            }
+          : prev,
+      );
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to delete property",
+      });
+    }
+  };
+
+  const handleChangePropertyValue = async (
+    noteId: string,
+    propertyId: string,
+    value: unknown,
+  ) => {
+    if (!database) return;
+    try {
+      const saved = await putCardPropertyValue(noteId, propertyId, value);
+      setDatabase((prev) => {
+        if (!prev) return prev;
+        const idx = prev.values.findIndex(
+          (v) => v.noteId === noteId && v.propertyId === propertyId,
+        );
+        const nextValues =
+          idx >= 0
+            ? prev.values.map((v, i) => (i === idx ? saved : v))
+            : [...prev.values, saved];
+        return { ...prev, values: nextValues };
+      });
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to save property value",
+      });
+    }
+  };
+
+  const handleUpdatePropertyOptions = async (prop: TagProperty, options: TagPropertyOption[]) => {
+    if (!database) return;
+    try {
+      const updated = await updateTagProperty(database.tag.id, prop.id, { options });
+      setDatabase((prev) =>
+        prev
+          ? { ...prev, properties: prev.properties.map((p) => (p.id === prop.id ? updated : p)) }
+          : prev,
+      );
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to update options",
+      });
+    }
+  };
+
+  const handleCreateCardInTag = async (
+    titleInput: string,
+    initialProp?: { propertyId: string; value: unknown },
+  ) => {
+    if (!database) return;
+    const title = titleInput.trim() || "Untitled";
+    try {
+      const created = await createNoteWithTitle(title);
+      await assignNoteTag(created.id, database.tag.id);
+      if (initialProp && initialProp.value !== null && initialProp.value !== "") {
+        await putCardPropertyValue(created.id, initialProp.propertyId, initialProp.value);
+      }
+      await refreshDatabase(database.tag.id);
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to create card",
+      });
+    }
+  };
+
+  const handleAddKanbanOption = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kanbanGroupProperty) return;
+    const label = newOptionLabel.trim();
+    if (!label) return;
+    const nextColor =
+      TAG_OPTION_COLORS[kanbanGroupProperty.options.length % TAG_OPTION_COLORS.length]?.id ??
+      "neutral";
+    const nextOption: TagPropertyOption = {
+      id: `opt_${Date.now().toString(36)}`,
+      label,
+      color: nextColor,
+    };
+    await handleUpdatePropertyOptions(kanbanGroupProperty, [
+      ...kanbanGroupProperty.options,
+      nextOption,
+    ]);
+    setNewOptionLabel("");
+    setAddingOption(false);
+  };
+
+  const handleRenameKanbanOption = async (option: TagPropertyOption, nextLabelRaw: string) => {
+    setEditingOptionId(null);
+    if (!kanbanGroupProperty) return;
+    const trimmed = nextLabelRaw.trim();
+    if (!trimmed || trimmed === option.label) return;
+    await handleUpdatePropertyOptions(
+      kanbanGroupProperty,
+      kanbanGroupProperty.options.map((opt) =>
+        opt.id === option.id ? { ...opt, label: trimmed } : opt,
+      ),
+    );
+  };
+
+  const handleRecolorKanbanOption = async (option: TagPropertyOption, nextColor: string) => {
+    if (!kanbanGroupProperty || option.color === nextColor) return;
+    await handleUpdatePropertyOptions(
+      kanbanGroupProperty,
+      kanbanGroupProperty.options.map((opt) =>
+        opt.id === option.id ? { ...opt, color: nextColor } : opt,
+      ),
+    );
+  };
+
+  const handleMoveKanbanOption = async (optionId: string, delta: -1 | 1) => {
+    if (!kanbanGroupProperty) return;
+    const idx = kanbanGroupProperty.options.findIndex((opt) => opt.id === optionId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= kanbanGroupProperty.options.length) return;
+    const next = [...kanbanGroupProperty.options];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    await handleUpdatePropertyOptions(kanbanGroupProperty, next);
+    setOpenKanbanOptionId(null);
+  };
+
+  const handleConfirmDeleteKanbanOption = async () => {
+    if (!kanbanGroupProperty || !deletingKanbanOption) return;
+    const target = deletingKanbanOption;
+    setDeletingKanbanOption(null);
+    setOpenKanbanOptionId(null);
+    await handleUpdatePropertyOptions(
+      kanbanGroupProperty,
+      kanbanGroupProperty.options.filter((opt) => opt.id !== target.id),
+    );
+    if (!database) return;
+    for (const card of database.cards) {
+      const value = valuesByCardId.get(card.id)?.get(kanbanGroupProperty.id);
+      const holdsOption = Array.isArray(value) ? value.includes(target.id) : value === target.id;
+      if (!holdsOption) continue;
+      await handleChangePropertyValue(
+        card.id,
+        kanbanGroupProperty.id,
+        kanbanValueAfterMove(kanbanGroupProperty, value, target.id, KANBAN_NONE_COLUMN),
+      );
+    }
+  };
+
+  const handleMoveKanbanCard = async (
+    cardId: string,
+    fromColId: string,
+    targetColId: string,
+    insertBeforeCardId?: string,
+  ) => {
+    if (!database || !kanbanGroupProperty || !activeView) return;
+    const property = kanbanGroupProperty;
+
+    // Active sort rules win over manual order, so nothing is persisted while sorting.
+    if (!hasActiveSort) {
+      const groupKey = kanbanOrderGroupKey(property.id, targetColId);
+      const visibleIds = (kanbanColumnCards.get(targetColId) ?? []).map((c) => c.id);
+      const loadedIds = new Set(displayedCards.map((c) => c.id));
+      // Keep the saved positions of cards that are not loaded yet (pagination).
+      const unloadedIds = (activeView.cardOrder?.[groupKey] ?? []).filter((id) => !loadedIds.has(id));
+      const cardOrder = computeUpdatedCardOrder(activeView.cardOrder, groupKey, [
+        ...moveCardInOrder(visibleIds, cardId, insertBeforeCardId),
+        ...unloadedIds,
+      ]);
+      setDatabase((prev) =>
+        prev
+          ? { ...prev, views: prev.views.map((v) => (v.id === activeView.id ? { ...v, cardOrder } : v)) }
+          : prev,
+      );
+      void patchActiveView({ cardOrder });
+    }
+
+    if (fromColId !== targetColId) {
+      const current = valuesByCardId.get(cardId)?.get(property.id);
+      await handleChangePropertyValue(
+        cardId,
+        property.id,
+        kanbanValueAfterMove(property, current, fromColId, targetColId),
+      );
+    }
+  };
+
+  const dropKanbanCard = (e: React.DragEvent, targetColId: string, insertBeforeCardId?: string) => {
+    e.preventDefault();
+    setDragOverColId(null);
+    const droppedId = draggingCardId || e.dataTransfer.getData("text/plain");
+    const fromColId = draggingFromColId;
+    setDraggingCardId(null);
+    setDraggingFromColId(null);
+    if (!droppedId || !fromColId) return;
+    void handleMoveKanbanCard(droppedId, fromColId, targetColId, insertBeforeCardId);
+  };
+
+  const toggleCardSelected = (noteId: string) => {
+    setSelectedNoteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  };
+
+  const selectAllLoaded = () => setSelectedNoteIds(new Set(displayedCards.map((c) => c.id)));
+
+  const runBulk = async (action: (noteIds: string[]) => Promise<void>, successMessage: string) => {
+    if (!database || bulkBusy || selectedNoteIds.size === 0) return;
+    const noteIds = [...selectedNoteIds];
+    setBulkBusy(true);
+    try {
+      await action(noteIds);
+      showToast({ kind: "success", message: successMessage });
+      await refreshDatabase(database.tag.id);
+    } catch (err) {
+      showToast({ kind: "error", message: err instanceof Error ? err.message : "Bulk action failed" });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleOpenCard = (e: React.MouseEvent, card: NoteSummary) => {
+    if (e.altKey) {
+      e.preventDefault();
+      openNoteInSideCards(card.id, { focusDock: true });
+      return;
+    }
+    void navigate({ to: "/cards/$noteId", params: { noteId: card.id } });
+  };
+
+  const buildExportGrid = () => {
+    const headers = ["Title", ...visibleProperties.map((p) => p.name)];
+    const rows = displayedCards.map((card) => {
+      const cardValues = valuesByCardId.get(card.id);
+      return [
+        card.label || "Untitled",
+        ...visibleProperties.map((prop) =>
+          formatPropertyDisplayValue(prop, cardValues?.get(prop.id) ?? null, cardTitleById),
+        ),
+      ];
+    });
+    return { headers, rows };
+  };
+
+  const handleCopyTsv = async () => {
+    if (!database) return;
+    setOpenMenu(null);
+    const { headers, rows } = buildExportGrid();
+    const tsv = serializeTagTableTsv(headers, rows);
+    try {
+      await navigator.clipboard.writeText(tsv);
+      showToast({ kind: "success", message: "Copied table to clipboard" });
+    } catch {
+      showToast({ kind: "error", message: "Failed to copy table" });
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!database) return;
+    setOpenMenu(null);
+    const { headers, rows } = buildExportGrid();
+    const csv = serializeTagTableCsv(headers, rows);
+    downloadFile(`${database.tag.name}.csv`, csv, "text/csv;charset=utf-8");
+  };
+
+  const handleExportExcel = () => {
+    if (!database) return;
+    setOpenMenu(null);
+    const { headers, rows } = buildExportGrid();
+    const xml = serializeTagTableExcelXml(database.tag.name, headers, rows);
+    downloadFile(
+      `${database.tag.name}.xls`,
+      xml,
+      "application/vnd.ms-excel;charset=utf-8",
+    );
+  };
+
+  const activeFilterCount = effectiveFilter.rules.length;
+  const activeSortCount = activeView?.sort?.length ?? 0;
+  const totalCardCount = database ? (database.totalCards ?? database.cards.length) : 0;
+
+  return (
+    <div className="relative flex h-full min-h-0 bg-canvas text-ink">
+      {mobileTagsOpen && (
+        <button
+          type="button"
+          aria-label="Close tags sidebar"
+          onClick={() => setMobileTagsOpen(false)}
+          className="fixed inset-0 z-[var(--z-shell-backdrop)] hidden bg-black/30 max-[760px]:block"
+        />
+      )}
+
+      {/* Left Tag List Sidebar */}
+      <aside
+        className={cn(
+          "flex w-64 shrink-0 flex-col border-r border-line bg-surface",
+          mobileTagsOpen
+            ? "max-[760px]:absolute max-[760px]:inset-y-0 max-[760px]:left-0 max-[760px]:z-[var(--z-shell-overlay)]"
+            : "max-[760px]:hidden",
+        )}
+      >
+        <div
+          className="flex h-10 shrink-0 items-center justify-between border-b border-line px-3 max-[760px]:pl-11"
+          style={{ paddingLeft: "calc(12px + var(--desktop-top-left-inset, 0px))" }}
+        >
+          <div className="flex items-center gap-2">
+            <TabHistoryControls />
+            <h1 className="text-sm font-semibold text-ink">Tags</h1>
+          </div>
+          <span className="text-xs tabular-nums text-muted">{tags.length}</span>
+        </div>
+
+        <div className="space-y-2 border-b border-line p-2.5">
+          <SearchInput
+            value={tagQuery}
+            onChange={(value) => setTagQuery(value)}
+            placeholder="Filter tags..."
+            aria-label="Filter tags"
+          />
+          <form onSubmit={handleCreateTag} className="flex items-center gap-1.5">
+            <Input
+              value={newTagName}
+              onChange={(e) => setNewTagName(e.target.value)}
+              placeholder="New tag..."
+              className="h-7 text-xs"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              disabled={creatingTag || !newTagName.trim()}
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+            </Button>
+          </form>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-1.5 no-scrollbar">
+          {loadingTags ? (
+            <p className="px-2 py-3 text-xs text-muted">Loading tags...</p>
+          ) : visibleTagRows.length === 0 ? (
+            <p className="px-2 py-3 text-xs text-muted">No tags found.</p>
+          ) : (
+            <TagTreeList
+              rows={visibleTagRows}
+              selectedTagId={selectedTagId}
+              moveTargetsFor={moveTargetsFor}
+              onSelect={selectTag}
+              onToggle={toggleTagCollapsed}
+              onRename={(tagId, name) => void handleRenameTag(tagId, name)}
+              onCreateSubtag={(parentId, name) => void handleCreateSubtag(parentId, name)}
+              onMove={(tag, parentId) => void handleMoveTag(tag, parentId)}
+              onDelete={setDeletingTag}
+            />
+          )}
+        </div>
+      </aside>
+
+      {/* Main Tag Database Workspace */}
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {!selectedTagId ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <header
+              className="hidden h-10 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 max-[760px]:flex max-[760px]:pl-11"
+              style={{
+                paddingLeft: "calc(12px + var(--desktop-top-left-inset, 0px))",
+                paddingRight: "calc(12px + var(--desktop-top-right-inset, 0px))",
+              }}
+            >
+              <TabHistoryControls />
+              <Button type="button" size="xs" variant="secondary" onClick={() => setMobileTagsOpen(true)}>
+                <PanelLeft className="size-3.5" aria-hidden="true" />
+                <span>Tags ({tags.length})</span>
+              </Button>
+            </header>
+            <div className="flex flex-1 items-center justify-center p-8">
+              <EmptyState
+                icon={<Tags className="size-6" aria-hidden="true" />}
+                title="No tag selected"
+                message="Create or select a tag on the left to manage its cards, properties, and Table/Kanban views."
+              />
+            </div>
+          </div>
+        ) : (
+          <AsyncStateView
+            status={loadingDb && !database ? "loading" : error ? "error" : "ready"}
+            errorMessage={error ?? undefined}
+            empty={!database}
+            onRetry={() => void refreshDatabase(selectedTagId)}
+            emptyFallback={
+              <EmptyState
+                icon={<Tags className="size-6" aria-hidden="true" />}
+                title="Tag database unavailable"
+                message="Select another tag or try again."
+              />
+            }
+          >
+            {database && activeView ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                {/* Tag Header + View Tabs */}
+                <header
+                  className="border-b border-line bg-surface px-5 pt-3 pb-2 max-[760px]:pl-11"
+                  style={{ paddingRight: "calc(20px + var(--desktop-top-right-inset, 0px))" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div className="hidden items-center gap-1 max-[760px]:flex">
+                        <TabHistoryControls />
+                        <IconButton
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          aria-label="Toggle tags sidebar"
+                          onClick={() => setMobileTagsOpen((v) => !v)}
+                        >
+                          <PanelLeft className="size-3.5" aria-hidden="true" />
+                        </IconButton>
+                      </div>
+                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-tint text-accent">
+                        <Tags className="size-4" aria-hidden="true" />
+                      </span>
+                      <h2 className="truncate text-lg font-semibold text-ink">#{database.tag.name}</h2>
+                      <span className="shrink-0 rounded-full border border-line bg-canvas px-2 py-0.5 text-xs tabular-nums text-muted">
+                        {database.hasMore || displayedCards.length !== database.cards.length
+                          ? `${displayedCards.length} of ${totalCardCount} cards`
+                          : `${totalCardCount} ${totalCardCount === 1 ? "card" : "cards"}`}
+                      </span>
+                    </div>
+
+                    <div className="relative flex flex-wrap items-center gap-1.5">
+                      {selectedTagHasSubtags ? (
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted">
+                          <input
+                            type="checkbox"
+                            checked={includeSubtags}
+                            onChange={(e) => setIncludeSubtags(e.target.checked)}
+                            className="size-3.5 accent-accent"
+                          />
+                          <span>Include subtags</span>
+                        </label>
+                      ) : null}
+                      {refetching ? <span role="status" className="text-xs text-muted">Updating…</span> : null}
+                      {/* Filter Button & Popover */}
+                      <div className="relative" data-tag-popover-root="filter">
+                        <Button
+                          size="sm"
+                          variant={activeFilterCount > 0 ? "secondary" : "ghost"}
+                          onClick={() => setOpenMenu((m) => (m === "filter" ? null : "filter"))}
+                        >
+                          <Filter className="size-3.5" aria-hidden="true" />
+                          <span>Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+                        </Button>
+                        {openMenu === "filter" ? (
+                          <div className="absolute right-0 top-9 z-[var(--z-popover)] w-96 max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-surface p-3">
+                            <div className="mb-2 flex items-center justify-between">
+                              <div className="flex items-center gap-1.5 text-xs">
+                                <span className="text-muted">Match</span>
+                                <select
+                                  value={effectiveFilter.conjunction}
+                                  onChange={(e) =>
+                                    void patchActiveView({
+                                      filter: {
+                                        ...effectiveFilter,
+                                        conjunction: e.target.value as "and" | "or",
+                                      },
+                                    })
+                                  }
+                                  className="rounded-md border border-line bg-canvas px-1.5 py-0.5 text-xs text-ink"
+                                >
+                                  <option value="and">All (AND)</option>
+                                  <option value="or">Any (OR)</option>
+                                </select>
+                              </div>
+                              <IconButton size="sm" aria-label="Close filter" onClick={() => setOpenMenu(null)}>
+                                <X className="size-3.5" aria-hidden="true" />
+                              </IconButton>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {effectiveFilter.rules.map((rule, idx) => {
+                                const allowedOps = operatorsForField(rule.field, propertiesById);
+                                const selectedProp = propertiesById.get(rule.field);
+                                const activeOp = allowedOps.some((op) => op.value === rule.operator)
+                                  ? rule.operator
+                                  : allowedOps[0]?.value ?? "contains";
+                                return (
+                                  <div key={rule.id || `${rule.field}-${idx}`} className="flex items-center gap-1.5">
+                                    <select
+                                      value={rule.field}
+                                      onChange={(e) => {
+                                        const nextField = e.target.value;
+                                        const nextOps = operatorsForField(nextField, propertiesById);
+                                        const nextOp = nextOps.some((op) => op.value === rule.operator)
+                                          ? rule.operator
+                                          : nextOps[0]?.value ?? "contains";
+                                        const next = effectiveFilter.rules.map((r, i) =>
+                                          i === idx
+                                            ? {
+                                                ...r,
+                                                field: nextField,
+                                                operator: nextOp,
+                                                value: operatorNeedsValue(nextOp) ? (r.value ?? "") : "",
+                                              }
+                                            : r,
+                                        );
+                                        void patchActiveView({
+                                          filter: { ...effectiveFilter, rules: next },
+                                        });
+                                      }}
+                                      className="w-28 rounded-md border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
+                                    >
+                                      <option value="title">Title</option>
+                                      {database.properties.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <select
+                                      value={activeOp}
+                                      onChange={(e) => {
+                                        const nextOp = e.target.value as TagFilterOperator;
+                                        const next = effectiveFilter.rules.map((r, i) =>
+                                          i === idx
+                                            ? {
+                                                ...r,
+                                                operator: nextOp,
+                                                value: operatorNeedsValue(nextOp) ? (r.value ?? "") : "",
+                                              }
+                                            : r,
+                                        );
+                                        void patchActiveView({
+                                          filter: { ...effectiveFilter, rules: next },
+                                        });
+                                      }}
+                                      className="w-28 rounded-md border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
+                                    >
+                                      {allowedOps.map((op) => (
+                                        <option key={op.value} value={op.value}>
+                                          {op.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {operatorNeedsValue(activeOp) ? (
+                                      selectedProp?.kind === "select" && selectedProp.options.length > 0 ? (
+                                        <select
+                                          value={String(rule.value ?? "")}
+                                          onChange={(e) => {
+                                            const next = effectiveFilter.rules.map((r, i) =>
+                                              i === idx ? { ...r, value: e.target.value } : r,
+                                            );
+                                            void patchActiveView({
+                                              filter: { ...effectiveFilter, rules: next },
+                                            });
+                                          }}
+                                          className="h-7 flex-1 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink"
+                                        >
+                                          <option value="">Choose option…</option>
+                                          {selectedProp.options.map((opt) => (
+                                            <option key={opt.id} value={opt.id}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : (
+                                        <Input
+                                          type={
+                                            selectedProp?.kind === "date"
+                                              ? "date"
+                                              : selectedProp?.kind === "number"
+                                                ? "number"
+                                                : "text"
+                                          }
+                                          value={String(rule.value ?? "")}
+                                          onChange={(e) => {
+                                            const next = effectiveFilter.rules.map((r, i) =>
+                                              i === idx ? { ...r, value: e.target.value } : r,
+                                            );
+                                            scheduleFilterPatch({
+                                              ...effectiveFilter,
+                                              rules: next,
+                                            });
+                                          }}
+                                          placeholder="Value..."
+                                          className="h-7 flex-1 text-xs"
+                                        />
+                                      )
+                                    ) : (
+                                      <span className="flex-1" />
+                                    )}
+                                    <IconButton
+                                      size="sm"
+                                      aria-label="Remove filter rule"
+                                      onClick={() => {
+                                        const next = effectiveFilter.rules.filter((_, i) => i !== idx);
+                                        void patchActiveView({
+                                          filter: { ...effectiveFilter, rules: next },
+                                        });
+                                      }}
+                                    >
+                                      <X className="size-3" aria-hidden="true" />
+                                    </IconButton>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="mt-2 w-full justify-start"
+                              onClick={() => {
+                                const defaultField = database.properties[0]?.id ?? "title";
+                                const defaultOp =
+                                  operatorsForField(defaultField, propertiesById)[0]?.value ?? "contains";
+                                void patchActiveView({
+                                  filter: {
+                                    ...effectiveFilter,
+                                    rules: [
+                                      ...effectiveFilter.rules,
+                                      {
+                                        id: `flt_${Date.now().toString(36)}`,
+                                        field: defaultField,
+                                        operator: defaultOp,
+                                        value: "",
+                                      },
+                                    ],
+                                  },
+                                });
+                              }}
+                            >
+                              <Plus className="size-3.5" aria-hidden="true" />
+                              <span>Add filter</span>
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {/* Sort Button & Popover */}
+                      <div className="relative" data-tag-popover-root="sort">
+                        <Button
+                          size="sm"
+                          variant={activeSortCount > 0 ? "secondary" : "ghost"}
+                          onClick={() => setOpenMenu((m) => (m === "sort" ? null : "sort"))}
+                        >
+                          <ArrowUpDown className="size-3.5" aria-hidden="true" />
+                          <span>Sort{activeSortCount > 0 ? ` (${activeSortCount})` : ""}</span>
+                        </Button>
+                        {openMenu === "sort" ? (
+                          <div className="absolute right-0 top-9 z-[var(--z-popover)] w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-surface p-3">
+                            <div className="mb-2 flex items-center justify-between">
+                              <span className="text-xs font-medium text-ink">Sort rules</span>
+                              <IconButton size="sm" aria-label="Close sort" onClick={() => setOpenMenu(null)}>
+                                <X className="size-3.5" aria-hidden="true" />
+                              </IconButton>
+                            </div>
+                            <div className="space-y-1.5">
+                              {activeView.sort.map((rule, idx) => (
+                                <div key={rule.id || `${rule.field}-${idx}`} className="flex items-center gap-1.5">
+                                  <select
+                                    value={rule.field}
+                                    onChange={(e) => {
+                                      const next = activeView.sort.map((r, i) =>
+                                        i === idx ? { ...r, field: e.target.value } : r,
+                                      );
+                                      void patchActiveView({ sort: next });
+                                    }}
+                                    className="flex-1 rounded-md border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
+                                  >
+                                    <option value="title">Title</option>
+                                    <option value="updated_at">Updated at</option>
+                                    <option value="created_at">Created at</option>
+                                    {database.properties.map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      const next = activeView.sort.map((r, i) =>
+                                        i === idx
+                                          ? {
+                                              ...r,
+                                              direction:
+                                                r.direction === "asc"
+                                                  ? ("desc" as const)
+                                                  : ("asc" as const),
+                                            }
+                                          : r,
+                                      );
+                                      void patchActiveView({ sort: next });
+                                    }}
+                                  >
+                                    {rule.direction === "asc" ? (
+                                      <ArrowUp className="size-3" aria-hidden="true" />
+                                    ) : (
+                                      <ArrowDown className="size-3" aria-hidden="true" />
+                                    )}
+                                    <span>{rule.direction === "asc" ? "Asc" : "Desc"}</span>
+                                  </Button>
+                                  <IconButton
+                                    size="sm"
+                                    aria-label="Remove sort"
+                                    onClick={() =>
+                                      void patchActiveView({
+                                        sort: activeView.sort.filter((_, i) => i !== idx),
+                                      })
+                                    }
+                                  >
+                                    <X className="size-3" aria-hidden="true" />
+                                  </IconButton>
+                                </div>
+                              ))}
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="mt-2 w-full justify-start"
+                              onClick={() =>
+                                void patchActiveView({
+                                  sort: [
+                                    ...activeView.sort,
+                                    {
+                                      id: `srt_${Date.now().toString(36)}`,
+                                      field: "title",
+                                      direction: "asc",
+                                    },
+                                  ],
+                                })
+                              }
+                            >
+                              <Plus className="size-3.5" aria-hidden="true" />
+                              <span>Add sort</span>
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {/* Columns (Table) or Group by (Kanban) */}
+                      {activeView.kind === "table" ? (
+                        <div className="relative" data-tag-popover-root="columns">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setOpenMenu((m) => (m === "columns" ? null : "columns"))}
+                          >
+                            <Columns3 className="size-3.5" aria-hidden="true" />
+                            <span>Columns</span>
+                          </Button>
+                          {openMenu === "columns" ? (
+                            <div className="absolute right-0 top-9 z-[var(--z-popover)] w-56 rounded-lg border border-line bg-surface p-2.5">
+                              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-ink">
+                                <span>Visible columns</span>
+                                <IconButton size="sm" aria-label="Close columns" onClick={() => setOpenMenu(null)}>
+                                  <X className="size-3.5" aria-hidden="true" />
+                                </IconButton>
+                              </div>
+                              {database.properties.length === 0 ? (
+                                <p className="py-1 text-xs text-muted">No properties yet.</p>
+                              ) : (
+                                <ul className="space-y-1">
+                                  {database.properties.map((prop) => {
+                                    const hidden = activeView.hiddenColumns ?? [];
+                                    const checked = !hidden.includes(prop.id);
+                                    return (
+                                      <li key={prop.id}>
+                                        <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={() => {
+                                              const nextHidden = checked
+                                                ? [...hidden, prop.id]
+                                                : hidden.filter((id) => id !== prop.id);
+                                              void patchActiveView({ hiddenColumns: nextHidden });
+                                            }}
+                                          />
+                                          <span className="truncate">{prop.name}</span>
+                                        </label>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : groupableProperties.length > 0 ? (
+                        <label className="flex items-center gap-1.5 text-xs text-muted">
+                          <span>Group by</span>
+                          <select
+                            value={kanbanGroupProperty?.id ?? ""}
+                            onChange={(e) =>
+                              void patchActiveView({ groupByPropertyId: e.target.value })
+                            }
+                            className="rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
+                          >
+                            {groupableProperties.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : null}
+
+                      {/* Export / More Menu */}
+                      <div className="relative" data-tag-popover-root="export">
+                        <IconButton
+                          size="sm"
+                          aria-label="Export table options"
+                          onClick={() => setOpenMenu((m) => (m === "export" ? null : "export"))}
+                        >
+                          <MoreHorizontal className="size-4" aria-hidden="true" />
+                        </IconButton>
+                        {openMenu === "export" ? (
+                          <div className="absolute right-0 top-9 z-[var(--z-popover)] w-48 rounded-lg border border-line bg-surface p-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyTsv()}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                            >
+                              <Copy className="size-3.5 text-muted" aria-hidden="true" />
+                              <span>Copy table</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleExportCsv}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                            >
+                              <Download className="size-3.5 text-muted" aria-hidden="true" />
+                              <span>Export CSV</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleExportExcel}
+                              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                            >
+                              <Download className="size-3.5 text-muted" aria-hidden="true" />
+                              <span>Export Excel</span>
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* View Tabs Bar */}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {database.views.map((view) => {
+                      const isActive = view.id === activeView.id;
+                      const isRenaming = editingViewId === view.id;
+                      return isRenaming ? (
+                        <form
+                          key={view.id}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = editingViewName.trim();
+                            setEditingViewId(null);
+                            if (trimmed && trimmed !== view.name) {
+                              void updateTagView(database.tag.id, view.id, { name: trimmed }).then(
+                                (updated) => {
+                                  setDatabase((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          views: prev.views.map((v) =>
+                                            v.id === updated.id ? updated : v,
+                                          ),
+                                        }
+                                      : prev,
+                                  );
+                                },
+                              );
+                            }
+                          }}
+                        >
+                          <Input
+                            autoFocus
+                            value={editingViewName}
+                            onChange={(e) => setEditingViewName(e.target.value)}
+                            onBlur={() => setEditingViewId(null)}
+                            className="h-7 w-28 text-xs"
+                          />
+                        </form>
+                      ) : (
+                        <div
+                          key={view.id}
+                          className={cn(
+                            "group flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors",
+                            isActive
+                              ? "border-accent/40 bg-tint font-medium text-accent"
+                              : "border-transparent text-muted hover:bg-tint hover:text-ink",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActiveViewId(view.id)}
+                            onDoubleClick={() => {
+                              setEditingViewId(view.id);
+                              setEditingViewName(view.name);
+                            }}
+                            className="flex items-center gap-1.5"
+                          >
+                            {view.kind === "kanban" ? (
+                              <Kanban className="size-3.5" aria-hidden="true" />
+                            ) : (
+                              <Table2 className="size-3.5" aria-hidden="true" />
+                            )}
+                            <span>{view.name}</span>
+                          </button>
+                          {database.views.length > 1 ? (
+                            <button
+                              type="button"
+                              aria-label={`Delete view ${view.name}`}
+                              onClick={() => void handleDeleteView(view)}
+                              className="ml-0.5 rounded-md opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
+                            >
+                              <X className="size-3" aria-hidden="true" />
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+
+                    <div className="relative" data-tag-popover-root="addView">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setOpenMenu((m) => (m === "addView" ? null : "addView"))}
+                      >
+                        <Plus className="size-3.5" aria-hidden="true" />
+                        <span>View</span>
+                      </Button>
+                      {openMenu === "addView" ? (
+                        <div className="absolute left-0 top-8 z-[var(--z-popover)] w-40 rounded-lg border border-line bg-surface p-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCreateView("table")}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                          >
+                            <Table2 className="size-3.5 text-muted" aria-hidden="true" />
+                            <span>New Table</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCreateView("kanban")}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                          >
+                            <Kanban className="size-3.5 text-muted" aria-hidden="true" />
+                            <span>New Kanban</span>
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                </header>
+
+                {selectedNoteIds.size > 0 ? (
+                  <TagBulkActionBar
+                    selectedCount={selectedNoteIds.size}
+                    loadedCount={displayedCards.length}
+                    tagOptions={tagOptions}
+                    properties={database.properties}
+                    cardTitles={cardTitleById}
+                    busy={bulkBusy}
+                    onSelectAll={selectAllLoaded}
+                    onClear={() => setSelectedNoteIds(new Set())}
+                    onChangeTags={(add, remove) =>
+                      void runBulk(
+                        (noteIds) => batchUpdateNoteTags(noteIds, add, remove),
+                        add.length > 0 ? "Tag added" : "Tag removed",
+                      )
+                    }
+                    onSetProperty={(propertyId, value) =>
+                      void runBulk(
+                        (noteIds) => batchUpdateTagPropertyValues(database.tag.id, { noteIds, propertyId, value }),
+                        "Property updated",
+                      )
+                    }
+                    onTrash={() => void runBulk(batchTrashNotes, "Moved to Trash")}
+                  />
+                ) : null}
+
+                {/* Active View Body */}
+                {activeView.kind === "table" ? (
+                  <div className="min-h-0 flex-1 overflow-auto p-4">
+                    <div className="inline-block min-w-full rounded-lg border border-line bg-surface">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-line bg-canvas text-muted">
+                            <th className="min-w-56 border-r border-line px-3 py-2 font-medium">
+                              <label className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  aria-label="Select all loaded cards"
+                                  checked={displayedCards.length > 0 && selectedNoteIds.size === displayedCards.length}
+                                  onChange={(e) =>
+                                    e.target.checked ? selectAllLoaded() : setSelectedNoteIds(new Set())
+                                  }
+                                  className="size-3.5 accent-accent"
+                                />
+                                <span>Title</span>
+                              </label>
+                            </th>
+                            {visibleProperties.map((prop) => (
+                              <th
+                                key={prop.id}
+                                className="group min-w-40 border-r border-line px-3 py-2 font-medium"
+                              >
+                                {editingPropId === prop.id ? (
+                                  <form
+                                    onSubmit={(e) => {
+                                      e.preventDefault();
+                                      void handleRenameProperty(prop);
+                                    }}
+                                  >
+                                    <Input
+                                      autoFocus
+                                      value={editingPropName}
+                                      onChange={(e) => setEditingPropName(e.target.value)}
+                                      onBlur={() => void handleRenameProperty(prop)}
+                                      className="h-6 text-xs"
+                                    />
+                                  </form>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <button
+                                      type="button"
+                                      onDoubleClick={() => {
+                                        setEditingPropId(prop.id);
+                                        setEditingPropName(prop.name);
+                                      }}
+                                      className="truncate text-left font-medium text-ink"
+                                      title={`${prop.name} (${prop.kind})`}
+                                    >
+                                      {prop.name}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete property ${prop.name}`}
+                                      onClick={() => setDeletingProperty(prop)}
+                                      className="rounded-md opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
+                                    >
+                                      <Trash2 className="size-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                )}
+                              </th>
+                            ))}
+                            <th className="relative w-36 px-2 py-1.5" data-tag-popover-root="addProp">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setOpenMenu((m) => (m === "addProp" ? null : "addProp"))}
+                              >
+                                <Plus className="size-3.5" aria-hidden="true" />
+                                <span>Add property</span>
+                              </Button>
+                              {openMenu === "addProp" ? (
+                                <form
+                                  onSubmit={handleCreateProperty}
+                                  className="absolute right-0 top-9 z-[var(--z-popover)] w-60 space-y-2 rounded-lg border border-line bg-surface p-3 font-normal"
+                                >
+                                  <Input
+                                    autoFocus
+                                    value={newPropName}
+                                    onChange={(e) => setNewPropName(e.target.value)}
+                                    placeholder="Property name..."
+                                    className="h-7 text-xs"
+                                  />
+                                  <select
+                                    value={newPropKind}
+                                    onChange={(e) =>
+                                      setNewPropKind(e.target.value as TagPropertyKind)
+                                    }
+                                    className="w-full rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
+                                  >
+                                    {TAG_PROPERTY_KINDS.map((kind) => (
+                                      <option key={kind.kind} value={kind.kind}>
+                                        {kind.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <div className="flex justify-end gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => setOpenMenu(null)}
+                                    >
+                                      Cancel
+                                    </Button>
+                                    <Button
+                                      type="submit"
+                                      size="sm"
+                                      disabled={!newPropName.trim()}
+                                    >
+                                      Add
+                                    </Button>
+                                  </div>
+                                </form>
+                              ) : null}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {displayedCards.map((card) => (
+                            <tr
+                              key={card.id}
+                              className="border-b border-line transition-colors hover:bg-tint/40"
+                            >
+                              <td className="border-r border-line px-3 py-1.5">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Select ${card.label || "Untitled"}`}
+                                    checked={selectedNoteIds.has(card.id)}
+                                    onChange={() => toggleCardSelected(card.id)}
+                                    className="size-3.5 shrink-0 accent-accent"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleOpenCard(e, card)}
+                                    title="Click to open, Alt+Click to open in Side Panel"
+                                    className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:text-accent"
+                                  >
+                                    {card.label || "Untitled"}
+                                  </button>
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    <IconButton
+                                      size="sm"
+                                      aria-label={`Open ${card.label || "Untitled"} in side panel`}
+                                      onClick={() =>
+                                        openNoteInSideCards(card.id, { focusDock: true })
+                                      }
+                                    >
+                                      <ExternalLink className="size-3" aria-hidden="true" />
+                                    </IconButton>
+                                    <IconButton
+                                      size="sm"
+                                      aria-label={`Place ${card.label || "Untitled"} in workspace`}
+                                      onClick={() =>
+                                        setPlacingNote({
+                                          id: card.id,
+                                          title: card.label || "Untitled",
+                                        })
+                                      }
+                                    >
+                                      <MapPin className="size-3" aria-hidden="true" />
+                                    </IconButton>
+                                  </div>
+                                </div>
+                              </td>
+                              {visibleProperties.map((prop) => (
+                                <td key={prop.id} className="border-r border-line px-2 py-1">
+                                  <TagPropertyValueCell
+                                    property={prop}
+                                    value={valuesByCardId.get(card.id)?.get(prop.id) ?? null}
+                                    onCommit={(nextVal) =>
+                                      void handleChangePropertyValue(card.id, prop.id, nextVal)
+                                    }
+                                    onUpdatePropertyOptions={(nextOpts) =>
+                                      void handleUpdatePropertyOptions(prop, nextOpts)
+                                    }
+                                  />
+                                </td>
+                              ))}
+                              <td className="px-2 py-1" />
+                            </tr>
+                          ))}
+
+                          {/* + New card inline row */}
+                          <tr>
+                            <td colSpan={visibleProperties.length + 2} className="px-3 py-1.5">
+                              <form
+                                className="flex items-center gap-2"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const title = newCardTitle;
+                                  setNewCardTitle("");
+                                  void handleCreateCardInTag(title);
+                                }}
+                              >
+                                <Plus className="size-3.5 text-muted" aria-hidden="true" />
+                                <input
+                                  type="text"
+                                  value={newCardTitle}
+                                  onChange={(e) => setNewCardTitle(e.target.value)}
+                                  placeholder="New card title... (press Enter)"
+                                  className="w-full bg-transparent text-xs text-ink placeholder:text-muted focus:outline-none"
+                                />
+                              </form>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {database.hasMore && (
+                      <div className="mt-4 flex justify-center">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={loadingMore}
+                          onClick={() => void handleLoadMoreCards()}
+                        >
+                          {loadingMore
+                            ? "Loading…"
+                            : `Load more cards (${database.cards.length} of ${totalCardCount})`}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Kanban Board View */
+                  <div className="flex min-h-0 flex-1 flex-col overflow-x-auto p-4">
+                    {!kanbanGroupProperty ? (
+                      <EmptyState
+                        icon={<Kanban className="size-6" aria-hidden="true" />}
+                        title="No property to group by"
+                        message="Add a Select, Multi-select or Checkbox property in Table view to organize cards into columns."
+                        action={
+                          <Button
+                            size="sm"
+                            onClick={() =>
+                              void createTagProperty(database.tag.id, {
+                                name: "Status",
+                                kind: "select",
+                                options: [
+                                  { id: "opt_todo", label: "To Do", color: "neutral" },
+                                  { id: "opt_doing", label: "In Progress", color: "blue" },
+                                  { id: "opt_done", label: "Done", color: "green" },
+                                ],
+                              }).then(() => refreshDatabase(database.tag.id))
+                            }
+                          >
+                            <Plus className="size-3.5" aria-hidden="true" />
+                            <span>Create Status Select property</span>
+                          </Button>
+                        }
+                      />
+                    ) : (
+                      <div className="flex min-h-0 flex-1 flex-col gap-3">
+                        <div className="flex min-h-0 flex-1 items-start gap-3">
+                          {kanbanColumns.map((col) => {
+                            const colCards = kanbanColumnCards.get(col.id) ?? [];
+                            const isRealOption = col.isOption;
+                            const optionIndex = kanbanGroupProperty.options.findIndex((o) => o.id === col.id);
+                            const isEditingOption = isRealOption && editingOptionId === col.id;
+                            const isMenuOpen = isRealOption && openKanbanOptionId === col.id;
+
+                            return (
+                              <section
+                                key={col.id}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = "move";
+                                  if (dragOverColId !== col.id) setDragOverColId(col.id);
+                                }}
+                                onDragLeave={(e) => {
+                                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                    setDragOverColId((prev) => (prev === col.id ? null : prev));
+                                  }
+                                }}
+                                onDrop={(e) => dropKanbanCard(e, col.id)}
+                                className={cn(
+                                  "flex max-h-full w-72 shrink-0 flex-col rounded-lg border bg-surface p-2.5 transition-colors",
+                                  dragOverColId === col.id ? "border-accent bg-tint/30" : "border-line",
+                                )}
+                              >
+                                <header className="relative mb-2 flex items-center justify-between gap-2">
+                                  {isEditingOption ? (
+                                    <form
+                                      className="flex flex-1 items-center gap-1"
+                                      onSubmit={(e) => {
+                                        e.preventDefault();
+                                        void handleRenameKanbanOption(col, editingOptionLabel);
+                                      }}
+                                    >
+                                      <Input
+                                        autoFocus
+                                        value={editingOptionLabel}
+                                        onChange={(e) => setEditingOptionLabel(e.target.value)}
+                                        onBlur={() => void handleRenameKanbanOption(col, editingOptionLabel)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Escape") {
+                                            e.stopPropagation();
+                                            setEditingOptionId(null);
+                                          }
+                                        }}
+                                        className="h-6 text-xs"
+                                        aria-label="Option name"
+                                      />
+                                    </form>
+                                  ) : (
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span
+                                        onDoubleClick={() => {
+                                          if (!isRealOption) return;
+                                          setEditingOptionId(col.id);
+                                          setEditingOptionLabel(col.label);
+                                        }}
+                                        title={isRealOption ? "Double-click to rename" : undefined}
+                                        className={cn(
+                                          "inline-flex items-center truncate rounded-full border px-2 py-0.5 text-xs font-medium",
+                                          optionColorClasses(col.color),
+                                        )}
+                                      >
+                                        {col.label}
+                                      </span>
+                                      <span className="text-xs tabular-nums text-muted">{colCards.length}</span>
+                                    </div>
+                                  )}
+
+                                  {isRealOption && !isEditingOption && (
+                                    <div className="relative shrink-0" data-tag-popover-root={`kanban-opt-${col.id}`}>
+                                      <IconButton
+                                        size="xs"
+                                        aria-label={`Manage ${col.label} column`}
+                                        onClick={() =>
+                                          setOpenKanbanOptionId((prev) => (prev === col.id ? null : col.id))
+                                        }
+                                      >
+                                        <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                                      </IconButton>
+                                      {isMenuOpen && (
+                                        <div className="absolute right-0 top-7 z-[var(--z-popover)] w-48 rounded-lg border border-line bg-surface p-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenKanbanOptionId(null);
+                                              setEditingOptionId(col.id);
+                                              setEditingOptionLabel(col.label);
+                                            }}
+                                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                                          >
+                                            <Pencil className="size-3 text-muted" aria-hidden="true" />
+                                            <span>Rename option</span>
+                                          </button>
+                                          <div className="my-1 border-t border-line/70 px-2 py-1.5">
+                                            <span className="mb-1 block text-2xs font-medium text-muted">Color</span>
+                                            <div className="flex items-center gap-1.5">
+                                              {TAG_OPTION_COLORS.map((swatch) => (
+                                                <button
+                                                  key={swatch.id}
+                                                  type="button"
+                                                  aria-label={`Set ${col.label} color ${swatch.id}`}
+                                                  aria-pressed={col.color === swatch.id}
+                                                  onClick={() => void handleRecolorKanbanOption(col, swatch.id)}
+                                                  className={cn(
+                                                    "size-4 rounded-full border border-line transition-transform hover:scale-110",
+                                                    swatch.bg,
+                                                    col.color === swatch.id && "ring-1 ring-accent ring-offset-1",
+                                                  )}
+                                                />
+                                              ))}
+                                            </div>
+                                          </div>
+                                          {optionIndex > 0 && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleMoveKanbanOption(col.id, -1)}
+                                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                                            >
+                                              <ArrowLeft className="size-3 text-muted" aria-hidden="true" />
+                                              <span>Move left</span>
+                                            </button>
+                                          )}
+                                          {optionIndex < kanbanGroupProperty.options.length - 1 && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleMoveKanbanOption(col.id, 1)}
+                                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                                            >
+                                              <ArrowRight className="size-3 text-muted" aria-hidden="true" />
+                                              <span>Move right</span>
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenKanbanOptionId(null);
+                                              setDeletingKanbanOption(col);
+                                            }}
+                                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-danger hover:bg-tint"
+                                          >
+                                            <Trash2 className="size-3" aria-hidden="true" />
+                                            <span>Delete option</span>
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </header>
+
+                                <div className="flex-1 space-y-2 overflow-y-auto no-scrollbar">
+                                  {colCards.map((card) => (
+                                    <article
+                                      key={card.id}
+                                      draggable
+                                      onDragStart={(e) => {
+                                        e.dataTransfer.effectAllowed = "move";
+                                        e.dataTransfer.setData("text/plain", card.id);
+                                        setDraggingCardId(card.id);
+                                        setDraggingFromColId(col.id);
+                                      }}
+                                      onDragOver={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                      }}
+                                      onDrop={(e) => {
+                                        e.stopPropagation();
+                                        dropKanbanCard(e, col.id, card.id);
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggingCardId(null);
+                                        setDraggingFromColId(null);
+                                        setDragOverColId(null);
+                                      }}
+                                      className={cn(
+                                        "cursor-grab rounded-md border border-line bg-canvas p-2.5 transition-colors hover:border-accent/50 active:cursor-grabbing",
+                                        draggingCardId === card.id && "opacity-60",
+                                      )}
+                                    >
+                                      <div className="flex items-start gap-1.5">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Select ${card.label || "Untitled"}`}
+                                          checked={selectedNoteIds.has(card.id)}
+                                          onChange={() => toggleCardSelected(card.id)}
+                                          className="mt-0.5 size-3.5 shrink-0 accent-accent"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleOpenCard(e, card)}
+                                          className="min-w-0 flex-1 text-left text-xs font-medium text-ink hover:text-accent"
+                                        >
+                                          {card.label || "Untitled"}
+                                        </button>
+                                        <div className="flex shrink-0 items-center gap-0.5">
+                                          <IconButton
+                                            size="sm"
+                                            aria-label={`Open ${card.label || "Untitled"} in side panel`}
+                                            onClick={() =>
+                                              openNoteInSideCards(card.id, { focusDock: true })
+                                            }
+                                          >
+                                            <ExternalLink className="size-3" aria-hidden="true" />
+                                          </IconButton>
+                                          <IconButton
+                                            size="sm"
+                                            aria-label={`Place ${card.label || "Untitled"} in workspace`}
+                                            onClick={() =>
+                                              setPlacingNote({
+                                                id: card.id,
+                                                title: card.label || "Untitled",
+                                              })
+                                            }
+                                          >
+                                            <MapPin className="size-3" aria-hidden="true" />
+                                          </IconButton>
+                                        </div>
+                                      </div>
+                                      {card.excerpt ? (
+                                        <p className="mt-1 line-clamp-2 text-2xs text-muted">
+                                          {card.excerpt}
+                                        </p>
+                                      ) : null}
+                                      <div className="mt-2 flex items-center justify-end">
+                                        <select
+                                          aria-label={`Move ${card.label || "Untitled"} to column`}
+                                          value={col.id}
+                                          onChange={(e) => {
+                                            const targetId = e.target.value;
+                                            void handleMoveKanbanCard(card.id, col.id, targetId);
+                                          }}
+                                          className="h-5 max-w-full rounded border border-line bg-surface px-1 text-2xs text-muted focus:border-accent focus:text-ink focus:outline-none"
+                                        >
+                                          {kanbanColumns.map((target) => (
+                                            <option key={target.id} value={target.id}>
+                                              {target.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    </article>
+                                  ))}
+                                </div>
+
+                                <form
+                                  className="mt-2 border-t border-line pt-2"
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const draft = kanbanDraftByCol[col.id] ?? "";
+                                    setKanbanDraftByCol((prev) => ({ ...prev, [col.id]: "" }));
+                                    void handleCreateCardInTag(draft, {
+                                      propertyId: kanbanGroupProperty.id,
+                                      value: kanbanValueAfterMove(kanbanGroupProperty, null, KANBAN_NONE_COLUMN, col.id),
+                                    });
+                                  }}
+                                >
+                                  <input
+                                    type="text"
+                                    value={kanbanDraftByCol[col.id] ?? ""}
+                                    onChange={(e) =>
+                                      setKanbanDraftByCol((prev) => ({
+                                        ...prev,
+                                        [col.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="+ New card..."
+                                    className="w-full rounded-md px-1.5 py-1 text-xs text-ink placeholder:text-muted focus:bg-tint focus:outline-none"
+                                  />
+                                </form>
+                              </section>
+                            );
+                          })}
+
+                          {/* + Add option column */}
+                          {kanbanGroupProperty.kind !== "checkbox" && <div className="w-60 shrink-0 rounded-lg border border-dashed border-line bg-surface/60 p-2.5">
+                            {addingOption ? (
+                              <form onSubmit={handleAddKanbanOption} className="space-y-2">
+                                <Input
+                                  autoFocus
+                                  value={newOptionLabel}
+                                  onChange={(e) => setNewOptionLabel(e.target.value)}
+                                  placeholder="Option name..."
+                                  className="h-7 text-xs"
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => setAddingOption(false)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="submit"
+                                    size="sm"
+                                    disabled={!newOptionLabel.trim()}
+                                  >
+                                    Add
+                                  </Button>
+                                </div>
+                              </form>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="w-full justify-start"
+                                onClick={() => setAddingOption(true)}
+                              >
+                                <Plus className="size-3.5" aria-hidden="true" />
+                                <span>Add option</span>
+                              </Button>
+                            )}
+                          </div>}
+                        </div>
+
+                        {database.hasMore && (
+                          <div className="flex justify-center py-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={loadingMore}
+                              onClick={() => void handleLoadMoreCards()}
+                            >
+                              {loadingMore
+                                ? "Loading…"
+                                : `Load more cards (${database.cards.length} of ${totalCardCount})`}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </AsyncStateView>
+        )}
+      </main>
+
+      <PlaceCardInWorkspaceDialog
+        note={placingNote}
+        loadWorkspaces={loadWorkspaces}
+        onClose={() => setPlacingNote(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingTag)}
+        title={deletingTag ? `Delete tag #${deletingTag.name}?` : "Delete tag?"}
+        description="Cards tagged with this tag will be preserved."
+        confirmLabel="Delete tag"
+        onOpenChange={(open) => { if (!open) setDeletingTag(null); }}
+        onConfirm={() => void handleConfirmDeleteTag()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingProperty)}
+        title={deletingProperty ? `Delete property “${deletingProperty.name}”?` : "Delete property?"}
+        description="This permanently removes the property column and its saved values across cards."
+        confirmLabel="Delete property"
+        onOpenChange={(open) => { if (!open) setDeletingProperty(null); }}
+        onConfirm={() => void handleConfirmDeleteProperty()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingKanbanOption)}
+        title={deletingKanbanOption ? `Delete option “${deletingKanbanOption.label}”?` : "Delete option?"}
+        description="Cards in this column will be moved to the ungrouped column."
+        confirmLabel="Delete option"
+        onOpenChange={(open) => { if (!open) setDeletingKanbanOption(null); }}
+        onConfirm={() => void handleConfirmDeleteKanbanOption()}
+      />
+    </div>
+  );
+}

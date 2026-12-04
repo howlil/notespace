@@ -114,7 +114,7 @@ func TestIndexedSearchFindsCanvasNoteContent(t *testing.T) {
 		ClientInstanceID:      "instance-indexed",
 		ElementID:             "note-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"Indexed canvas note content"}`),
+		Document:              mdDoc("Indexed canvas note content"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: canvasData},
 		X:                     0, Y: 0, Width: 320, Height: 180,
 	})
@@ -153,7 +153,7 @@ func TestIndexedSearchReindexesUpdatedNoteContent(t *testing.T) {
 		ClientInstanceID:      "instance-reindex",
 		ElementID:             "note-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"Initial body"}`),
+		Document:              mdDoc("Initial body"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: canvasData},
 		X:                     0, Y: 0, Width: 320, Height: 180,
 	})
@@ -167,7 +167,7 @@ func TestIndexedSearchReindexesUpdatedNoteContent(t *testing.T) {
 	// Content update bumps revision; the next search must reindex and find it.
 	updated, err := store.UpdateNote(ctx, created.Note.ID, domain.UpdateNoteRequest{
 		ExpectedRevision: created.Note.Revision,
-		Document:         json.RawMessage(`{"type":"markdown","text":"Freshly updated body"}`),
+		Document:         mdDoc("Freshly updated body"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,15 +207,15 @@ func TestIndexedSearchHandlesWorkspaceRenameMoveAndInstanceDelete(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer store.Close()
-	initialCat, err := store.CreateCategory(ctx, "Systems")
+	initialParent, err := store.CreateWorkspace(ctx, "Systems")
 	if err != nil {
 		t.Fatal(err)
 	}
-	movedCat, err := store.CreateCategory(ctx, "Storage")
+	movedParent, err := store.CreateWorkspace(ctx, "Storage")
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.CreateWorkspace(ctx, "Original title", initialCat.ID)
+	workspace, err := store.CreateWorkspace(ctx, "Original title", &initialParent.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestIndexedSearchHandlesWorkspaceRenameMoveAndInstanceDelete(t *testing.T) 
 		ClientInstanceID:      "instance-move",
 		ElementID:             "note-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"Distributed consensus invariant"}`),
+		Document:              mdDoc("Distributed consensus invariant"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: canvasData},
 		X:                     0, Y: 0, Width: 320, Height: 180,
 	})
@@ -258,7 +258,7 @@ func TestIndexedSearchHandlesWorkspaceRenameMoveAndInstanceDelete(t *testing.T) 
 		t.Fatalf("note vanished from search after workspace rename: %#v", afterRename)
 	}
 
-	moved, err := store.MoveWorkspace(ctx, workspace.ID, movedCat.ID, &initialCat.ID)
+	moved, err := store.MoveWorkspaceParent(ctx, workspace.ID, &movedParent.ID, domain.OptionalString{Set: true, Value: &initialParent.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,8 +270,8 @@ func TestIndexedSearchHandlesWorkspaceRenameMoveAndInstanceDelete(t *testing.T) 
 	for _, result := range afterMove {
 		if result.Type == "note" && result.NoteID == created.Note.ID {
 			foundMoved = true
-			if result.CategoryID != movedCat.ID || result.CategoryTitle != movedCat.Title {
-				t.Fatalf("note category after move = (%q, %q), want (%q, %q)", result.CategoryID, result.CategoryTitle, movedCat.ID, movedCat.Title)
+			if result.ParentID == nil || *result.ParentID != movedParent.ID || result.ParentTitle != movedParent.Title {
+				t.Fatalf("note parent after move = (%v, %q), want (%q, %q)", result.ParentID, result.ParentTitle, movedParent.ID, movedParent.Title)
 			}
 		}
 	}
@@ -377,4 +377,654 @@ func TestIndexedSearchExcludesMarkdownSyntaxAndReferenceIDs(t *testing.T) {
 	if storedNoteTitle != "Quarterly Architecture Review" {
 		t.Fatalf("workspace_search.note_title = %q, want %q", storedNoteTitle, "Quarterly Architecture Review")
 	}
+}
+
+func assertSearchHasNote(t *testing.T, results []domain.SearchResult, noteID string, want bool) {
+	t.Helper()
+	found := false
+	for _, r := range results {
+		if r.Type == "note" && r.NoteID == noteID {
+			found = true
+			break
+		}
+	}
+	if found != want {
+		t.Fatalf("search noteID=%q found=%v, want %v (%#v)", noteID, found, want, results)
+	}
+}
+
+func assertSearchHasWorkspace(t *testing.T, results []domain.SearchResult, workspaceID string, want bool) {
+	t.Helper()
+	found := false
+	for _, r := range results {
+		if r.Type == "workspace" && r.WorkspaceID == workspaceID {
+			found = true
+			break
+		}
+	}
+	if found != want {
+		t.Fatalf("search workspaceID=%q found=%v, want %v (%#v)", workspaceID, found, want, results)
+	}
+}
+
+func TestIndexedSearchFindsNoteTranscriptAndReindexesEdits(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "transcript-search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	note, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Lecture Recording\n\nMedia source overview"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Warm the index before adding transcript segments.
+	warm, err := st.Search(ctx, "Lecture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, warm, note.ID, true)
+
+	if _, err := st.PutNoteTranscript(ctx, note.ID, domain.NoteTranscript{
+		Status:   domain.TranscriptStatusReady,
+		Source:   domain.TranscriptSourceManual,
+		Language: "en",
+		Segments: []domain.TranscriptSegment{
+			{StartSeconds: 0, EndSeconds: 5, Text: "Discussion of Bayesian epistemology in distributed protocols"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := st.Search(ctx, "epistemology")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, hits, note.ID, true)
+
+	// Updating transcript segments must invalidate staleness and drop old terms.
+	if _, err := st.PutNoteTranscript(ctx, note.ID, domain.NoteTranscript{
+		Status:   domain.TranscriptStatusReady,
+		Source:   domain.TranscriptSourceManual,
+		Language: "en",
+		Segments: []domain.TranscriptSegment{
+			{StartSeconds: 0, EndSeconds: 6, Text: "Discussion of computational phenomenology instead"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	newHits, err := st.Search(ctx, "phenomenology")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, newHits, note.ID, true)
+
+	oldHits, err := st.Search(ctx, "epistemology")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, oldHits, note.ID, false)
+}
+
+func TestIndexedSearchFindsTagNamesAndCardPropertyValues(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "tag-prop-search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	note, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindNote,
+		Document: mdDoc("# Storage Engine Design\n\nNotes on B-tree latching"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Warm the search projection prior to tag & property mutations.
+	if _, err := st.Search(ctx, "latching"); err != nil {
+		t.Fatal(err)
+	}
+
+	tag, err := st.CreateTag(ctx, "DatabaseKernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AssignNoteTag(ctx, note.ID, tag.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	tagHits, err := st.Search(ctx, "DatabaseKernel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, tagHits, note.ID, true)
+
+	statusProp, err := st.CreateTagProperty(ctx, tag.ID, domain.CreateTagPropertyRequest{
+		Name: "Status",
+		Kind: "select",
+		Options: []domain.TagPropertyOption{
+			{ID: "opt-blocked", Label: "BlockedQuorum", Color: "red"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerProp, err := st.CreateTagProperty(ctx, tag.ID, domain.CreateTagPropertyRequest{
+		Name: "Maintainer",
+		Kind: "text",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCardPropertyValue(ctx, note.ID, statusProp.ID, json.RawMessage(`"opt-blocked"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCardPropertyValue(ctx, note.ID, ownerProp.ID, json.RawMessage(`"KeplerVance"`)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, term := range []string{"BlockedQuorum", "KeplerVance"} {
+		hits, err := st.Search(ctx, term)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSearchHasNote(t, hits, note.ID, true)
+	}
+
+	// Rename tag & update property text to verify staleness detection refreshes FTS.
+	if _, err := st.RenameTag(ctx, tag.ID, "StorageSubsystem"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCardPropertyValue(ctx, note.ID, ownerProp.ID, json.RawMessage(`"LovelaceAda"`)); err != nil {
+		t.Fatal(err)
+	}
+	renamedHits, err := st.Search(ctx, "StorageSubsystem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, renamedHits, note.ID, true)
+
+	updatedPropHits, err := st.Search(ctx, "LovelaceAda")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, updatedPropHits, note.ID, true)
+
+	staleOwnerHits, err := st.Search(ctx, "KeplerVance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, staleOwnerHits, note.ID, false)
+
+	if err := st.RemoveNoteTag(ctx, note.ID, tag.ID); err != nil {
+		t.Fatal(err)
+	}
+	removedHits, err := st.Search(ctx, "StorageSubsystem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasNote(t, removedHits, note.ID, false)
+}
+
+func TestIndexedSearchFindsCanvasElementsMindmapFramesConnectionsAndCodeBlocks(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "canvas-elements-search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.CreateWorkspace(ctx, "Systems Architecture Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Warm the search projection before editing the canvas.
+	warm, err := st.Search(ctx, "Architecture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, warm, ws.ID, true)
+
+	updatedCanvas := domain.CanvasSnapshot{
+		Format:  "excalidraw",
+		Version: 1,
+		Data: json.RawMessage(`{
+			"elements": [
+				{
+					"id": "el-text",
+					"type": "text",
+					"isDeleted": false,
+					"text": "CanvasTextCallout"
+				},
+				{
+					"id": "el-deleted-text",
+					"type": "text",
+					"isDeleted": true,
+					"text": "DeletedGhostToken"
+				},
+				{
+					"id": "el-frame",
+					"type": "frame",
+					"isDeleted": false,
+					"name": "ReplicationFrameZone"
+				},
+				{
+					"id": "el-mindmap",
+					"type": "rectangle",
+					"isDeleted": false,
+					"customData": {
+						"notespaceMindmap": {
+							"version": 1,
+							"mindmapId": "mm-1",
+							"parentId": null,
+							"label": "MindmapRootQuasar",
+							"order": 0
+						}
+					}
+				},
+				{
+					"id": "el-conn-nested",
+					"type": "arrow",
+					"isDeleted": false,
+					"customData": {
+						"notespaceConnection": {
+							"label": "AsyncReplicationEdge"
+						}
+					}
+				},
+				{
+					"id": "el-conn-flat",
+					"type": "arrow",
+					"isDeleted": false,
+					"customData": {
+						"notespaceConnectionLabel": "SyncCheckpointEdge"
+					}
+				},
+				{
+					"id": "el-code",
+					"type": "rectangle",
+					"isDeleted": false,
+					"customData": {
+						"notespaceCodeBlock": {
+							"version": 1,
+							"code": "func computeEigenQuorum() int { return 7 }",
+							"language": "go",
+							"languageLocked": true,
+							"theme": "auto",
+							"lineNumbers": true,
+							"heightMode": "auto"
+						}
+					}
+				}
+			],
+			"appState": {},
+			"files": {}
+		}`),
+	}
+
+	state, err := st.UpdateCanvas(ctx, ws.ID, domain.CanvasUpdate{
+		Canvas:  updatedCanvas,
+		Version: ws.CanvasVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, term := range []string{
+		"CanvasTextCallout",
+		"ReplicationFrameZone",
+		"MindmapRootQuasar",
+		"AsyncReplicationEdge",
+		"SyncCheckpointEdge",
+		"computeEigenQuorum",
+	} {
+		hits, err := st.Search(ctx, term)
+		if err != nil {
+			t.Fatalf("Search(%q): %v", term, err)
+		}
+		assertSearchHasWorkspace(t, hits, ws.ID, true)
+	}
+
+	deletedHits, err := st.Search(ctx, "DeletedGhostToken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, deletedHits, ws.ID, false)
+
+	// Subsequent canvas edit drops old canvas tokens cleanly.
+	if _, err := st.UpdateCanvas(ctx, ws.ID, domain.CanvasUpdate{
+		Canvas: domain.CanvasSnapshot{
+			Format:  "excalidraw",
+			Version: 1,
+			Data:    json.RawMessage(`{"elements":[{"id":"el-text-2","type":"text","isDeleted":false,"text":"ReplacedCanvasNote"}],"appState":{},"files":{}}`),
+		},
+		Version: state.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	afterHits, err := st.Search(ctx, "ReplacedCanvasNote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, afterHits, ws.ID, true)
+
+	staleHits, err := st.Search(ctx, "MindmapRootQuasar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, staleHits, ws.ID, false)
+}
+
+func TestExtractCanvasSearchContentHandlesNativeMindmapEnvelopes(t *testing.T) {
+	wrapped := `{
+		"format": "excalidraw",
+		"version": 1,
+		"data": {
+			"elements": [],
+			"appState": {},
+			"files": {},
+			"notespaceMindmaps": [
+				{
+					"id": "mm-wrapped",
+					"version": 1,
+					"rootId": "n-1",
+					"x": 0,
+					"y": 0,
+					"layout": "right",
+					"edgeStyle": "bezier",
+					"nodes": [
+						{"id": "n-1", "parentId": null, "text": "  WrappedRootTopic  ", "order": 0},
+						{"id": "n-2", "parentId": "n-1", "text": "   ", "order": 1},
+						{"id": "n-3", "parentId": "n-1", "text": "WrappedLeafIdea", "order": 2}
+					]
+				}
+			]
+		}
+	}`
+	if got, want := extractCanvasSearchContent(wrapped), "WrappedRootTopic\nWrappedLeafIdea"; got != want {
+		t.Fatalf("wrapped extractCanvasSearchContent() = %q, want %q", got, want)
+	}
+
+	unwrapped := `{
+		"elements": [
+			{
+				"id": "el-legacy-mm",
+				"type": "rectangle",
+				"isDeleted": false,
+				"customData": {
+					"notespaceMindmap": {"label": "LegacyNodeLabel"}
+				}
+			}
+		],
+		"appState": {},
+		"files": {},
+		"notespaceMindmaps": [
+			{
+				"id": "mm-flat",
+				"version": 1,
+				"rootId": "n-10",
+				"nodes": [
+					{"id": "n-10", "parentId": null, "text": "FlatNativeRoot", "order": 0},
+					{"id": "n-11", "parentId": "n-10", "text": "", "order": 1},
+					{"id": "n-12", "parentId": "n-10", "text": "\tFlatNativeChild\n", "order": 2}
+				]
+			}
+		]
+	}`
+	if got, want := extractCanvasSearchContent(unwrapped), "LegacyNodeLabel\nFlatNativeRoot\nFlatNativeChild"; got != want {
+		t.Fatalf("unwrapped extractCanvasSearchContent() = %q, want %q", got, want)
+	}
+}
+
+func TestIndexedSearchAndElementCountSupportNativeMindmaps(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "native-mindmap-search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.CreateWorkspace(ctx, "Research Canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Warm the search projection prior to canvas update.
+	if _, err := st.Search(ctx, "Research"); err != nil {
+		t.Fatal(err)
+	}
+
+	nativeOnlyCanvas := domain.CanvasSnapshot{
+		Format:  "excalidraw",
+		Version: 1,
+		Data: json.RawMessage(`{
+			"elements": [],
+			"appState": {},
+			"files": {},
+			"notespaceMindmaps": [
+				{
+					"id": "mm-native-1",
+					"version": 1,
+					"rootId": "node-1",
+					"x": 40,
+					"y": 60,
+					"layout": "balanced",
+					"edgeStyle": "bezier",
+					"nodes": [
+						{"id": "node-1", "parentId": null, "text": "  DistributedConsensusMap  ", "order": 0},
+						{"id": "node-2", "parentId": "node-1", "text": "   ", "order": 1},
+						{"id": "node-3", "parentId": "node-1", "text": "PaxosQuorumBranch", "order": 2, "noteId": "note-42"}
+					]
+				}
+			]
+		}`),
+	}
+	state, err := st.UpdateCanvas(ctx, ws.ID, domain.CanvasUpdate{
+		Canvas:  nativeOnlyCanvas,
+		Version: ws.CanvasVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify element_count >= 1 and workspace reports HasCanvas == true even with 0 Excalidraw elements.
+	var elementCount int
+	if err := st.db.Writer().QueryRowContext(ctx, `SELECT element_count FROM workspace_canvas WHERE workspace_id=?`, ws.ID).Scan(&elementCount); err != nil {
+		t.Fatal(err)
+	}
+	if elementCount != 1 {
+		t.Fatalf("workspace_canvas.element_count = %d, want 1", elementCount)
+	}
+	page, err := st.ListWorkspaces(ctx, domain.WorkspaceQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCanvasFlag := false
+	for _, item := range page.Items {
+		if item.ID == ws.ID {
+			foundCanvasFlag = true
+			if !item.HasCanvas {
+				t.Fatalf("workspace with only a native mindmap reported HasCanvas=false: %#v", item)
+			}
+		}
+	}
+	if !foundCanvasFlag {
+		t.Fatalf("workspace %q missing from ListWorkspaces", ws.ID)
+	}
+
+	// Verify top-level notespaceMindmaps survived persistence intact.
+	reloaded, err := st.GetWorkspace(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(reloaded.Canvas.Data), `"notespaceMindmaps"`) || !strings.Contains(string(reloaded.Canvas.Data), `"PaxosQuorumBranch"`) {
+		t.Fatalf("reloaded canvas lost notespaceMindmaps: %s", reloaded.Canvas.Data)
+	}
+
+	// Verify FTS finds native mindmap node text.
+	for _, term := range []string{"DistributedConsensusMap", "PaxosQuorumBranch"} {
+		hits, err := st.Search(ctx, term)
+		if err != nil {
+			t.Fatalf("Search(%q): %v", term, err)
+		}
+		assertSearchHasWorkspace(t, hits, ws.ID, true)
+	}
+
+	// Update native mindmap text alongside a legacy Excalidraw mindmap node and verify both index while old terms drop.
+	bothCanvas := domain.CanvasSnapshot{
+		Format:  "excalidraw",
+		Version: 1,
+		Data: json.RawMessage(`{
+			"elements": [
+				{
+					"id": "el-legacy",
+					"type": "rectangle",
+					"isDeleted": false,
+					"customData": {
+						"notespaceMindmap": {
+							"version": 1,
+							"mindmapId": "mm-legacy",
+							"parentId": null,
+							"label": "LegacyMindmapFallback",
+							"order": 0
+						}
+					}
+				}
+			],
+			"appState": {},
+			"files": {},
+			"notespaceMindmaps": [
+				{
+					"id": "mm-native-1",
+					"version": 1,
+					"rootId": "node-1",
+					"x": 40,
+					"y": 60,
+					"layout": "right",
+					"edgeStyle": "elbow",
+					"nodes": [
+						{"id": "node-1", "parentId": null, "text": "RaftLogCompaction", "order": 0}
+					]
+				}
+			]
+		}`),
+	}
+	if _, err := st.UpdateCanvas(ctx, ws.ID, domain.CanvasUpdate{
+		Canvas:  bothCanvas,
+		Version: state.Version,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.Writer().QueryRowContext(ctx, `SELECT element_count FROM workspace_canvas WHERE workspace_id=?`, ws.ID).Scan(&elementCount); err != nil {
+		t.Fatal(err)
+	}
+	if elementCount != 2 {
+		t.Fatalf("workspace_canvas.element_count (1 element + 1 native mindmap) = %d, want 2", elementCount)
+	}
+
+	for _, term := range []string{"LegacyMindmapFallback", "RaftLogCompaction"} {
+		hits, err := st.Search(ctx, term)
+		if err != nil {
+			t.Fatalf("Search(%q): %v", term, err)
+		}
+		assertSearchHasWorkspace(t, hits, ws.ID, true)
+	}
+	staleHits, err := st.Search(ctx, "PaxosQuorumBranch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, staleHits, ws.ID, false)
+}
+
+func TestIndexedSearchDeduplicatesMultiWhiteboardNoteWithPlacementCount(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "search-dedupe.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws1, err := st.CreateWorkspace(ctx, "Board Alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := st.CreateWorkspace(ctx, "Board Beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws3, err := st.CreateWorkspace(ctx, "Board Gamma")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scene1 := json.RawMessage(`{"elements":[{"id":"el-1","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-multi","instanceId":"inst-1"}}}],"appState":{},"files":{}}`)
+	created, err := st.CreateNoteInstance(ctx, ws1.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-m1",
+		ClientNoteID:          "note-multi",
+		ClientInstanceID:      "inst-1",
+		ElementID:             "el-1",
+		ExpectedCanvasVersion: ws1.CanvasVersion,
+		Document:              mdDoc("# Deduplicated Quorum Card\n\nShared across three boards"),
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: scene1},
+		X:                     0, Y: 0, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene2 := json.RawMessage(`{"elements":[{"id":"el-2","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-multi","instanceId":"inst-2"}}}],"appState":{},"files":{}}`)
+	if _, err := st.CreateNoteInstance(ctx, ws2.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-m2",
+		ExistingNoteID:        created.Note.ID,
+		ClientInstanceID:      "inst-2",
+		ElementID:             "el-2",
+		ExpectedCanvasVersion: ws2.CanvasVersion,
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: scene2},
+		X:                     0, Y: 0, Width: 320, Height: 180,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scene3 := json.RawMessage(`{"elements":[{"id":"el-3","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-multi","instanceId":"inst-3"}}}],"appState":{},"files":{}}`)
+	if _, err := st.CreateNoteInstance(ctx, ws3.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID:       "req-m3",
+		ExistingNoteID:        created.Note.ID,
+		ClientInstanceID:      "inst-3",
+		ElementID:             "el-3",
+		ExpectedCanvasVersion: ws3.CanvasVersion,
+		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: scene3},
+		X:                     0, Y: 0, Width: 320, Height: 180,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := st.Search(ctx, "Deduplicated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noteHits []domain.SearchResult
+	for _, h := range hits {
+		if h.Type == "note" && h.NoteID == created.Note.ID {
+			noteHits = append(noteHits, h)
+		}
+	}
+	if len(noteHits) != 1 {
+		t.Fatalf("noteHits len = %d (%+v), want 1 deduplicated hit", len(noteHits), noteHits)
+	}
+	if noteHits[0].PlacementCount != 3 || noteHits[0].WorkspaceID == "" || noteHits[0].WorkspaceTitle == "" {
+		t.Fatalf("deduplicated hit = %+v, want placementCount=3 and primary workspace info", noteHits[0])
+	}
+
+	// Workspace search hits remain intact.
+	wsHits, err := st.Search(ctx, "Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSearchHasWorkspace(t, wsHits, ws1.ID, true)
+	assertSearchHasWorkspace(t, wsHits, ws2.ID, true)
+	assertSearchHasWorkspace(t, wsHits, ws3.ID, true)
 }

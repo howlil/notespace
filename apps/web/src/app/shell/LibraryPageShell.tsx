@@ -1,31 +1,50 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { Link } from "@tanstack/react-router";
 import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import { NotespaceLogo } from "../../shared/ui/brand/NotespaceLogo";
-import { IconButton, Kbd } from "../../shared/ui";
+import { IconButton, Kbd, cn } from "../../shared/ui";
 import { useStore } from "../../shared/lib/use-store";
+import {
+  hasActiveOverlay,
+  isBlockEditorTarget,
+  isSafeGlobalShellShortcut,
+  isTextInputTarget,
+} from "../../shared/browser/keyboard-guards";
 import { useDesktopChrome } from "../../platform/desktop";
 import { SettingsTrigger } from "../settings";
 import { useLibraryExplorer } from "../../modules/library";
 import { appShellStore, openQuickOpen, setCanvasFullMode } from "./app-shell-store";
+import { deactivateActiveTab, markExplicitHomeNavigation } from "./browser-nav-store";
+
+const DEFAULT_WIDTH = 248;
+const MIN_WIDTH = 200;
+const MAX_WIDTH = 360;
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type Props = {
   sidebar: ReactNode;
+  rightDock?: ReactNode;
   children: ReactNode;
   canvas?: boolean;
 };
 
-function hasForegroundOverlay() {
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [role="menu"]'))
-    .some((element) => element.getClientRects().length > 0);
-}
-
-function ownsTextInput(target: EventTarget | null) {
-  return target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
-}
-
 function isExplorerShortcut(event: KeyboardEvent) {
-  return (event.ctrlKey || event.metaKey) && !event.altKey && event.key === "\\" && !ownsTextInput(event.target);
+  const blockedByInput = isTextInputTarget(event.target)
+    && !(isBlockEditorTarget(event.target) && isSafeGlobalShellShortcut(event));
+  return (event.ctrlKey || event.metaKey)
+    && !event.altKey
+    && !event.shiftKey
+    && (event.key === "\\" || event.code === "Backslash")
+    && !blockedByInput;
 }
 
 function cycleDrawerFocus(event: KeyboardEvent, toggle: HTMLButtonElement | null, panel: HTMLElement | null) {
@@ -40,10 +59,18 @@ function cycleDrawerFocus(event: KeyboardEvent, toggle: HTMLButtonElement | null
 }
 
 function useExplorerPresentation(hideShell: boolean) {
-  const { preference, setPreference, drawerOpen, setDrawerOpen } = useLibraryExplorer();
+  const {
+    preference,
+    setPreference,
+    sidebarWidth,
+    setSidebarWidth,
+    drawerOpen,
+    setDrawerOpen,
+  } = useLibraryExplorer();
   // Match SSR on the first render; media presentation is resolved after hydration.
   const [narrow, setNarrow] = useState(false);
   const [peeking, setPeeking] = useState(false);
+  const [resizing, setResizing] = useState(false);
   const peekTimerRef = useRef<number | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -74,8 +101,8 @@ function useExplorerPresentation(hideShell: boolean) {
     cancelClosePeek();
     peekTimerRef.current = window.setTimeout(() => {
       peekTimerRef.current = null;
-      if (ownsTextInput(document.activeElement) && panelRef.current?.contains(document.activeElement)) return;
-      if (hasForegroundOverlay()) return;
+      if (isTextInputTarget(document.activeElement) && panelRef.current?.contains(document.activeElement)) return;
+      if (hasActiveOverlay()) return;
       setPeeking(false);
     }, 180);
   }, [cancelClosePeek]);
@@ -117,7 +144,7 @@ function useExplorerPresentation(hideShell: boolean) {
     return () => media.removeEventListener("change", update);
   }, [setDrawerOpen]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const panel = panelRef.current, main = mainRef.current;
     if (panel) {
       if (!shown && panel.contains(document.activeElement)) toggleRef.current?.focus({ preventScroll: true });
@@ -129,7 +156,7 @@ function useExplorerPresentation(hideShell: boolean) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || hasForegroundOverlay()) return;
+      if (event.defaultPrevented || event.isComposing || hasActiveOverlay()) return;
       if (isExplorerShortcut(event)) {
         event.preventDefault();
         toggle();
@@ -137,11 +164,16 @@ function useExplorerPresentation(hideShell: boolean) {
       }
       if (!narrow && peeking && event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         closePeek();
         return;
       }
       if (!narrow || !open) return;
-      if (event.key === "Escape") { event.preventDefault(); close(); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
       if (event.key === "Tab") cycleDrawerFocus(event, toggleRef.current, panelRef.current);
     };
     document.addEventListener("keydown", onKeyDown);
@@ -153,6 +185,10 @@ function useExplorerPresentation(hideShell: boolean) {
     open,
     peeking,
     shown,
+    sidebarWidth,
+    setSidebarWidth,
+    resizing,
+    setResizing,
     close,
     toggle,
     openPeek,
@@ -171,10 +207,16 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
   const { customChromeActive, platform } = useDesktopChrome();
   const isMacosCustom = customChromeActive && platform === "macos";
 
+  const handleExplicitHomeClick = () => {
+    markExplicitHomeNavigation();
+    deactivateActiveTab();
+    if (!explorer.open && !explorer.narrow) explorer.closePeek();
+  };
+
   return (
     <div className="shrink-0">
       <div
-        className="flex h-[36px] items-center gap-1 px-2"
+        className="flex h-10 items-center gap-1 px-2"
         style={isMacosCustom ? { paddingLeft: 68 } : undefined}
       >
         {!isMacosCustom && (
@@ -183,10 +225,10 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
             search={{}}
             aria-label="Notespace home"
             title="Home"
-            onClick={() => { if (!explorer.open && !explorer.narrow) explorer.closePeek(); }}
-            className="flex h-7 min-w-0 items-center rounded-md px-1 text-ink/90 hover:bg-tint focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={handleExplicitHomeClick}
+            className="grid size-7 shrink-0 place-items-center rounded-md text-ink/90 hover:bg-tint focus-visible:outline-2 focus-visible:outline-accent"
           >
-            <NotespaceLogo size="sm" gap="sm" />
+            <NotespaceLogo size="sm" showWordmark={false} />
           </Link>
         )}
         <div className="min-w-0 flex-1 self-stretch" data-tauri-drag-region />
@@ -196,7 +238,7 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
             search={{}}
             aria-label="Notespace home"
             title="Home"
-            onClick={() => { if (!explorer.open && !explorer.narrow) explorer.closePeek(); }}
+            onClick={handleExplicitHomeClick}
             className="grid size-7 shrink-0 place-items-center rounded-md text-ink/75 hover:bg-tint focus-visible:outline-2 focus-visible:outline-accent"
           >
             <NotespaceLogo size="sm" showWordmark={false} />
@@ -218,15 +260,15 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
           {explorer.open ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
         </IconButton>
       </div>
-      <div className="border-b border-line px-2 pb-2">
+      <div className="border-b border-line/60 px-2 pt-1.5 pb-2.5">
         <button
           type="button"
           data-notespace-titlebar-search
-          className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-background px-2 text-left text-sm text-muted transition-colors duration-100 hover:border-accent/35 hover:bg-tint/35 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-transparent bg-ink/[0.045] px-2 text-left text-sm text-muted transition-colors duration-100 hover:border-line/70 hover:bg-ink/[0.075] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
           aria-label="Search Notespace"
           aria-haspopup="dialog"
-          aria-keyshortcuts="Control+K Meta+K"
-          title="Search · Ctrl/⌘ K"
+          aria-keyshortcuts="Control+O Meta+O Control+K Meta+K"
+          title="Search · Ctrl/⌘ K or O"
           onClick={openQuickOpen}
         >
           <Search size={13} className="shrink-0" aria-hidden="true" />
@@ -248,12 +290,55 @@ function ExplorerPanel({
   const isDockedOpen = !hidden && !explorer.narrow && explorer.open;
   const visible = explorer.shown;
   const stateAttr = hidden ? "closed" : explorer.open ? "open" : isPeeking ? "peeking" : "closed";
+  const dragStartRef = useRef<{ startX: number; startWidth: number; latestWidth: number } | null>(null);
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragStartRef.current = {
+      startX: event.clientX,
+      startWidth: explorer.sidebarWidth,
+      latestWidth: explorer.sidebarWidth,
+    };
+    explorer.setResizing(true);
+  };
+
+  const handleResizePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragStartRef.current;
+    if (!active) return;
+    const nextWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(active.startWidth + (event.clientX - active.startX))));
+    active.latestWidth = nextWidth;
+    explorer.setSidebarWidth(nextWidth, { persist: false });
+  };
+
+  const finishResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragStartRef.current;
+    if (!active) return;
+    dragStartRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    explorer.setResizing(false);
+    explorer.setSidebarWidth(active.latestWidth, { persist: true });
+  };
+
+  const transitionClass = explorer.resizing
+    ? "transition-none"
+    : "transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
 
   const panelClass = isPeeking
-    ? "absolute left-0 top-0 bottom-0 z-[var(--z-shell-overlay)] h-full min-h-0 w-[var(--sidebar-width)] overflow-hidden bg-sidebar [box-shadow:var(--shadow-popup)] transition-[width,opacity,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+    ? cn("absolute left-0 top-0 bottom-0 z-[var(--z-shell-overlay)] h-full min-h-0 overflow-hidden bg-sidebar border-r border-line", transitionClass)
     : isNarrowOpen
-      ? "absolute left-0 top-0 bottom-0 z-[var(--z-shell-overlay)] h-full min-h-0 w-[var(--sidebar-width)] overflow-hidden bg-sidebar transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-      : "relative h-full min-h-0 w-[var(--sidebar-width)] shrink-0 overflow-hidden bg-sidebar transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
+      ? cn("absolute left-0 top-0 bottom-0 z-[var(--z-shell-overlay)] h-full min-h-0 overflow-hidden bg-sidebar", transitionClass)
+      : cn("relative h-full min-h-0 shrink-0 overflow-hidden bg-sidebar", transitionClass);
+
+  const panelStyle: CSSProperties & { "--sidebar-width"?: string } = {
+    "--sidebar-width": `${explorer.sidebarWidth}px`,
+    width: isDockedOpen || isPeeking || isNarrowOpen ? explorer.sidebarWidth : 0,
+    maxWidth: isNarrowOpen ? "calc(100vw - 40px)" : undefined,
+  };
 
   return (
     <>
@@ -272,10 +357,7 @@ function ExplorerPanel({
         aria-hidden={!visible}
         data-notespace-library-explorer={stateAttr}
         className={`${panelClass} ${visible ? "opacity-100" : "pointer-events-none opacity-0"}`}
-        style={{
-          width: isDockedOpen || isPeeking || isNarrowOpen ? 228 : 0,
-          maxWidth: isNarrowOpen ? "calc(100vw - 40px)" : undefined,
-        }}
+        style={panelStyle}
         onPointerEnter={() => { if (isPeeking) explorer.cancelClosePeek(); }}
         onPointerLeave={() => { if (isPeeking) explorer.scheduleClosePeek(); }}
         onClick={(event) => {
@@ -285,13 +367,57 @@ function ExplorerPanel({
         }}
       >
         <div
-          className={`flex h-full min-h-0 w-[var(--sidebar-width)] max-w-full flex-col border-r border-line transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${visible ? "translate-x-0 opacity-100" : "-translate-x-3 opacity-0"}`}
+          className={cn(
+            "relative flex h-full min-h-0 w-[var(--sidebar-width)] max-w-full flex-col border-r border-line",
+            explorer.resizing
+              ? "transition-none"
+              : "transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+            visible ? "translate-x-0 opacity-100" : "-translate-x-3 opacity-0",
+          )}
         >
           <ExplorerHeader explorer={explorer} />
           <div className="min-h-0 flex-1 overflow-hidden">{sidebar}</div>
           <div className="flex shrink-0 flex-col gap-1 border-t border-line px-2 py-2">
-            <SettingsTrigger showLabel className="w-full justify-start gap-2 rounded-md border-0 px-2.5 py-2 text-left text-[12px] text-ink hover:bg-tint hover:text-accent" />
+            <SettingsTrigger showLabel className="w-full justify-start gap-2 rounded-md border-0 px-2.5 py-2 text-left text-sm text-ink hover:bg-tint hover:text-accent" />
           </div>
+
+          {isDockedOpen && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize sidebar"
+              aria-valuemin={MIN_WIDTH}
+              aria-valuemax={MAX_WIDTH}
+              aria-valuenow={explorer.sidebarWidth}
+              tabIndex={0}
+              data-sidebar-resize-handle
+              onPointerDown={handleResizePointerDown}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={finishResize}
+              onPointerCancel={finishResize}
+              onDoubleClick={() => explorer.setSidebarWidth(DEFAULT_WIDTH, { persist: true })}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  explorer.setSidebarWidth(explorer.sidebarWidth - 12, { persist: true });
+                } else if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  explorer.setSidebarWidth(explorer.sidebarWidth + 12, { persist: true });
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  explorer.setSidebarWidth(MIN_WIDTH, { persist: true });
+                } else if (event.key === "End") {
+                  event.preventDefault();
+                  explorer.setSidebarWidth(MAX_WIDTH, { persist: true });
+                }
+              }}
+              className={cn(
+                "absolute top-0 right-0 bottom-0 z-[var(--z-sticky)] w-1.5 cursor-col-resize touch-none transition-colors hover:bg-accent/35 focus-visible:bg-accent/50 focus-visible:outline-none",
+                explorer.resizing && "bg-accent/50",
+              )}
+              title="Drag to resize sidebar (double-click to reset)"
+            />
+          )}
         </div>
       </div>
     </>
@@ -299,7 +425,7 @@ function ExplorerPanel({
 }
 
 /** One mounted Explorer and authoring surface; only their presentation changes. */
-export function LibraryPageShell({ sidebar, children, canvas = false }: Props) {
+export function LibraryPageShell({ sidebar, rightDock, children, canvas = false }: Props) {
   const fullMode = useStore(appShellStore, (state) => state.canvasFullMode);
   const hideShell = canvas && fullMode;
   const explorer = useExplorerPresentation(hideShell);
@@ -369,6 +495,7 @@ export function LibraryPageShell({ sidebar, children, canvas = false }: Props) {
         >
           {children}
         </main>
+        {!hideShell && rightDock}
       </div>
     </div>
   );

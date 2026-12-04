@@ -1,0 +1,1111 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowDown, ArrowUp, ArrowUpDown, Copy, LayoutGrid, List, Plus, Tag as TagIcon, Trash2, Upload } from "lucide-react";
+import { emptyNoteDocument, noteFirstLine, type NoteDocument, type NoteKind } from "../../entities/note";
+import type { WorkspaceSummary } from "../../entities/workspace";
+import {
+  NoteCardPreview,
+  ensureNoteDocument,
+  formatSourceMediaMarkdown,
+  markdownToNoteDocument,
+  noteDocumentToMarkdown,
+  parseYouTubeVideoId,
+  useNoteCollection,
+  useSharedNoteStore,
+  type Note,
+  type NotePlacedFilter,
+  type NoteSortMode,
+  type NoteSummary,
+  type Tag,
+} from "../../modules/note-editor";
+import {
+  AnchoredPopover,
+  AsyncStateView,
+  Button,
+  CardEntityIcon,
+  ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  EmptyState,
+  IconButton,
+  Input,
+  MenuItem,
+  SearchInput,
+  SegmentedControl,
+  SelectMenu,
+  Skeleton,
+} from "../../shared/ui";
+import { useToast } from "../../shared/ui/feedback/toast-provider";
+import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
+import { openAppSettings } from "../shell/app-shell-store";
+import { openBackgroundTab, pruneDeletedCard } from "../shell/browser-nav-store";
+import { pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
+import { TabHistoryControls } from "../shell/TabHistoryControls";
+
+const PLACED_OPTIONS: ReadonlyArray<{ value: NotePlacedFilter; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "placed", label: "Placed" },
+  { value: "unplaced", label: "Unplaced" },
+];
+
+const CARD_SORT_OPTIONS: ReadonlyArray<{ value: NoteSortMode; label: string }> = [
+  { value: "updated", label: "Updated" },
+  { value: "created", label: "Created" },
+  { value: "title", label: "Title" },
+];
+
+const KIND_OPTIONS: ReadonlyArray<{ value: NoteKind | "all"; label: string }> = [
+  { value: "all", label: "All types" },
+  { value: "note", label: "Notes" },
+  { value: "journal", label: "Journal" },
+  { value: "source", label: "Sources" },
+  { value: "highlight", label: "Highlights" },
+];
+
+function inferMediaTypeFromFile(file: File): "pdf" | "video" | "audio" {
+  if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) return "pdf";
+  if (file.type.startsWith("audio/")) return "audio";
+  return "video";
+}
+
+function inferMediaTypeFromUrl(rawUrl: string): "pdf" | "video" | "audio" {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "video";
+  let path = trimmed;
+  try {
+    path = new URL(trimmed).pathname;
+  } catch {
+    path = trimmed.split(/[?#]/)[0] ?? trimmed;
+  }
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (/\.(?:mp3|wav|m4a|ogg|flac|aac)$/.test(lower)) return "audio";
+  return "video";
+}
+
+const URL_MEDIA_TYPE_OPTIONS: ReadonlyArray<{ value: "pdf" | "video" | "audio"; label: string }> = [
+  { value: "video", label: "Video" },
+  { value: "audio", label: "Audio" },
+  { value: "pdf", label: "PDF" },
+];
+
+export function CardsPage({
+  loadWorkspaces,
+  loadTags,
+  createCard,
+  trashCard,
+  deleteEmptyCard,
+  getCard,
+  updateCard,
+  uploadMediaAsset,
+  mediaAccept,
+  resolveMediaTitle,
+  duplicateCard,
+  batchTrashCards,
+  batchUpdateCardTags,
+}: {
+  loadWorkspaces: () => Promise<WorkspaceSummary[]>;
+  loadTags: () => Promise<Tag[]>;
+  createCard: (document?: NoteDocument, options?: { kind?: NoteKind }) => Promise<Note>;
+  trashCard: (noteId: string) => Promise<void>;
+  deleteEmptyCard?: (noteId: string) => Promise<void>;
+  getCard: (noteId: string) => Promise<Note>;
+  updateCard: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
+  uploadMediaAsset: (noteId: string, file: File) => Promise<{ src: string; mimeType: string; assetId: string }>;
+  mediaAccept: string;
+  resolveMediaTitle?: (url: string) => Promise<string | undefined>;
+  duplicateCard?: (noteId: string) => Promise<Note>;
+  batchTrashCards?: (noteIds: string[]) => Promise<void>;
+  batchUpdateCardTags?: (noteIds: string[], addTagIds: string[], removeTagIds: string[]) => Promise<void>;
+}) {
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const noteStore = useSharedNoteStore();
+  const markdownImportInputRef = useRef<HTMLInputElement>(null);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
+  const collection = useNoteCollection({
+    workspaceId: selectedWorkspaceId || undefined,
+    pageSize: 40,
+  });
+  const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const [placingNote, setPlacingNote] = useState<NoteSummary | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [availableTags, setAvailableTags] = useState<Tag[]>([]);
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [importingMarkdown, setImportingMarkdown] = useState(false);
+  const [mediaDialogOpen, setMediaDialogOpen] = useState(false);
+  const [mediaTab, setMediaTab] = useState<"upload" | "url">("upload");
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaUrl, setMediaUrl] = useState("");
+  const [mediaUrlType, setMediaUrlType] = useState<"pdf" | "video" | "audio">("video");
+  const [mediaUrlTypeOverride, setMediaUrlTypeOverride] = useState(false);
+  const [mediaTitle, setMediaTitle] = useState("");
+  const [creatingMedia, setCreatingMedia] = useState(false);
+  const [cleaningEmpty, setCleaningEmpty] = useState(false);
+  const [trashingNote, setTrashingNote] = useState<NoteSummary | null>(null);
+  const [confirmDeleteEmptyOpen, setConfirmDeleteEmptyOpen] = useState(false);
+  const [reversed, setReversed] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const [confirmBulkTrashOpen, setConfirmBulkTrashOpen] = useState(false);
+  const tagMenuTriggerRef = useRef<HTMLButtonElement>(null);
+
+  // Server order is newest-first for dates and A→Z for titles; the toggle flips the loaded rows.
+  const naturalDescending = collection.sort !== "title";
+  const descending = naturalDescending !== reversed;
+  const displayNotes = useMemo(
+    () => (reversed ? [...collection.notes].reverse() : collection.notes),
+    [collection.notes, reversed],
+  );
+  const selectedNotes = useMemo(
+    () => collection.notes.filter((note) => selectedIds.has(note.id)),
+    [collection.notes, selectedIds],
+  );
+  const selectedCount = selectedNotes.length;
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visible = new Set(collection.notes.map((note) => note.id));
+      const next = new Set([...prev].filter((id) => visible.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [collection.notes]);
+
+  useEffect(() => {
+    let mounted = true;
+    void loadTags()
+      .then((items) => { if (mounted) setAvailableTags(items); })
+      .catch(() => { if (mounted) setAvailableTags([]); });
+    return () => { mounted = false; };
+  }, [loadTags]);
+
+  useEffect(() => {
+    let mounted = true;
+    void loadWorkspaces()
+      .then((items) => {
+        if (mounted) setWorkspaces(items);
+      })
+      .catch(() => {
+        if (mounted) setWorkspaces([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [loadWorkspaces]);
+
+  const handleCreateCard = useCallback(async () => {
+    if (creatingCard) return;
+    setCreatingCard(true);
+    try {
+      const created = await createCard(emptyNoteDocument());
+      noteStore.seed(created);
+      void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not create card.",
+      });
+    } finally {
+      setCreatingCard(false);
+    }
+  }, [createCard, creatingCard, navigate, noteStore, showToast]);
+
+  const handleImportMarkdownFiles = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0 || importingMarkdown) return;
+    setImportingMarkdown(true);
+    const imported: Note[] = [];
+    const failedFiles: string[] = [];
+    let firstError: string | null = null;
+    try {
+      for (const file of files) {
+        try {
+          const rawText = await file.text();
+          const document = markdownToNoteDocument(rawText);
+          const created = await createCard(document);
+          noteStore.seed(created);
+          imported.push(created);
+        } catch (error) {
+          failedFiles.push(file.name);
+          if (!firstError && error instanceof Error && error.message) {
+            firstError = error.message;
+          }
+        }
+      }
+      if (imported.length > 0) {
+        collection.refresh();
+      }
+      if (failedFiles.length === 0) {
+        if (imported.length === 1) {
+          const title = noteFirstLine(imported[0]!.document).trim() || files[0]!.name;
+          showToast({ kind: "success", message: `Imported “${title}”.` });
+        } else {
+          showToast({ kind: "success", message: `Imported ${imported.length} Markdown cards.` });
+        }
+      } else if (imported.length > 0) {
+        showToast({
+          kind: "error",
+          message: `Imported ${imported.length} of ${files.length} files. Failed: ${failedFiles.join(", ")}`,
+        });
+      } else {
+        showToast({
+          kind: "error",
+          message: firstError ?? `Could not import ${failedFiles.join(", ")}.`,
+        });
+      }
+    } finally {
+      setImportingMarkdown(false);
+    }
+  }, [collection, createCard, importingMarkdown, noteStore, showToast]);
+
+  const handleOpenNewTab = useCallback((note: NoteSummary) => {
+    const title = note.label.trim() || "Untitled card";
+    openBackgroundTab({ kind: "card", noteId: note.id }, title);
+    showToast({ kind: "success", message: `Opened “${title}” in a background tab.` });
+  }, [showToast]);
+
+  const handleCopyMarkdown = useCallback(async (note: NoteSummary) => {
+    try {
+      const full = await getCard(note.id);
+      await navigator.clipboard.writeText(noteDocumentToMarkdown(ensureNoteDocument(full.document)));
+      showToast({ kind: "success", message: "Markdown copied to clipboard." });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not copy Markdown.",
+      });
+    }
+  }, [getCard, showToast]);
+
+  const handleTrash = useCallback(async (note: NoteSummary) => {
+    try {
+      await trashCard(note.id);
+      pruneDeletedCard(note.id);
+      pruneDeletedDockCard(note.id);
+      collection.refresh();
+      showToast({ kind: "success", message: "Card moved to Trash." });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not move card to Trash.",
+      });
+    }
+  }, [collection, showToast, trashCard]);
+
+  const handleClearFilters = useCallback(() => {
+    setSelectedWorkspaceId("");
+    setReversed(false);
+    collection.resetFilters();
+  }, [collection]);
+
+  const handleSortChange = useCallback((value: string) => {
+    setReversed(false);
+    collection.setSort(value as NoteSortMode);
+  }, [collection]);
+
+  const toggleSelected = useCallback((noteId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  }, []);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedIds(new Set(collection.notes.map((note) => note.id)));
+  }, [collection.notes]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setTagMenuOpen(false);
+  }, []);
+
+  const duplicateCards = useCallback(async (items: readonly NoteSummary[]) => {
+    if (!duplicateCard || bulkBusy || items.length === 0) return;
+    setBulkBusy(true);
+    const created: Note[] = [];
+    try {
+      for (const item of items) {
+        created.push(await duplicateCard(item.id));
+      }
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not duplicate card.",
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+    if (created.length === 0) return;
+    for (const note of created) noteStore.seed(note);
+    collection.refresh();
+    setSelectedIds(new Set());
+    const first = created[0]!;
+    const firstTitle = noteFirstLine(first.document).trim() || "Untitled card";
+    showToast({
+      kind: "success",
+      message: created.length === 1 ? `Duplicated as “${firstTitle}”.` : `Duplicated ${created.length} cards.`,
+      action: {
+        label: created.length === 1 ? "Open" : "Open first",
+        onClick: () => void navigate({ to: "/cards/$noteId", params: { noteId: first.id } }),
+      },
+    });
+  }, [bulkBusy, collection, duplicateCard, navigate, noteStore, showToast]);
+
+  const handleBulkTag = useCallback(async (tagId: string, mode: "add" | "remove") => {
+    if (!batchUpdateCardTags || bulkBusy || selectedNotes.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const ids = selectedNotes.map((note) => note.id);
+      await batchUpdateCardTags(ids, mode === "add" ? [tagId] : [], mode === "remove" ? [tagId] : []);
+      collection.refresh();
+      const tagName = availableTags.find((tag) => tag.id === tagId)?.name ?? "tag";
+      showToast({
+        kind: "success",
+        message: `${mode === "add" ? "Added" : "Removed"} #${tagName} ${mode === "add" ? "to" : "from"} ${ids.length} card${ids.length === 1 ? "" : "s"}.`,
+      });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not update tags.",
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [availableTags, batchUpdateCardTags, bulkBusy, collection, selectedNotes, showToast]);
+
+  const handleBulkTrash = useCallback(async () => {
+    if (bulkBusy || selectedNotes.length === 0) return;
+    setBulkBusy(true);
+    const ids = selectedNotes.map((note) => note.id);
+    try {
+      if (batchTrashCards) {
+        await batchTrashCards(ids);
+      } else {
+        for (const id of ids) await trashCard(id);
+      }
+      for (const id of ids) {
+        pruneDeletedCard(id);
+        pruneDeletedDockCard(id);
+      }
+      collection.refresh();
+      setSelectedIds(new Set());
+      showToast({ kind: "success", message: `Moved ${ids.length} card${ids.length === 1 ? "" : "s"} to Trash.` });
+    } catch (error) {
+      collection.refresh();
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not move cards to Trash.",
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [batchTrashCards, bulkBusy, collection, selectedNotes, showToast, trashCard]);
+
+  const renderCard = (note: NoteSummary, cardLayout: "grid" | "list") => {
+    const checked = selectedIds.has(note.id);
+    return (
+      <div key={note.id} className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          className="mt-3.5 size-3.5 shrink-0 cursor-pointer accent-accent"
+          checked={checked}
+          aria-label={`Select ${note.label.trim() || "Untitled card"}`}
+          onChange={() => toggleSelected(note.id)}
+        />
+        <div className="min-w-0 flex-1">
+          <NoteCardPreview
+            note={note}
+            layout={cardLayout}
+            selected={checked}
+            placeLabel="Place"
+            onSelect={(item) => void navigate({ to: "/cards/$noteId", params: { noteId: item.id } })}
+            onOpenNewTab={handleOpenNewTab}
+            onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
+            onDuplicate={duplicateCard ? (item) => void duplicateCards([item]) : undefined}
+            onPlace={(item) => setPlacingNote(item)}
+            onTrash={(item) => setTrashingNote(item)}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const resetMediaDialog = useCallback(() => {
+    setMediaDialogOpen(false);
+    setMediaFile(null);
+    setMediaUrl("");
+    setMediaUrlType("video");
+    setMediaUrlTypeOverride(false);
+    setMediaTitle("");
+  }, []);
+
+  const handleSubmitMedia = useCallback(async () => {
+    if (creatingMedia) return;
+    if (mediaTab === "upload") {
+      if (!mediaFile) {
+        showToast({ kind: "error", message: "Select a PDF, video, or audio file first." });
+        return;
+      }
+      setCreatingMedia(true);
+      let createdCardId: string | null = null;
+      try {
+        const created = await createCard(emptyNoteDocument(), { kind: "source" });
+        createdCardId = created.id;
+        const uploaded = await uploadMediaAsset(created.id, mediaFile);
+        const mediaType = inferMediaTypeFromFile(mediaFile);
+        const fallbackTitle = mediaFile.name.replace(/\.[^/.]+$/, "").trim() || "Untitled Source";
+        const title = mediaTitle.trim() || fallbackTitle;
+        const markdown = formatSourceMediaMarkdown({ title, mediaType, src: uploaded.src });
+        await updateCard(created.id, markdownToNoteDocument(markdown), created.revision);
+        resetMediaDialog();
+        void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
+      } catch (error) {
+        if (createdCardId && deleteEmptyCard) {
+          try {
+            await deleteEmptyCard(createdCardId);
+          } catch {
+            // Best-effort cleanup of orphan empty source card.
+          }
+        }
+        showToast({
+          kind: "error",
+          message: error instanceof Error ? error.message : "Could not upload media.",
+        });
+      } finally {
+        setCreatingMedia(false);
+      }
+      return;
+    }
+
+    const trimmedUrl = mediaUrl.trim();
+    if (!trimmedUrl) {
+      showToast({ kind: "error", message: "Enter a media URL first." });
+      return;
+    }
+    setCreatingMedia(true);
+    try {
+      let title = mediaTitle.trim();
+      if (!title && parseYouTubeVideoId(trimmedUrl) && resolveMediaTitle) {
+        try {
+          const resolved = await resolveMediaTitle(trimmedUrl);
+          if (resolved) title = resolved;
+        } catch {
+          // fallback
+        }
+      }
+      if (!title) title = "Untitled Source";
+      const markdown = formatSourceMediaMarkdown({ title, mediaType: mediaUrlType, src: trimmedUrl });
+      const created = await createCard(markdownToNoteDocument(markdown), { kind: "source" });
+      resetMediaDialog();
+      void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not create media card.",
+      });
+    } finally {
+      setCreatingMedia(false);
+    }
+  }, [createCard, creatingMedia, deleteEmptyCard, mediaFile, mediaTab, mediaTitle, mediaUrl, mediaUrlType, navigate, resetMediaDialog, resolveMediaTitle, showToast, updateCard, uploadMediaAsset]);
+
+  const emptyUnplacedTargets = useMemo(
+    () => collection.notes.filter((n) => n.isEmpty && n.placementCount === 0),
+    [collection.notes],
+  );
+
+  const handleDeleteEmptyCards = useCallback(async () => {
+    if (!deleteEmptyCard || cleaningEmpty) return;
+    const targets = emptyUnplacedTargets;
+    if (targets.length === 0) {
+      showToast({ kind: "info", message: "No empty unplaced cards in the current list." });
+      return;
+    }
+    setCleaningEmpty(true);
+    let deleted = 0;
+    try {
+      for (const item of targets) {
+        await deleteEmptyCard(item.id);
+        pruneDeletedCard(item.id);
+        pruneDeletedDockCard(item.id);
+        deleted += 1;
+      }
+      collection.refresh();
+      showToast({ kind: "success", message: `Deleted ${deleted} empty card${deleted === 1 ? "" : "s"}.` });
+    } catch (error) {
+      showToast({
+        kind: "error",
+        message: error instanceof Error ? error.message : "Could not delete empty cards.",
+      });
+    } finally {
+      setCleaningEmpty(false);
+    }
+  }, [cleaningEmpty, collection, deleteEmptyCard, emptyUnplacedTargets, showToast]);
+
+  const hasActiveFilters = Boolean(collection.query.trim())
+    || collection.placed !== "all"
+    || collection.kind !== "all"
+    || collection.tagIds.length > 0
+    || Boolean(selectedWorkspaceId);
+
+  return (
+    <div className="flex min-h-full w-full flex-col bg-surface">
+      <header
+        className="sticky top-0 z-[var(--z-sticky)] flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-3 max-[760px]:pl-11"
+        style={{
+          paddingLeft: "calc(12px + var(--desktop-top-left-inset, 0px))",
+          paddingRight: "calc(12px + var(--desktop-top-right-inset, 0px))",
+        }}
+      >
+        <div className="flex min-w-0 items-center gap-1 text-sm text-muted">
+          <TabHistoryControls />
+          <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+          <h1 className="m-0 px-1 text-sm font-medium text-ink">Cards</h1>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            className="shrink-0"
+            disabled={creatingCard}
+            onClick={() => void handleCreateCard()}
+          >
+            <Plus size={13} aria-hidden="true" />
+            <span>{creatingCard ? "Creating…" : "Card"}</span>
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            className="shrink-0"
+            onClick={() => setMediaDialogOpen(true)}
+          >
+            <Plus size={13} aria-hidden="true" />
+            <span>Media</span>
+          </Button>
+          <input
+            ref={markdownImportInputRef}
+            type="file"
+            accept=".md,.markdown,text/markdown"
+            multiple
+            className="sr-only"
+            aria-label="Import Markdown files"
+            onChange={(event) => void handleImportMarkdownFiles(event)}
+          />
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            className="shrink-0"
+            disabled={importingMarkdown}
+            onClick={() => markdownImportInputRef.current?.click()}
+          >
+            <Upload size={13} aria-hidden="true" />
+            <span>{importingMarkdown ? "Importing…" : "Import Markdown"}</span>
+          </Button>
+          {deleteEmptyCard && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={cleaningEmpty}
+              className="shrink-0 text-muted hover:text-ink"
+              title="Delete empty unplaced cards"
+              onClick={() => {
+                if (emptyUnplacedTargets.length === 0) {
+                  showToast({ kind: "info", message: "No empty unplaced cards in the current list." });
+                  return;
+                }
+                setConfirmDeleteEmptyOpen(true);
+              }}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>{cleaningEmpty ? "Cleaning…" : "Delete empty cards"}</span>
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="shrink-0 text-muted hover:text-ink"
+            onClick={() => openAppSettings("data")}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            <span>Trash</span>
+          </Button>
+        </div>
+      </header>
+
+      <div className="mx-auto w-full max-w-[1240px] px-6 pt-5 pb-8 max-[560px]:p-4">
+        <div className="space-y-4">
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <SearchInput
+                value={collection.query}
+                onChange={(v) => collection.setQuery(v)}
+                onClear={() => collection.setQuery("")}
+                placeholder="Find a card…"
+                aria-label="Search cards"
+                clearable
+                containerClassName="min-w-[200px] flex-1 max-w-[420px]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <SelectMenu
+                  aria-label="Filter cards by placement"
+                  size="xs"
+                  active={collection.placed !== "all"}
+                  value={collection.placed}
+                  onChange={(value) => collection.setPlaced(value as NotePlacedFilter)}
+                  options={PLACED_OPTIONS}
+                />
+                <SelectMenu
+                  aria-label="Filter cards by type"
+                  size="xs"
+                  active={collection.kind !== "all"}
+                  value={collection.kind}
+                  onChange={(value) => collection.setKind(value as NoteKind | "all")}
+                  options={KIND_OPTIONS}
+                />
+                {workspaces.length > 0 && (
+                  <SelectMenu
+                    aria-label="Filter cards by workspace"
+                    size="xs"
+                    active={Boolean(selectedWorkspaceId)}
+                    className="max-w-[210px]"
+                    value={selectedWorkspaceId}
+                    onChange={setSelectedWorkspaceId}
+                    options={[
+                      { value: "", label: "All workspaces" },
+                      ...workspaces.map((ws) => ({ value: ws.id, label: ws.title })),
+                    ]}
+                  />
+                )}
+                {availableTags.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter cards by tag">
+                    {availableTags.map((tag) => {
+                      const active = collection.tagIds.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          onClick={() => collection.toggleTagId(tag.id)}
+                          className={active
+                            ? "rounded-full border border-accent bg-tint px-2.5 py-0.5 text-xs font-medium text-accent"
+                            : "rounded-full border border-line bg-surface px-2.5 py-0.5 text-xs font-medium text-muted hover:text-ink"}
+                        >
+                          #{tag.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {hasActiveFilters && (
+                  <Button type="button" size="xs" variant="ghost" onClick={handleClearFilters}>
+                    Reset
+                  </Button>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                {collection.notes.length > 0 && selectedCount === 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="shrink-0 text-muted hover:text-ink"
+                    onClick={handleSelectAll}
+                  >
+                    Select all
+                  </Button>
+                )}
+                <SelectMenu
+                  aria-label="Sort cards"
+                  title="Sort cards"
+                  size="xs"
+                  iconOnly
+                  triggerIcon={<ArrowUpDown size={13} aria-hidden="true" />}
+                  horizontalAlignment="end"
+                  value={collection.sort}
+                  onChange={handleSortChange}
+                  options={CARD_SORT_OPTIONS}
+                  className="border-transparent bg-transparent text-muted hover:border-transparent hover:bg-tint hover:text-ink"
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="shrink-0 text-muted hover:text-ink"
+                  aria-label={descending ? "Sort descending" : "Sort ascending"}
+                  title={descending ? "Descending — click for ascending" : "Ascending — click for descending"}
+                  onClick={() => setReversed((prev) => !prev)}
+                >
+                  {descending ? <ArrowDown size={13} aria-hidden="true" /> : <ArrowUp size={13} aria-hidden="true" />}
+                  <span>{descending ? "Desc" : "Asc"}</span>
+                </Button>
+                <div className="flex items-center gap-0.5">
+                  <IconButton
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    active={layout === "grid"}
+                    aria-label="Grid"
+                    aria-pressed={layout === "grid"}
+                    title="Grid view"
+                    onClick={() => setLayout("grid")}
+                  >
+                    <LayoutGrid size={13} aria-hidden="true" />
+                  </IconButton>
+                  <IconButton
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    active={layout === "list"}
+                    aria-label="List"
+                    aria-pressed={layout === "list"}
+                    title="List view"
+                    onClick={() => setLayout("list")}
+                  >
+                    <List size={13} aria-hidden="true" />
+                  </IconButton>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {selectedCount > 0 && (
+            <div
+              className="sticky top-12 z-[var(--z-sticky)] flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5"
+              role="toolbar"
+              aria-label="Bulk card actions"
+            >
+              <span className="px-1 text-xs font-medium text-ink tabular-nums" aria-live="polite">
+                {selectedCount} selected
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={bulkBusy || selectedCount === collection.notes.length}
+                onClick={handleSelectAll}
+              >
+                Select all
+              </Button>
+              <Button type="button" size="xs" variant="ghost" disabled={bulkBusy} onClick={handleClearSelection}>
+                Clear
+              </Button>
+              <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+              {batchUpdateCardTags && (
+                <>
+                  <Button
+                    ref={tagMenuTriggerRef}
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    disabled={bulkBusy || availableTags.length === 0}
+                    aria-haspopup="menu"
+                    aria-expanded={tagMenuOpen}
+                    title={availableTags.length === 0 ? "No tags yet" : "Add or remove a tag"}
+                    onClick={() => setTagMenuOpen((prev) => !prev)}
+                  >
+                    <TagIcon size={13} aria-hidden="true" />
+                    <span>Tag</span>
+                  </Button>
+                  <AnchoredPopover
+                    open={tagMenuOpen}
+                    anchorRef={tagMenuTriggerRef}
+                    onClose={() => setTagMenuOpen(false)}
+                    width={224}
+                    height={Math.min(280, 16 + availableTags.length * 28)}
+                    preferredAxis="vertical"
+                    horizontalAlignment="start"
+                    role="menu"
+                    aria-label="Tag selected cards"
+                    className="w-56 overflow-y-auto p-1 no-scrollbar"
+                  >
+                    {availableTags.map((tag) => {
+                      const withTag = selectedNotes.filter((note) => note.tags?.some((t) => t.id === tag.id)).length;
+                      const all = withTag === selectedCount;
+                      return (
+                        <MenuItem
+                          key={tag.id}
+                          label={withTag > 0 && !all ? `#${tag.name} · ${withTag}/${selectedCount}` : `#${tag.name}`}
+                          checked={all}
+                          title={all ? "Remove from selected cards" : "Add to selected cards"}
+                          onClick={() => {
+                            setTagMenuOpen(false);
+                            void handleBulkTag(tag.id, all ? "remove" : "add");
+                          }}
+                        />
+                      );
+                    })}
+                  </AnchoredPopover>
+                </>
+              )}
+              {duplicateCard && (
+                <Button type="button" size="xs" variant="secondary" disabled={bulkBusy} onClick={() => void duplicateCards(selectedNotes)}>
+                  <Copy size={13} aria-hidden="true" />
+                  <span>Duplicate</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={bulkBusy}
+                className="text-danger hover:text-danger"
+                onClick={() => setConfirmBulkTrashOpen(true)}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Move to Trash</span>
+              </Button>
+            </div>
+          )}
+
+          <AsyncStateView
+            status={collection.status}
+            loadingFallback={(
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" role="status" aria-live="polite" aria-label="Loading cards">
+                <Skeleton className="h-28 w-full" />
+                <Skeleton className="h-28 w-full" />
+                <Skeleton className="h-28 w-full" />
+              </div>
+            )}
+            errorMessage={collection.errorMessage ?? undefined}
+            onRetry={collection.refresh}
+          >
+            {collection.notes.length === 0 ? (
+              <EmptyState
+                icon={<CardEntityIcon size={22} />}
+                title={hasActiveFilters ? "No cards match your filters" : "No cards yet"}
+                message={
+                  hasActiveFilters
+                    ? "Try clearing your search or placement filter."
+                    : "Create your first card using + Card above, or inside any workspace."
+                }
+                action={hasActiveFilters ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={handleClearFilters}>
+                    Clear filters
+                  </Button>
+                ) : undefined}
+              />
+            ) : (
+              <div className="space-y-4">
+                {layout === "grid" ? (
+                  <div
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                    role="group"
+                    aria-label="Cards grid"
+                  >
+                    {displayNotes.map((note) => renderCard(note, "grid"))}
+                  </div>
+                ) : (
+                  <div className="grid gap-1" role="group" aria-label="Cards list">
+                    {displayNotes.map((note) => renderCard(note, "list"))}
+                  </div>
+                )}
+
+                {collection.hasMore && (
+                  <div className="flex justify-center pt-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={collection.loadingMore}
+                      onClick={() => void collection.loadMore()}
+                    >
+                      {collection.loadingMore ? "Loading…" : "Load more cards"}
+                    </Button>
+                  </div>
+                )}
+
+                <p className="m-0 pt-1 text-xs text-muted tabular-nums">
+                  Count {collection.total}
+                </p>
+              </div>
+            )}
+          </AsyncStateView>
+        </div>
+      </div>
+
+      <Dialog open={mediaDialogOpen} onOpenChange={(open) => { if (!open && !creatingMedia) resetMediaDialog(); }}>
+        <DialogContent size="sm" padded={false}>
+          <DialogDescription className="sr-only">
+            Add a PDF, video, audio file, or media URL as a new source card.
+          </DialogDescription>
+          <DialogHeader
+            title="Add Media Source"
+            closeLabel="Close media dialog"
+            onClose={() => { if (!creatingMedia) resetMediaDialog(); }}
+          />
+          <div className="space-y-4 p-4">
+            <SegmentedControl
+              aria-label="Media source type"
+              variant="tabs"
+              options={[
+                { value: "upload" as const, label: "Upload File" },
+                { value: "url" as const, label: "Media URL" },
+              ]}
+              value={mediaTab}
+              onChange={setMediaTab}
+            />
+
+            {mediaTab === "upload" ? (
+              <div className="space-y-3">
+                <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line bg-canvas px-4 py-6 text-center transition-colors hover:border-accent/60 hover:bg-tint/20">
+                  <Upload size={18} className="text-muted" aria-hidden="true" />
+                  <span className="text-xs font-medium text-ink">
+                    {mediaFile ? mediaFile.name : "Choose a PDF, video, or audio file"}
+                  </span>
+                  <span className="text-xs text-muted">
+                    PDF, MP4, WebM, MP3, WAV, M4A
+                  </span>
+                  <input
+                    type="file"
+                    accept={mediaAccept}
+                    className="sr-only"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] ?? null;
+                      setMediaFile(file);
+                    }}
+                  />
+                </label>
+                <div className="space-y-1">
+                  <label htmlFor="media-upload-title" className="block text-xs font-medium text-muted">
+                    Title (optional)
+                  </label>
+                  <Input
+                    id="media-upload-title"
+                    value={mediaTitle}
+                    onChange={(event) => setMediaTitle(event.target.value)}
+                    placeholder={mediaFile ? mediaFile.name.replace(/\.[^/.]+$/, "") : "Source title"}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label htmlFor="media-url-input" className="block text-xs font-medium text-muted">
+                    Media URL
+                  </label>
+                  <Input
+                    id="media-url-input"
+                    type="url"
+                    value={mediaUrl}
+                    onChange={(event) => {
+                      const nextUrl = event.target.value;
+                      setMediaUrl(nextUrl);
+                      if (!mediaUrlTypeOverride) {
+                        setMediaUrlType(inferMediaTypeFromUrl(nextUrl));
+                      }
+                    }}
+                    placeholder="https://www.youtube.com/watch?v=…"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="block text-xs font-medium text-muted">
+                    Media Type
+                  </span>
+                  <SelectMenu
+                    aria-label="Media type"
+                    size="sm"
+                    value={mediaUrlType}
+                    onChange={(value) => {
+                      setMediaUrlType(value as "pdf" | "video" | "audio");
+                      setMediaUrlTypeOverride(true);
+                    }}
+                    options={URL_MEDIA_TYPE_OPTIONS}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="media-url-title" className="block text-xs font-medium text-muted">
+                    Title (optional)
+                  </label>
+                  <Input
+                    id="media-url-title"
+                    value={mediaTitle}
+                    onChange={(event) => setMediaTitle(event.target.value)}
+                    placeholder="Source title"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={creatingMedia}
+                onClick={resetMediaDialog}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={creatingMedia}
+                onClick={() => void handleSubmitMedia()}
+              >
+                {creatingMedia ? "Adding…" : "Create Source Card"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <PlaceCardInWorkspaceDialog
+        note={placingNote ? { id: placingNote.id, title: placingNote.label } : null}
+        loadWorkspaces={loadWorkspaces}
+        onClose={() => setPlacingNote(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(trashingNote)}
+        title="Move card to Trash?"
+        description={`“${trashingNote?.label.trim() || "Untitled card"}” will be moved to Trash. You can restore it later from Settings → Data & backup.`}
+        confirmLabel="Move to Trash"
+        onOpenChange={(open) => { if (!open) setTrashingNote(null); }}
+        onConfirm={() => {
+          const target = trashingNote;
+          setTrashingNote(null);
+          if (target) void handleTrash(target);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkTrashOpen}
+        title={`Move ${selectedCount} card${selectedCount === 1 ? "" : "s"} to Trash?`}
+        description="Selected cards will be moved to Trash. You can restore them later from Settings → Data & backup."
+        confirmLabel="Move to Trash"
+        onOpenChange={setConfirmBulkTrashOpen}
+        onConfirm={() => {
+          setConfirmBulkTrashOpen(false);
+          void handleBulkTrash();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteEmptyOpen}
+        title="Delete empty unplaced cards?"
+        description={`Permanently delete ${emptyUnplacedTargets.length} empty unplaced card${emptyUnplacedTargets.length === 1 ? "" : "s"} in the current list? This cannot be undone.`}
+        confirmLabel="Delete empty cards"
+        onOpenChange={setConfirmDeleteEmptyOpen}
+        onConfirm={() => {
+          setConfirmDeleteEmptyOpen(false);
+          void handleDeleteEmptyCards();
+        }}
+      />
+    </div>
+  );
+}

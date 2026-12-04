@@ -20,9 +20,6 @@ export type CanvasOverlayMode =
   | { kind: "context-menu"; point: { x: number; y: number } }
   | { kind: "editing-code"; elementId: string }
   | { kind: "editing-note"; elementId: string }
-  | { kind: "expanded-note"; elementId: string }
-  | { kind: "note-info"; noteId: string }
-  | { kind: "note-picker" }
   | { kind: "diagram-quick-picker"; target: DiagramNodeQuickPickerTarget };
 
 export interface CanvasSelectionSlice {
@@ -30,7 +27,6 @@ export interface CanvasSelectionSlice {
   selectedElementCount: number;
   selectionKey: string;
   selectionStyleKey: string;
-  selectionAnchor: CanvasContextualAnchor | null;
   isManipulating: boolean;
   isMarqueeSelecting: boolean;
 }
@@ -50,11 +46,13 @@ export interface CanvasSceneSlice {
 export interface CanvasController {
   readonly viewport: ExternalStore<CanvasViewport>;
   readonly selection: ExternalStore<CanvasSelectionSlice>;
+  readonly selectionAnchor: ExternalStore<CanvasContextualAnchor | null>;
   readonly scene: ExternalStore<CanvasSceneSlice>;
   readonly overlay: ExternalStore<CanvasOverlayMode>;
   attachApi: (api: ExcalidrawImperativeAPI | null) => void;
   getApi: () => ExcalidrawImperativeAPI | null;
   setViewport: (next: CanvasViewport) => void;
+  setSelectionAnchor: (next: CanvasContextualAnchor | null) => void;
   setOverlay: (next: CanvasOverlayMode) => void;
   closeOverlays: () => void;
   toggleToolPopover: (panel: "diagram") => void;
@@ -94,10 +92,10 @@ export function createCanvasController(initial: {
     selectedElementCount: 0,
     selectionKey: "",
     selectionStyleKey: "",
-    selectionAnchor: null,
     isManipulating: false,
     isMarqueeSelecting: false,
   });
+  const selectionAnchor = createStore<CanvasContextualAnchor | null>(null);
   const scene = createStore<CanvasSceneSlice>({
     elements: initial.elements,
     overlayElements: initial.overlayElements,
@@ -105,7 +103,7 @@ export function createCanvasController(initial: {
     activeTool: "selection",
     backgroundColor: initial.backgroundColor,
     gridModeEnabled: false,
-    objectsSnapModeEnabled: false,
+    objectsSnapModeEnabled: true,
     viewModeEnabled: false,
     nativeContextMenuOpen: false,
   });
@@ -114,6 +112,7 @@ export function createCanvasController(initial: {
   return {
     viewport,
     selection,
+    selectionAnchor,
     scene,
     overlay,
     attachApi(nextApi) {
@@ -130,6 +129,9 @@ export function createCanvasController(initial: {
           ? current
           : next
       ));
+    },
+    setSelectionAnchor(next) {
+      selectionAnchor.setState((current) => (sameAnchor(current, next) ? current : next));
     },
     setOverlay(next) {
       overlay.setState((current) => (
@@ -151,20 +153,15 @@ export function createCanvasController(initial: {
     },
     setSelection(patch) {
       selection.setState((current) => {
-        const nextAnchor = patch.selectionAnchor !== undefined
-          ? (sameAnchor(current.selectionAnchor, patch.selectionAnchor) ? current.selectionAnchor : patch.selectionAnchor)
-          : current.selectionAnchor;
         const next: CanvasSelectionSlice = {
           ...current,
           ...patch,
-          selectionAnchor: nextAnchor,
         };
         if (
           next.selectedElementId === current.selectedElementId
           && next.selectedElementCount === current.selectedElementCount
           && next.selectionKey === current.selectionKey
           && next.selectionStyleKey === current.selectionStyleKey
-          && next.selectionAnchor === current.selectionAnchor
           && next.isManipulating === current.isManipulating
           && next.isMarqueeSelecting === current.isMarqueeSelecting
         ) {

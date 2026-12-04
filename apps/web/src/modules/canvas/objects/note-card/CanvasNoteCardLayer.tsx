@@ -4,77 +4,94 @@ import type { Note } from "../../../../platform/api/note-api";
 import { noteFirstLine, readCanvasNoteReference, type NoteDocument } from "../../../../entities/note";
 import {
   CanvasNoteStoreProvider,
-  MarkdownNoteEditor,
-  NoteFocusModal,
-  NoteInfoPopover,
+  NoteVersionHistoryDialog,
   useCanvasNoteSnapshot,
   useCanvasNoteStore,
   type CanvasNoteStore,
   type NoteActivationPoint,
   type NoteSaveStatus,
 } from "../../../note-editor";
-import { CanvasNoteCard, NoteCardStatus, type CanvasViewport } from "./CanvasNoteCard";
+import { CanvasNoteCard, type CanvasNoteCardFloatingActions, type CanvasViewport } from "./CanvasNoteCard";
+import { useCanvasNoteProperties, useCanvasNoteTags } from "./use-canvas-note-tags";
 
 export type { NoteActivationPoint };
 
 const ignoreAutoResize = () => {};
 
-export function CanvasNoteCardLayer({
-  elements,
-  workspaceId,
-  noteStore: externalNoteStore,
-  viewport,
-  selectedElementId,
-  editingElementId,
-  expandedElementId = null,
-  infoNoteId = null,
-  trashNoteId = null,
-  activationPoint,
-  highlightNoteId = null,
-  highlightBlockId = null,
-  onEditingChange,
-  onExpandedChange,
-  onInfoNoteChange,
-  onTrashNoteChange,
-  onFocusNote,
-  onRegisterFlush,
-  onRegisterDocuments,
-  onUpdateNote,
-  onSaveState,
-  onAutoResize,
-  onRemoveMissing,
-  onSuccess,
-  onError,
-}: {
+type CanvasNoteCardLayerProps = {
   elements: readonly OrderedExcalidrawElement[];
   workspaceId: string;
   noteStore?: CanvasNoteStore;
   viewport: CanvasViewport;
   selectedElementId: string | null;
   editingElementId: string | null;
-  expandedElementId?: string | null;
-  infoNoteId?: string | null;
+  fullFoldedTitles?: boolean;
+  showTagsAndProperties?: boolean;
+  historyNoteId?: string | null;
   trashNoteId?: string | null;
   activationPoint?: NoteActivationPoint | null;
   highlightNoteId?: string | null;
   highlightBlockId?: string | null;
+  getCardActions?: (element: OrderedExcalidrawElement, reference: ReturnType<typeof readCanvasNoteReference> & object) => CanvasNoteCardFloatingActions | undefined;
   onEditingChange: (elementId: string | null) => void;
-  onExpandedChange?: (elementId: string | null) => void;
-  onInfoNoteChange?: (noteId: string | null) => void;
+  onHistoryNoteChange?: (noteId: string | null) => void;
   onTrashNoteChange?: (noteId: string | null) => void;
-  onFocusNote?: (noteId: string) => void;
   onRegisterFlush?: (flush: () => Promise<void>) => (() => void) | void;
   onRegisterDocuments?: (read: () => Record<string, NoteDocument>) => (() => void) | void;
   onUpdateNote: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   onSaveState?: (status: NoteSaveStatus) => void;
   onAutoResize?: (elementId: string, height: number) => void;
+  onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
   onRemoveMissing?: (elementId: string) => void;
   onSuccess?: (message: string) => void;
   onError: (message: string) => void;
-}) {
+};
+
+export function CanvasNoteCardLayer({ noteStore, onUpdateNote, ...rest }: CanvasNoteCardLayerProps) {
+  if (noteStore) {
+    return <CanvasNoteCardLayerInner {...rest} store={noteStore} />;
+  }
+  return <CanvasNoteCardLayerWithFallbackStore {...rest} onUpdateNote={onUpdateNote} />;
+}
+
+function CanvasNoteCardLayerWithFallbackStore({
+  onUpdateNote,
+  ...rest
+}: Omit<CanvasNoteCardLayerProps, "noteStore">) {
   const fallbackStore = useCanvasNoteStore({ updateNote: onUpdateNote });
-  const store = externalNoteStore ?? fallbackStore;
+  return <CanvasNoteCardLayerInner {...rest} store={fallbackStore} />;
+}
+
+function CanvasNoteCardLayerInner({
+  elements,
+  workspaceId,
+  store,
+  viewport,
+  selectedElementId,
+  editingElementId,
+  fullFoldedTitles = false,
+  showTagsAndProperties = true,
+  historyNoteId = null,
+  trashNoteId = null,
+  activationPoint,
+  highlightNoteId = null,
+  highlightBlockId = null,
+  getCardActions,
+  onEditingChange,
+  onHistoryNoteChange,
+  onTrashNoteChange,
+  onRegisterFlush,
+  onRegisterDocuments,
+  onSaveState,
+  onAutoResize,
+  onMoveNote,
+  onRemoveMissing,
+  onSuccess,
+  onError,
+}: Omit<CanvasNoteCardLayerProps, "noteStore" | "onUpdateNote"> & { store: CanvasNoteStore }) {
   const snapshot = useCanvasNoteSnapshot(store);
+  const tagsByNoteId = useCanvasNoteTags(workspaceId);
+  const propertiesByNoteId = useCanvasNoteProperties(workspaceId);
   const noteElements = useMemo(() => elements.flatMap((element) => {
     const reference = readCanvasNoteReference(element);
     return reference ? [{ element, reference }] : [];
@@ -103,25 +120,12 @@ export function CanvasNoteCardLayer({
   useEffect(() => onRegisterFlush?.(() => store.flushAll()), [onRegisterFlush, store]);
   useEffect(() => onRegisterDocuments?.(() => store.getDocuments()), [onRegisterDocuments, store]);
 
-  const expandedTarget = useMemo(
-    () => (expandedElementId ? noteElements.find(({ element }) => element.id === expandedElementId) ?? null : null),
-    [expandedElementId, noteElements],
-  );
-  useEffect(() => {
-    if (expandedElementId && !expandedTarget) onExpandedChange?.(null);
-  }, [expandedElementId, expandedTarget, onExpandedChange]);
-
-  const expandedEntry = expandedTarget
-    ? (snapshot.entries[expandedTarget.reference.noteId] ?? { status: "loading" as const })
-    : null;
-  const expandedReadyNote = expandedEntry?.status === "ready" ? expandedEntry.note : null;
-
-  const infoEntry = infoNoteId ? snapshot.entries[infoNoteId] : undefined;
-  const infoNoteLabel = infoEntry?.status === "ready" ? noteFirstLine(infoEntry.note.document) : undefined;
+  const historyEntry = historyNoteId ? snapshot.entries[historyNoteId] : undefined;
+  const historyNoteLabel = historyEntry?.status === "ready" ? noteFirstLine(historyEntry.note.document) : undefined;
 
   return (
     <CanvasNoteStoreProvider value={store}>
-      <div className="pointer-events-none absolute inset-0 z-[5] overflow-visible" aria-label="Canvas notes">
+      <div className="pointer-events-none absolute inset-0 z-[var(--z-canvas-overlay)] overflow-visible" aria-label="Canvas notes">
         {noteElements.map(({ element, reference }) => (
           <CanvasNoteCard
             key={element.id}
@@ -133,65 +137,36 @@ export function CanvasNoteCardLayer({
             viewport={viewport}
             selected={selectedElementId === element.id}
             editing={editingElementId === element.id}
-            expanded={expandedElementId === element.id}
+            fullFoldedTitle={fullFoldedTitles}
             activationPoint={editingElementId === element.id ? activationPoint : null}
             highlightBlockId={highlightNoteId === reference.noteId ? highlightBlockId : null}
+            tags={showTagsAndProperties ? tagsByNoteId.get(reference.noteId) : undefined}
+            properties={showTagsAndProperties ? propertiesByNoteId.get(reference.noteId) : undefined}
+            cardActions={selectedElementId === element.id ? getCardActions?.(element, reference) : undefined}
             onEditingChange={onEditingChange}
-            onExpand={onExpandedChange ? (elementId) => onExpandedChange(elementId) : undefined}
             onDocumentChange={store.queue}
             readDocument={store.readDocument}
             onRetry={store.retry}
             onRestore={restoreNote}
             onRemoveMissing={onRemoveMissing}
             onAutoResize={onAutoResize ?? ignoreAutoResize}
+            onMoveNote={onMoveNote}
+            onNotifySuccess={onSuccess}
             onError={onError}
           />
         ))}
       </div>
-      {expandedTarget && expandedEntry && (
-        <NoteFocusModal
-          open={Boolean(expandedTarget) && !infoNoteId}
-          onOpenChange={(open) => {
-            if (!open) onExpandedChange?.(null);
-          }}
-          label={expandedReadyNote ? noteFirstLine(expandedReadyNote.document) : undefined}
-          saveState={expandedReadyNote ? (snapshot.saves[expandedReadyNote.id] ?? "saved") : "saved"}
-          onOpenInfo={onInfoNoteChange && expandedReadyNote ? () => onInfoNoteChange(expandedReadyNote.id) : undefined}
-        >
-          {expandedEntry.status === "ready" ? (
-            <MarkdownNoteEditor
-              key={expandedTarget.element.id}
-              noteId={expandedEntry.note.id}
-              workspaceId={workspaceId}
-              document={expandedEntry.note.document}
-              onDocumentChange={(document) => store.queue(expandedEntry.note.id, document)}
-              readDocument={store.readDocument}
-              onResize={ignoreAutoResize}
-              onError={onError}
-              onEscape={() => onExpandedChange?.(null)}
-            />
-          ) : (
-            <NoteCardStatus
-              entry={expandedEntry}
-              onRetry={() => store.retry(expandedTarget.reference.noteId)}
-              onRestore={() => restoreNote(expandedTarget.reference.noteId)}
-              onRemoveMissing={onRemoveMissing ? () => {
-                onExpandedChange?.(null);
-                onRemoveMissing(expandedTarget.element.id);
-              } : undefined}
-            />
-          )}
-        </NoteFocusModal>
-      )}
-      <NoteInfoPopover
-        open={Boolean(infoNoteId)}
+      <NoteVersionHistoryDialog
+        open={Boolean(historyNoteId)}
         onOpenChange={(open) => {
-          if (!open) onInfoNoteChange?.(null);
+          if (!open) onHistoryNoteChange?.(null);
         }}
-        noteId={infoNoteId}
-        noteLabel={infoNoteLabel}
-        currentWorkspaceId={workspaceId}
-        onFocusNote={onFocusNote}
+        noteId={historyNoteId}
+        noteLabel={historyNoteLabel}
+        onRestored={(restored) => {
+          store.seed(restored);
+          onSuccess?.("Card version restored.");
+        }}
       />
     </CanvasNoteStoreProvider>
   );

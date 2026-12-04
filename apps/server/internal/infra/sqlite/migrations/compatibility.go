@@ -15,6 +15,18 @@ const (
 	// NoteMarkdownMigration retires the rich Note document; infra/store runs the
 	// document conversion in this migration's transaction.
 	NoteMarkdownMigration = "0033_note_markdown_only.sql"
+	// WorkspaceHierarchyMigration replaces mandatory Categories with recursive
+	// parent_id Workspaces; infra/store verifies hierarchy and upgrades trash payloads.
+	WorkspaceHierarchyMigration = "0035_workspace_hierarchy.sql"
+	// NoteReferencesAndTagsMigration adds tags, note_tags, and note_references;
+	// infra/store rebuilds note_references in this migration's transaction.
+	NoteReferencesAndTagsMigration = "0036_note_references_and_tags.sql"
+	// BlockDocumentV2Migration upgrades Markdown Notes to Canonical Block Document JSON v2,
+	// archives original Markdown in canvas_note_markdown_legacy_documents, and rebuilds
+	// note_references (with source_block_id/target_block_id) and journal_entries.
+	BlockDocumentV2Migration = "0045_block_document_v2.sql"
+	// TagHierarchyAndViewOrderMigration adds tags.parent_id and tag_views.card_order_json.
+	TagHierarchyAndViewOrderMigration = "0046_tag_hierarchy_and_view_order.sql"
 )
 
 // These exact 0025 variants were already applied by local Notespace builds.

@@ -188,26 +188,79 @@ def check_publishers():
             assert job.get("secrets") != "inherit", f"release.yml:{name} must not inherit unrelated secrets"
             assert "needs.preflight.outputs.mode ==" in job.get("if", "")
 
+    portable = release["jobs"]["desktop-portable-assets"]
+    assert portable["permissions"] == {"contents": "read"}, (
+        "release.yml:desktop-portable-assets must keep least-privilege read-only contents permission"
+    )
+    assert portable["needs"] == "preflight", "release.yml:desktop-portable-assets must depend on preflight"
+    portable_steps = portable["steps"]
+    portable_runs = step_runs(portable)
+    assert "bun run desktop:icons" in portable_runs, "desktop-portable-assets must generate Fox Spirit icons"
+    assert "prepare-desktop-sidecar.mjs" in portable_runs, "desktop-portable-assets must cross-compile Windows sidecar"
+    assert "assert-windows-pe-subsystem.mjs" in portable_runs, (
+        "desktop-portable-assets must verify Windows GUI PE subsystem on cross-compiled sidecar"
+    )
+    assert portable_runs.index("prepare-desktop-sidecar.mjs") < portable_runs.index("assert-windows-pe-subsystem.mjs")
+    assert any(str(s.get("uses", "")).startswith("anchore/sbom-action@") for s in portable_steps), (
+        "desktop-portable-assets must generate the CycloneDX SBOM"
+    )
+    assert any(str(s.get("uses", "")).startswith("actions/upload-artifact@") for s in portable_steps), (
+        "desktop-portable-assets must upload staged portable assets"
+    )
+
+    for caller_name in ("stable", "stable-resume"):
+        caller_job = release["jobs"][caller_name]
+        caller_needs = caller_job.get("needs")
+        needs_list = [caller_needs] if isinstance(caller_needs, str) else list(caller_needs or [])
+        assert "desktop-portable-assets" in needs_list, (
+            f"release.yml:{caller_name} must depend on desktop-portable-assets"
+        )
+        caller_with = caller_job.get("with") or {}
+        assert caller_with.get("portable_artifact_name") == "${{ needs.desktop-portable-assets.outputs.artifact_name }}", (
+            f"release.yml:{caller_name} must pass portable_artifact_name from desktop-portable-assets"
+        )
+
     stable = check_workflow(WORKFLOWS / "release-desktop.yml")
+    assert "portable_artifact_name" in (stable["on"]["workflow_call"].get("inputs") or {}), (
+        "release-desktop.yml must accept portable_artifact_name input"
+    )
     assert stable["jobs"]["windows-installer"]["needs"] == "release-credentials-preflight"
+    stable_steps = stable["jobs"]["windows-installer"]["steps"]
     stable_runs = step_runs(stable["jobs"]["windows-installer"])
     assert "--clobber" not in stable_runs, "Releases must remain immutable"
     assert "cargo install tauri-cli" not in stable_runs
-    assert stable_runs.index("bun run desktop:icons") < stable_runs.index("tauri-apps/cli")
+    assert any(str(s.get("uses", "")).startswith("actions/download-artifact@") for s in stable_steps), (
+        "release-desktop.yml must download pre-built portable desktop assets"
+    )
+    download_idx = next(
+        i for i, s in enumerate(stable_steps)
+        if str(s.get("uses", "")).startswith("actions/download-artifact@")
+    )
+    tauri_build_idx = next(
+        (
+            i for i, s in enumerate(stable_steps)
+            if "@tauri-apps/cli" in str(s.get("run", "")) and "build" in str(s.get("run", ""))
+        ),
+        None,
+    )
+    assert tauri_build_idx is not None, "release-desktop.yml must run @tauri-apps/cli build"
+    assert download_idx < tauri_build_idx, (
+        "release-desktop.yml must download portable desktop assets before running @tauri-apps/cli build"
+    )
+    assert "assert-desktop-icon.ps1" in stable_runs, "release-desktop.yml must validate embedded Windows EXE icon"
     assert "assert-windows-pe-subsystem.mjs" in stable_runs
     assert "verify-desktop-msi-upgrade.ps1" in stable_runs
     assert "gh attestation verify" in stable_runs
     assert "https://cyclonedx.org/bom" in stable_runs
     assert stable_runs.index("gh attestation verify") < stable_runs.index("gh release create")
     assert stable_runs.index("https://cyclonedx.org/bom") < stable_runs.index("gh release create")
-    stable_steps = stable["jobs"]["windows-installer"]["steps"]
-    assert any(str(s.get("uses", "")).startswith("anchore/sbom-action@") for s in stable_steps), (
-        "release-desktop.yml must generate a CycloneDX SBOM"
+    attest_steps = [s for s in stable_steps if str(s.get("uses", "")).startswith("actions/attest@")]
+    assert any("sbom-path" not in (s.get("with") or {}) for s in attest_steps), (
+        "release-desktop.yml must attest signed MSI build provenance"
     )
-    assert any(
-        str(s.get("uses", "")).startswith("actions/attest@") and "sbom-path" in (s.get("with") or {})
-        for s in stable_steps
-    ), "release-desktop.yml must attest the generated SBOM"
+    assert any("sbom-path" in (s.get("with") or {}) for s in attest_steps), (
+        "release-desktop.yml must attest the generated SBOM"
+    )
     publish_idx = next(i for i, s in enumerate(stable_steps) if "gh release create" in str(s.get("run", "")))
     post_pub_steps = stable_steps[publish_idx + 1:]
     post_pub_runs = "\n".join(str(s.get("run", "")) for s in post_pub_steps if isinstance(s, dict))
@@ -217,6 +270,12 @@ def check_publishers():
         "release-desktop.yml must download published assets before running verify-desktop-release-assets.mjs"
     )
     assert "bun run test:desktop:critical" in stable_runs and "bun run test:desktop:native" not in stable_runs
+    for job_name, job in stable["jobs"].items():
+        for step in job.get("steps", []):
+            if isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/cache/save@"):
+                assert "github.ref == 'refs/heads/master'" in step.get("if", ""), (
+                    f"release-desktop.yml:{job_name} cache/save must guard on refs/heads/master"
+                )
 
     image_steps = release["jobs"]["image"]["steps"]
     build_steps = [s for s in image_steps if str(s.get("uses", "")).startswith("docker/build-push-action@")]

@@ -32,10 +32,38 @@ function codeRunnerWorkerHeaders() {
   };
 }
 
+function devSsrStreamGuard() {
+  let installed = false;
+  return {
+    name: "notespace-dev-ssr-stream-guard",
+    configureServer() {
+      if (installed) return;
+      installed = true;
+      // TanStack Start's Vite dev SSR adapter can leave an aborted stream behind
+      // until its 120s watchdog fires an unhandled 'Stream lifetime exceeded' error
+      // on the detached Node Readable stream, crashing `vite dev`. Keep dev alive
+      // for that exact upstream error while still crashing on any real exception.
+      process.on("uncaughtException", (error) => {
+        if (
+          error instanceof Error
+          && error.message === "Stream lifetime exceeded"
+          && typeof error.stack === "string"
+          && error.stack.includes("transformStreamWithRouter")
+        ) {
+          console.warn("[dev-ssr] Ignored detached TanStack SSR stream watchdog timeout.");
+          return;
+        }
+        throw error;
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     tailwindcss(),
     codeRunnerWorkerHeaders(),
+    devSsrStreamGuard(),
     tanstackStart({
       spa: { enabled: true, prerender: { outputPath: "/index" } },
     }),

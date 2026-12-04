@@ -1,0 +1,131 @@
+/*
+ * Minimal scoped PDF.js 6.5 TextLayer & LinkLayer stylesheet for PdfInteractiveReader.
+ * Registered in `apps/web/src/app/styles.ts`.
+ */
+
+.notespace-pdf-page {
+  --scale-factor: 1;
+  --user-unit: 1;
+  --total-scale-factor: calc(var(--scale-factor) * var(--user-unit));
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+
+.notespace-pdf-text-layer.textLayer {
+  position: absolute;
+  inset: 0;
+  text-align: initial;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  -moz-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.notespace-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+}
+
+.notespace-pdf-text-layer > :not(.markedContent),
+.notespace-pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.notespace-pdf-text-layer .markedContent {
+  display: contents;
+}
+
+.notespace-pdf-text-layer span[role="img"] {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.notespace-pdf-text-layer ::-moz-selection {
+  background: var(--pdf-selection-bg, color-mix(in srgb, var(--accent) 32%, transparent));
+  color: transparent;
+}
+
+.notespace-pdf-text-layer ::selection {
+  background: var(--pdf-selection-bg, color-mix(in srgb, var(--accent) 32%, transparent));
+  color: transparent;
+}
+
+.notespace-pdf-text-layer br::-moz-selection {
+  background: transparent;
+}
+
+.notespace-pdf-text-layer br::selection {
+  background: transparent;
+}
+
+.notespace-pdf-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+}
+
+.notespace-pdf-text-layer.selecting .endOfContent {
+  top: 0;
+}
+
+.notespace-pdf-text-layer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.notespace-pdf-text-layer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.notespace-pdf-text-layer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.notespace-pdf-link {
+  position: absolute;
+  display: block;
+  border-radius: 2px;
+  border-bottom: 1px solid transparent;
+  background-color: transparent;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.notespace-pdf-link:hover,
+.notespace-pdf-link:focus-visible {
+  background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  outline: none;
+}
+
+.notespace-pdf-page.selecting .notespace-pdf-link {
+  pointer-events: none;
+}

@@ -55,9 +55,9 @@ export function AnchoredPopover({
           initial={{ opacity: 0, scale: 0.985, y: -3 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.985, y: -3 }}
-          transition={{ duration: 0.16, ease: "easeOut" }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
           className={cn(
-            "fixed z-[var(--z-popover)] overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface text-ink no-scrollbar [box-shadow:var(--shadow-float)]",
+            "fixed z-[var(--z-popover)] overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface text-ink no-scrollbar",
             className,
           )}
           style={{

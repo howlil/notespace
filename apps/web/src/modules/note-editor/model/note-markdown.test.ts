@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  ensureBlockIdInMarkdown,
   findBlockPreview,
   inlineText,
   lexNote,
   noteBlocks,
+  noteBodyExcerpt,
   parseInlineTag,
   parseNoteRoute,
   toggleNoteDetails,
@@ -81,8 +83,25 @@ test("block previews come from the marked block and vanish with it", () => {
 test("Note routes carry workspace, note and optional block", () => {
   assert.deepEqual(parseNoteRoute("/workspaces/w1?noteId=n1&blockId=b1"), { workspaceId: "w1", noteId: "n1", blockId: "b1" });
   assert.deepEqual(parseNoteRoute("/workspaces/_?noteId=n1"), { workspaceId: "", noteId: "n1", blockId: "" });
+  assert.deepEqual(parseNoteRoute("/cards/n1"), { workspaceId: "", noteId: "n1", blockId: "" });
+  assert.deepEqual(parseNoteRoute("/cards/n1?blockId=b2"), { workspaceId: "", noteId: "n1", blockId: "b2" });
+  assert.deepEqual(parseNoteRoute("/cards/note%201"), { workspaceId: "", noteId: "note 1", blockId: "" });
+  assert.equal(parseNoteRoute("/cards/"), null);
+  assert.equal(parseNoteRoute("/cards/a/b"), null);
   assert.equal(parseNoteRoute("/workspaces/w1"), null);
   assert.equal(parseNoteRoute("https://x/workspaces/w1?noteId=n"), null);
+});
+
+test("noteBodyExcerpt skips the leading title block and truncates cleanly", () => {
+  assert.equal(noteBodyExcerpt(null), "");
+  assert.equal(noteBodyExcerpt(doc("# Just Title")), "");
+  assert.equal(
+    noteBodyExcerpt(doc("# Heading\n\nFirst   paragraph.\n\n- item one\n- item two")),
+    "First paragraph. item one item two",
+  );
+  const long = noteBodyExcerpt(doc("# Title\n\n" + "word ".repeat(60)), 25);
+  assert.equal(long.length <= 25, true);
+  assert.ok(long.endsWith("…"));
 });
 
 test("task and toggle clicks rewrite exactly one source marker and skip code", () => {
@@ -94,4 +113,48 @@ test("task and toggle clicks rewrite exactly one source marker and skip code", (
   assert.equal(toggleNoteDetails(text, 0, true).split("\n")[6], "<details open>");
   assert.equal(toggleNoteDetails(toggleNoteDetails(text, 0, true), 0, false), text);
   assert.equal(toggleNoteDetails(text, 1, true), text);
+});
+
+test("ensureBlockIdInMarkdown returns existing blockId untouched and null when out of range", () => {
+  const text = "# Heading ^h1\n\nSecond paragraph";
+  assert.equal(ensureBlockIdInMarkdown(text, -1), null);
+  assert.equal(ensureBlockIdInMarkdown(text, 2), null);
+  assert.deepEqual(ensureBlockIdInMarkdown(text, 0, () => "unused"), {
+    text,
+    blockId: "h1",
+    excerpt: "Heading",
+  });
+});
+
+test("ensureBlockIdInMarkdown inserts inline ^id for paragraphs/headings and avoids collisions", () => {
+  const text = "# Title\n\nFirst ^b1\n\nSecond **bold** block";
+  let calls = 0;
+  const result = ensureBlockIdInMarkdown(text, 2, () => {
+    calls += 1;
+    return calls === 1 ? "b1" : "b2";
+  });
+  assert.ok(result);
+  assert.equal(result.blockId, "b2");
+  assert.equal(result.excerpt, "Second bold block");
+  assert.equal(result.text, "# Title\n\nFirst ^b1\n\nSecond **bold** block ^b2");
+  assert.equal(findBlockPreview(doc(result.text), "b2"), "Second bold block");
+});
+
+test("ensureBlockIdInMarkdown inserts solo ^id line for code, table, blockMath, callout, details, and list", () => {
+  const samples = [
+    "```ts\nconst x = 1;\n```",
+    "| A | B |\n| - | - |\n| 1 | 2 |",
+    "$$\nE = mc^2\n$$",
+    "> [!tip]\n> Helpful note",
+    "<details>\n<summary>More</summary>\n\nHidden\n\n</details>",
+    "- one\n- two",
+  ];
+  for (const sample of samples) {
+    const result = ensureBlockIdInMarkdown(sample, 0, () => "blk9");
+    assert.ok(result, sample);
+    assert.equal(result.blockId, "blk9");
+    const parsed = blocks(result.text);
+    assert.equal(parsed.length, 1, sample);
+    assert.equal(parsed[0].blockId, "blk9", sample);
+  }
 });

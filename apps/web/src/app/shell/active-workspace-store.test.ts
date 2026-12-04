@@ -82,3 +82,25 @@ test("activeWorkspaceStore manages canvas note placer capability with identity-s
     resetActiveWorkspaceStore();
   }
 });
+
+test("requestPlaceNoteOnActiveCanvas forwards allowDuplicate and clientPoint options", () => {
+  resetActiveWorkspaceStore();
+  const calls: Array<{ noteId: string; allowDuplicate?: boolean; clientPoint?: { x: number; y: number } }> = [];
+
+  try {
+    const cleanup = registerActiveCanvasNotePlacer((noteId, options) => {
+      calls.push({ noteId, allowDuplicate: options?.allowDuplicate, clientPoint: options?.clientPoint });
+    });
+
+    assert.equal(requestPlaceNoteOnActiveCanvas("note-1"), true);
+    assert.equal(requestPlaceNoteOnActiveCanvas("note-1", { allowDuplicate: true, clientPoint: { x: 10, y: 20 } }), true);
+    assert.deepEqual(calls, [
+      { noteId: "note-1", allowDuplicate: undefined, clientPoint: undefined },
+      { noteId: "note-1", allowDuplicate: true, clientPoint: { x: 10, y: 20 } },
+    ]);
+
+    cleanup();
+  } finally {
+    resetActiveWorkspaceStore();
+  }
+});

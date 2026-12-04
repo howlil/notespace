@@ -2,6 +2,8 @@ type Binding = { elementId: string } | null | undefined;
 type BoundElementRef = { id: string; type: string };
 type Connectable<B extends BoundElementRef = BoundElementRef> = {
   id: string;
+  isDeleted?: boolean;
+  containerId?: string | null;
   startBinding?: Binding;
   endBinding?: Binding;
   boundElements?: readonly B[] | null;
@@ -10,8 +12,39 @@ type Connectable<B extends BoundElementRef = BoundElementRef> = {
 /** Ids of arrows bound at either end to `elementId`. */
 export function arrowsBoundTo(elements: readonly Connectable[], elementId: string): string[] {
   return elements
-    .filter((element) => element.startBinding?.elementId === elementId || element.endBinding?.elementId === elementId)
+    .filter((element) => !element.isDeleted && (element.startBinding?.elementId === elementId || element.endBinding?.elementId === elementId))
     .map((element) => element.id);
+}
+
+/**
+ * Collects live arrows bound to any element in `removedIds` plus any text labels bound inside
+ * those arrows, so removing a card atomically cleans up attached connectors without dangling edges.
+ */
+export function collectBoundArrowsToRemove<T extends Connectable>(
+  elements: readonly T[],
+  removedIds: ReadonlySet<string>,
+): { arrowIds: Set<string>; boundTextIds: Set<string>; arrows: T[] } {
+  const arrowIds = new Set<string>();
+  const arrows: T[] = [];
+  for (const element of elements) {
+    if (element.isDeleted || removedIds.has(element.id)) continue;
+    const startId = element.startBinding?.elementId;
+    const endId = element.endBinding?.elementId;
+    if ((startId && removedIds.has(startId)) || (endId && removedIds.has(endId))) {
+      arrowIds.add(element.id);
+      arrows.push(element);
+    }
+  }
+  const boundTextIds = new Set<string>();
+  if (arrowIds.size > 0) {
+    for (const element of elements) {
+      if (element.isDeleted || !element.containerId) continue;
+      if (arrowIds.has(element.containerId)) {
+        boundTextIds.add(element.id);
+      }
+    }
+  }
+  return { arrowIds, boundTextIds, arrows };
 }
 
 /** Clears bindings that point at `elementId` so connectors survive the removal of a Note as free arrows. */

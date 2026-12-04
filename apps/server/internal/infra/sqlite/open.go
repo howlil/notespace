@@ -37,6 +37,7 @@ type OpenOptions struct {
 // through writer (MaxOpenConns=1, BEGIN IMMEDIATE), while concurrent read
 // transactions execute on reader without blocking autosave.
 type DB struct {
+	path   string
 	writer *sql.DB
 	reader *sql.DB
 }
@@ -109,9 +110,14 @@ func Open(ctx context.Context, path string, opts ...OpenOptions) (*DB, error) {
 	}
 
 	return &DB{
+		path:   absolute,
 		writer: writer,
 		reader: reader,
 	}, nil
+}
+
+func (d *DB) Path() string {
+	return d.path
 }
 
 func (d *DB) PoolStats() PoolStats {

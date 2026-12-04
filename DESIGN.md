@@ -1,6 +1,6 @@
 # Notespace Design Contract
 
-This contract defines the single-shell Welcome + Canvas navigation. The approved Welcome v3 and Canvas prototype are visual references. Runtime tokens in `apps/web/src/shared/styles/globals.css` remain authoritative. Canvas remains the only authored surface; issue #203 adds canvas-native Note Cards within that surface.
+This contract defines the single-shell Notespace navigation, Canvas chrome, Card surfaces, and design tokens. Runtime tokens in `apps/web/src/shared/styles/globals.css` remain authoritative.
 
 ## Decision order
 
@@ -10,40 +10,45 @@ This contract defines the single-shell Welcome + Canvas navigation. The approved
 
 Notespace is a self-hosted, compact spatial knowledge workspace. Make finding a Workspace, editing its Canvas, and resuming focused work the shortest useful paths. Avoid extra top-level destinations, dashboard chrome, and duplicative navigation.
 
-## Canonical navigation — single shell (planned)
+## Canonical navigation — single shell
 
-- **One shell, two addressable content states:** `/` renders Welcome; `/workspaces/$workspaceId` renders the selected Workspace Canvas. They share the same application chrome, optional Explorer, Quick Open and Settings. This does **not** collapse distinct URLs or replace browser Back/Forward with local state.
-- **Shell controls (#198):** sidebar-only single shell with no 38px top bar. One persistent Fox links Home and a separate labelled Show/Hide Explorer toggle plus Quick Open (`Ctrl/Cmd+K`) live in the Explorer header; Settings stays in the Explorer footer and is reachable via Quick Open when closed.
-- **Category-first Explorer:** only Categories and Workspace rows; no All workspaces link or global New workspace button. Category name/chevron disclose without navigation. Category-targeted plus creates there; F2/context menu renames, and every category has explicit View category. The protected legacy Uncategorized ID and Home creation/routes remain unchanged.
-- **Dock/drawer:** the dock is 228px or zero, preserving mounted form drafts and pending operations. When collapsed on desktop (`>760px`), hovering the left edge peeks the Explorer overlay (Arc Edge-Peek) without floating top-left buttons over Canvas; `Ctrl+\` toggles dock state. At <=760px the same panel overlays Canvas with a quiet borderless ghost `Show Explorer` trigger, closes on backdrop/Escape/navigation, and returns focus to the toggle. Hidden content is inert. Session-only desktop auto/open/closed preference is independent of transient mobile drawer state and resets to auto on reload; toggling never remounts or resets Canvas. Dialogs/menus take keyboard precedence. Width transition is 160ms with reduced-motion support.
+- **One shell, addressable content routes:** `/` renders the Welcome/Start hub; `/map` renders Map (root Workspaces with nested sub-workspace chips); `/cards` renders the global Card Library; `/cards/$noteId` renders the full-page expanded Card editor; `/journal`, `/highlights`, and `/tags` render Journal, Highlights, and Tag Databases; `/workspaces/$workspaceId` renders the selected Workspace Canvas with a top-left transparent `← → | Map › ...` bar (`Alt+ArrowLeft` / `Alt+ArrowRight` + right-click per-tab history).
+- **Shell controls & conflict-free shortcuts (Wave 2):** sidebar-only single shell with no permanent top bar. One persistent Fox links `/` Welcome; the Explorer header hosts Back/Forward (`Alt+ArrowLeft`/`Alt+ArrowRight`), Show/Hide Explorer (`Ctrl/Cmd+\`), and Quick Open (`Ctrl/Cmd+K` or `Ctrl/Cmd+O`, global capture including inside Canvas, hint `⌘K`). Settings stays in the Explorer footer and is reachable via Quick Open when closed. Browser Tabs use `Ctrl/Cmd+1..9`, `Ctrl/Cmd+Tab`/`Ctrl/Cmd+Shift+Tab`, `Ctrl/Cmd+T` (`New tab`), `Ctrl/Cmd+W` (close unpinned), and `Ctrl/Cmd+Shift+T` (reopen closed). Right Dock toggles via `Ctrl/Cmd+Alt+\` and switches modes via `Alt+1..4` (`Cards`, `Side Cards`, `Info & Backlinks`, `Outline`) or `Ctrl/Cmd+Shift+1` (`Side Cards`), `Ctrl/Cmd+Shift+2` (`Cards`), `Ctrl/Cmd+Shift+3` (`Outline`), `Ctrl/Cmd+Shift+I` (`Info & Backlinks`), plus `Alt+Shift+I` (Note Info). On Canvas, `Alt+Shift+Arrow` handles directional Card/Flowchart spawn (keeping `Alt+ArrowLeft/Right` unambiguous for global Back/Forward), `Ctrl/Cmd+Shift+G` wraps selection in a Section, `Alt+Z` toggles Focus mode, and on a selected Canvas Note `Alt+Enter`/`Ctrl+Enter` opens `Side Cards`, `Ctrl/Cmd+Shift+Enter` opens Full Page, and `Ctrl/Cmd+Alt+Enter` toggles fold.
+- **Unified Right Side Panel (Workspace & Card tabs):** hidden when closed (no permanent 40px vertical rail); toggled via compact top-right controls (`Toggle side panel`, `Info`, `Ctrl/Cmd+Alt+\`, `Alt+Shift+I`, `Alt+1..4`, `Ctrl/Cmd+Shift+1/2/3/I`, `Alt+Enter`/`Ctrl+Enter` on a selected Canvas Note) on an aligned `h-10` (`40px`) chrome strip respecting `--desktop-top-right-inset`. When open on a Workspace or Card page, the docked drawer (`bg-surface`, `300–540px` resizable, default `368px`) houses the 4 contextual modes: `Cards` (`Alt+1` / `Ctrl/Cmd+Shift+2`), `Side Cards` (`Alt+2` / `Ctrl/Cmd+Shift+1`, opened directly from Right Dock `Cards` or Canvas), `Info & Backlinks` (`Alt+3` / `Ctrl/Cmd+Shift+I`), and `Outline` (`Alt+4` / `Ctrl/Cmd+Shift+3`), plus a hide trigger (`Esc`).
+- **Heptabase-style Explorer & Browser Tabs:** Sidebar ShellControls hold Brand/Home, global per-window Back/Forward (`Alt+←`/`Alt+→`), Collapse (`Ctrl/Cmd+\`), and Quick Open (`Ctrl/Cmd+K` or `Ctrl/Cmd+O`, hint `⌘K`). Upper App Navigation links `Map` (`/map`), `Cards` (`/cards`), `Journal` (`/journal`), `Highlights` (`/highlights`), and `Tags` (`/tags`) with calm neutral squircle app icons (`border-line bg-surface text-muted` default; `border-accent/40 bg-tint text-accent` active — never `--success` / `--warning` status hues); visiting system apps never spawns tabs. Lower Tab System (`browserNavStore` v2) models single-entity tabs strictly for opened Workspaces and Cards (`Ctrl/Cmd+1..9` and `Ctrl/Cmd+Tab`/`Shift+Tab` switch tabs, always reusing an existing tab in the active group): active Tab Group header (`⋯` actions: `Rename tab group`, `New tab folder`, `Clear unpinned tabs`, `Delete`; `⌄` reorderable Tab Groups switcher + `+ New tab group`), per-group reorderable Pinned Folders & protected Pinned Tabs (no close `X`, immune to `Ctrl+W`, context menu `Unpin`/`Move tab`), full-width `New tab` trigger (`Ctrl/Cmd+T`, opening Quick Open with `Ctrl+Enter` new tab and `Alt+Enter` Right Dock), and Normal Tabs below (`Pin`/`Move tab`/`Close`, `Ctrl/Cmd+W`, `Ctrl/Cmd+Shift+T`, `Ctrl/Cmd+Tab`/`Ctrl/Cmd+Shift+Tab`, middle-click close, closing the last tab returns to `/map`). Legacy `/?category=...` links redirect to the converted root Workspace (or `/` Welcome for `legacy`).
+- **Dock/drawer:** the dock defaults to 248px (drag-resizable 200–360px, double-click resets) or zero, persisting width and visibility in `localStorage` across restarts while preserving mounted form drafts and pending operations. When collapsed on desktop (`>760px`), hovering the left edge peeks the Explorer overlay (Arc Edge-Peek) without floating top-left buttons over Canvas; `Ctrl/Cmd+\` toggles dock state. At <=760px the same panel overlays Canvas with a quiet borderless ghost `Show Explorer` trigger, closes on backdrop/Escape/navigation, and returns focus to the toggle. Hidden content is inert. Desktop dock preference is independent of transient mobile drawer state; toggling never remounts or resets Canvas. Dialogs/menus take keyboard precedence. Width transition is 160–200ms with reduced-motion support (disabled while actively dragging).
 - **Welcome, empty library:** only when the authoritative library has zero Workspaces, show a centered UIarc-inspired outline folder/Canvas illustration, “No workspaces yet”, brief next-step copy, one primary **Create Workspace** action and secondary **Restore backup**. Keep the illustration decorative, static and token-colored; no sample knowledge-map content or gallery tabs. Never treat loading, errors or an empty category as an empty library.
-- **Welcome, existing library:** show the Notespace paper-stack Workspace cards, compact continue/resume entry, library search and creation actions. The Category Explorer remains available; selecting a category is addressable through `/?category=...`. No second dashboard, stats, activity feed or redundant navigation.
-- **Workspace:** full-bleed Excalidraw Canvas is the only authoring surface. Its floating tool rail, Diagram palette and More tools retain the existing native Notespace SVG geometry and behaviors. Upper-right Canvas chrome keeps only a single borderless ghost **More canvas actions (`⋯`)** trigger; **More canvas actions** owns zoom/fit/history, secondary view, background, library, file, export, navigation and help actions (with zoom/fit/history also reachable via shortcuts and gestures). Explorer is optional and can be toggled without leaving the selected Workspace.
-- **Canvas Note Card (#203):** Note is a plain content card created and edited directly on Canvas. It has no standalone route, title field, icon, cover, header/footer or persistent toolbar. Selection is single-click; editing is double-click; creation focuses the editor; Escape exits editing. The editor is Markdown source with live styling: heading and emphasis markers hide when the caret leaves the line, and there is no formatting control or slash menu; recovery state is contextual and dismissible. Geometry belongs to the Canvas instance, while canonical content is shared by Note identity. Read-only embeds/previews never mount another editor; missing targets state the condition without mutating content. Removing an instance does not delete its Note.
-- **Removed from navigation:** standalone Note view, Split View, Focus Mode, Activity indicators/dock, and their switches/rails. No permanent page or navigation for these modes.
-- **Global utilities:** Quick Open (`Ctrl/Cmd+K`), Settings, backup export/restore, Trash, confirmations, and Canvas conflict recovery remain reachable in both content states.
+- **Welcome, existing library:** show the Notespace paper-stack Workspace cards, compact continue/resume entry, library search and creation actions. No second dashboard, stats, activity feed or redundant navigation.
+- **Workspace & Canvas Chrome:** full-bleed Excalidraw Canvas with floating left tool rail, Diagram palette, and native Notespace SVG geometry. Single upper-right borderless ghost **More canvas actions (`⋯`)** (`Canvas options`) owns View/Display (`Grid`, `Dotted grid`, `Object snapping`, `Full title for folded cards`, `Minimap`, `Focus mode`), Navigation mode (`Trackpad`/`Mouse`), Background, File & export, and Reset. Bottom-right keeps only a compact flat Zoom Pill (`-`, `100%` reset, `+`, `Fit`). Explorer is optional and can be toggled without leaving the selected Workspace.
+- **Canonical Card Surfaces:** Notespace supports exactly **three canonical Card surfaces**:
+  1. **Inline Canvas Card** — edited directly on Canvas (single-click select, double-click edit, Markdown source with live styling, scene-owned geometry + shared Note identity; removing an instance does not delete its Note);
+  2. **Right Side Panel (`Side Cards`)** — opened directly from Right Dock `Cards` or Canvas;
+  3. **Full-Page Card (`/cards/$noteId`)** — dedicated expanded Card editor tab.
+  Do not add Card Popup Modal (`?card=` removed), Focus Modal, Info Modal, Quick Preview modal, or Note Picker modal overlays.
+- **Removed from navigation:** Card Popup Modal (`?card=`), redundant Focus Modal, Info Modal, Quick Preview modal, Note Picker modal, Split View, Activity indicators/dock, and unconfirmed inline Trash/destructive delete in `/cards` or `/highlights`.
+- **Global utilities & Trash:** Quick Open (`Ctrl/Cmd+K` or `Ctrl/Cmd+O`), Settings, backup export/restore, confirmations, and Canvas conflict recovery remain reachable in all states. **Single Trash owner:** `Settings → Data & backup` owns Trash restore and permanent deletion; inline Trash/delete actions in `/cards`, `/highlights`, and `/tags` require explicit `ConfirmDialog` confirmation.
 - **Desktop:** frameless adaptive window controls overlay the single shell without a top bar (macOS stationary traffic lights top-left; Windows borderless `─ □ ×` top-right plus a 10px top drag strip). Avoid extra Workspace rail or duplicate branding; browser and Tauri share product behavior.
-- **Compatibility:** old links to a Workspace remain valid; legacy `?note=...` and `?block=...` query state is ignored because the Note editor no longer exists. Existing local pane-layout preferences may be ignored, never treated as authored data or destructively migrated. Preserve historical Activity/Task/Milestone records while rejecting pre-Canvas-only Note backups.
+- **Compatibility:** old links to a Workspace remain valid; legacy `?note=...` and `?block=...` query state is ignored. Existing local pane-layout preferences may be ignored, never treated as authored data or destructively migrated. Preserve historical Activity/Task/Milestone records while rejecting pre-Canvas-only Note backups.
 
 ## Layout archetypes
 
 | Surface | Ownership | UI contract |
 | --- | --- | --- |
 | Welcome (first-run) | Route + library feature | Same shell, centered outline empty state, Create/Restore entry, no Canvas tool rail |
-| Welcome (existing library) | Route + `WorkspaceLibrary` | Same shell, existing paper-stack cards (max 196px, radius 18px), optional 228px Explorer |
-| Workspace authoring | `WorkspacePage` + Canvas feature | Persistent shell, full-bleed Canvas, floating native tools, one Canvas options panel |
-| Note editing | Workspace Canvas | Inline plain card; selected, editing, manipulating and recoverable save states; no separate route |
-| Utilities | Settings, Quick Open, data/recovery | Overlays keep accessible focus and recoverable pending/error states |
+| Welcome (existing library) | Route + `WorkspaceLibrary` | Same shell, existing paper-stack cards (max 196px, radius 18px), optional Explorer |
+| Workspace authoring | `WorkspacePage` + Canvas feature | Persistent shell, full-bleed Canvas, floating left rail, single upper-right `More canvas actions (⋯)`, bottom-right flat Zoom Pill |
+| Card editing | Canvas, Right Dock, `/cards/$noteId` | 3 canonical surfaces: Inline Canvas Card, Right Side Panel (`Side Cards`), Full-Page Card (`/cards/$noteId`) |
+| Utilities | Settings, Quick Open, data/recovery | Flat overlays (`1px solid var(--line)`, zero blur/shadow) with accessible focus and recoverable pending/error states |
 
 ## Workspace editor and Canvas contract
 
-Preserve existing Excalidraw primitives, diagrams, code blocks, image assets, keyboard shortcuts, pan/zoom and undo/redo. Canvas is the sole authored content boundary. A Note card's geometry and typed identity reference are scene-owned; its versioned content is Note-store-owned. Read-only instances render semantic content without mounting another editor. Light/dark rendering uses semantic tokens; failed or conflicting saves retain the draft and expose recovery.
+Preserve existing Excalidraw primitives, diagrams, code blocks, image assets, keyboard shortcuts, pan/zoom and undo/redo. A Note card's geometry and typed identity reference are scene-owned; its versioned content is Note-store-owned and shared across the three canonical Card surfaces. Read-only instances render semantic content without mounting another editor. Rendering uses semantic tokens across all five curated light palettes; failed or conflicting saves retain the draft and expose recovery.
 
 Keep Canvas granular autosave and conflict handling, blocking unsafe navigation/desktop close until pending Canvas snapshots are settled. Maintain a recoverable empty Canvas state; distinguish genuinely empty Canvas from content positioned offscreen (offer **Back to content** where applicable).
 
-Preserve theme, Open Sans, the semantic tokens below, 4px spacing rhythm, 6px controls, 8px popup surfaces and low-elevation Canvas chrome. Use the approved outline empty state for a genuinely empty library; retain the existing Welcome resume/card composition when Workspaces exist. Keyboard, reduced motion, focus restoration and touch/pointer interaction must remain usable.
+Preserve theme, Open Sans, the semantic tokens below, 4px spacing rhythm, 6px controls, 8px popup surfaces, 12px dialogs, and flat zero-shadow Canvas chrome. Use the approved outline empty state for a genuinely empty library; retain the existing Welcome resume/card composition when Workspaces exist. Keyboard, reduced motion, focus restoration and touch/pointer interaction must remain usable.
 
-Canvas chrome has three explicit scopes: the left rail creates and selects content, direct upper-right controls own fit, zoom and history, the adjacent **More canvas actions** panel owns secondary view, background, library, file, export, navigation and help actions, and the contextual selection toolbar owns selected-object actions. Secondary tool overflow opens by click, keyboard focus, or touch—not hover—and exposes visible group labels and tool names. A secondary tool remains reflected in the rail after selection. Fit, zoom and history remain compact labelled icon controls aligned with the More trigger, not nested inside its popup. Canvas options opens vertically below More with its right edge aligned to that trigger; it stays scrollable but never exposes a scrollbar.
+Canvas chrome has clear, non-overlapping scopes: the left rail creates and selects content; the single upper-right **More canvas actions (`⋯`)** (`Canvas options`) panel owns View/Display (`Grid`, `Dotted grid`, `Object snapping`, `Full title for folded cards`, `Minimap`, `Focus mode`), Navigation mode (`Trackpad`/`Mouse`), Background, File & export, and Reset; bottom-right keeps only a compact flat Zoom Pill (`-`, `100%` reset, `+`, `Fit`); and the contextual selection toolbar owns selected-object actions. Secondary tool overflow opens by click, keyboard focus, or touch—not hover—and exposes visible group labels and tool names. A secondary tool remains reflected in the rail after selection. Canvas options opens vertically below More with its right edge aligned to that trigger; it stays scrollable without exposing a scrollbar (`no-scrollbar`).
 
 Tool defaults use compact vertical controls beside the active rail button, horizontal above the mobile rail. Idle Select has no property controls. Selected-object actions form a horizontal toolbar 4px above the selection bounds, clamped to the Canvas viewport; when there is no room above, it moves below. The toolbar exposes at most three type-sensitive quick actions. **More selected shape actions** contains actions not already visible, including applicable properties omitted from the quick controls. Batch properties display shared values or Mixed; multiple Pen strokes retain Pressure and multiple shapes retain Corners. A round stroke swatch distinguishes Colors from shape creation.
 
@@ -57,13 +62,13 @@ Default direction:
 
 - clean, compact, minimalist, restrained, intentional;
 - content-forward and editor/tool-like;
-- low elevation and disciplined surface count;
+- flat elevation (`--shadow-*: none`) and disciplined surface count;
 - controlled spacing rather than oversized whitespace;
-- clear alignment and grouping before borders/shadows;
+- clear alignment, grouping, and crisp `1px solid var(--line)` borders instead of drop shadows or blur;
 - subtle motion only when it explains state or continuity;
-- light and dark modes must remain coherent.
+- all five curated light palettes (`Graphite` default, `Paper`, `Stone`, `Sage`, `Amber`) remain coherent and WCAG AA compliant.
 
-Glassmorphism or bento composition is allowed only when it has a clear semantic or structural job. Neither is a default styling recipe. Workspace library cards use a soft `--tint` thumbnail field with `--surface` paper sheets and a translucent, blurred metadata surface to separate identity from supporting details without changing the compact card hierarchy; accent appears only on hover and focus.
+Popups, context menus, dialogs, and overlays stay flat with crisp `1px solid var(--line)` borders and zero `backdrop-blur` (dialogs use a flat `bg-black/30` overlay scrim). Glassmorphism and bento composition are not default styling recipes.
 
 ## Design tokens
 
@@ -82,29 +87,29 @@ Do not introduce a one-off hex color, shadow, radius, or animation duration insi
 
 ### Color tokens
 
-The application uses semantic colors so the same component stays coherent across **adaptive modes** (`System`, `Light`, `Dark`) and **five curated color palettes** (`Paper` default, `Stone`, `Sage`, `Amber`, and `Graphite`). Components consume token names (`var(--surface)`, `var(--ink)`, `var(--accent)`), never palette-specific hex values.
+The runtime uses **Light mode** with **five curated color palettes** (`Graphite` default, `Paper`, `Stone`, `Sage`, and `Amber`), all verified WCAG AA in `apps/web/src/shared/styles/design-tokens.test.ts`. Components consume semantic token names (`var(--surface)`, `var(--ink)`, `var(--accent)`), never palette-specific hex values.
 
-Default palette (**Paper — Warm Paper & Indigo**):
+Default palette (**Graphite — Neutral Monochrome**):
 
-| Token | Light | Dark | Role |
-| --- | --- | --- | --- |
-| `--bg` | `#F3EFE7` | `#141311` | Application background and page canvas outside contained surfaces |
-| `--surface` | `#FFFDF9` | `#24211D` | Cards, panels, popups, inputs, and editor chrome |
-| `--sidebar` | `#EBE6DC` | `#1A1815` | Secondary navigation and low-emphasis workspace regions |
-| `--canvas` | `#F7F4ED` | `#171513` | Drawing surface behind Excalidraw content |
-| `--ink` | `#23201B` | `#EBE6DD` | Primary text, icons, and high-emphasis content |
-| `--muted` | `#60594F` | `#A19A8E` | Supporting text, metadata, inactive icons, and hints |
-| `--line` | `#E1DACD` | `#35312B` | Dividers, input borders, panel borders, and quiet outlines |
-| `--accent` | `#3252B6` | `#8CAAF9` | Focus, selected controls, links, active icons, workspace card hover, and primary emphasis |
-| `--tint` | `#E9EEF9` | `#252F49` | Hover background, active background, selected rows, and soft emphasis |
-| `--button` | `#25221D` | `#EBE6DD` | Primary action background |
-| `--button-text` | `#FFFDF9` | `#1A1815` | Text and icons on the primary action |
-| `--danger` | `#B33C3C` | `#F28E88` | Destructive actions and error state |
-| `--warning` | `#8E5B12` | `#EAB665` | Non-blocking warnings and partial operation results |
-| `--danger-foreground` | `#FFFFFF` | `#1A1815` | Readable text/icon on a filled destructive button |
-| `--success` | `#396D4F` | `#81C097` | Saved, completed, or healthy state; readable over light/dark tinted surfaces |
+| Token | Value | Role |
+| --- | --- | --- |
+| `--bg` | `#F3F3F4` | Application background and page canvas outside contained surfaces |
+| `--surface` | `#FFFFFF` | Cards, panels, popups, inputs, and editor chrome |
+| `--sidebar` | `#ECECED` | Secondary navigation and low-emphasis workspace regions |
+| `--canvas` | `#F7F7F8` | Drawing surface behind Excalidraw content |
+| `--ink` | `#1C1C1E` | Primary text, icons, and high-emphasis content |
+| `--muted` | `#58585E` | Supporting text, metadata, inactive icons, and hints |
+| `--line` | `#DFDFDF` | Dividers, input borders, panel borders, and quiet outlines |
+| `--accent` | `#46495C` | Focus, selected controls, links, active icons, and primary emphasis |
+| `--tint` | `#EBEBEF` | Hover background, active background, selected rows, and soft emphasis |
+| `--button` | `#1C1C1E` | Primary action background |
+| `--button-text` | `#FFFFFF` | Text and icons on the primary action |
+| `--danger` | `#B53844` | Destructive actions and error state |
+| `--warning` | `#8E5C10` | Non-blocking warnings and partial operation results |
+| `--danger-foreground` | `#FFFFFF` | Readable text/icon on a filled destructive button |
+| `--success` | `#356F4F` | Saved, completed, or healthy state |
 
-Additional curated palettes in `globals.css` (`data-palette`): **Stone** (architectural mineral neutrals with Cobalt `#2858D8` / `#91B1FF`), **Sage** (botanical linen with Pine `#226A56` / `#72C4A8`), **Amber** (warm editorial paper with Fox Terracotta `#A9431A` / `#EC9066`), and **Graphite** (pure distraction-free monochrome `#46495C` / `#B4B8CC`). Every palette keeps consistent neutral undertones within its light and dark modes and meets WCAG AA (≥ 4.5:1) across all surfaces. Canvas Note Cards adapt their tinted surfaces between calm paper-dyed tones in Light mode and deep atmospheric tinted surfaces in Dark mode.
+Additional curated palettes in `globals.css` (`data-palette`): **Paper** (soft warm alabaster with restrained slate-indigo `#484F69`), **Stone** (cool mineral neutrals with calm slate-blue `#3D5278`), **Sage** (subtle mineral linen with muted pine `#3D5C50`), and **Amber** (warm sandstone neutrals with restrained clay `#7A4E3A`). Every palette meets WCAG AA (≥ 4.5:1) across all surfaces.
 
 The Tailwind theme aliases map these semantics to utility names:
 
@@ -133,13 +138,12 @@ Notespace uses Open Sans throughout the application. The available local weights
 | Token / usage | Value | Guidance |
 | --- | --- | --- |
 | `--font-sans` | `Open Sans, system-ui, sans-serif` | Default for body, controls, editor chrome, and Excalidraw UI |
-| Body | `14px` | Default document and application text |
-| Display / page title | `25–30px` | Use sparingly for Home or focused entry points |
-| Section title | `12–14px`, weight 500–600 | Titles for contained sections and panels |
-| Navigation row | `13px`, weight 400–500 | Explorer category and Workspace rows |
-| Compact control | `12px`, weight 500 | Buttons, tabs, toolbar labels, and compact navigation |
-| Supporting text | `11px`, weight 400–500 | Metadata, descriptions, shortcut hints, and helper copy; 11px is the floor in shell, Settings and shared primitives |
-| Canvas chrome caption | `8–10px`, weight 400–500 | Legacy dense Canvas chrome and Note popovers only (kbd hints, icon grids); migrate to 11px when their geometry allows |
+| `text-title` | `21px` (`1.3125rem`) | Route/page titles and focused entry headings (avoid arbitrary `text-2xl`) |
+| `text-base` | `14px` (`0.875rem`) | Default document text, brand wordmark, and application body |
+| `text-nav` | `13px` (`0.8125rem`), weight 400–500 | Explorer rows, dialog headers, and navigation items |
+| `text-sm` | `12px` (`0.75rem`), weight 500 | Buttons, tabs, settings labels, toolbar labels, and compact navigation |
+| `text-xs` | `11px` (`0.6875rem`), weight 400–500 | Metadata, descriptions, shortcut hints, and helper copy; 11px floor in shell, Settings, and shared primitives |
+| `text-2xs` | `10px` (`0.625rem`), weight 400–500 | Dense Canvas chrome captions and keyboard badges only |
 | Primary weight | `500` | Default emphasis for controls and compact labels |
 | Strong weight | `600` | Page titles, section headings, and selected state labels |
 
@@ -201,22 +205,28 @@ Focus is stateful feedback, not decoration. Do not render a persistent focus rin
 
 ### Elevation and overlay tokens
 
-Notespace is low-elevation. Floating Canvas chrome (rail, view controls, selection/code toolbars, Canvas popups) uses the light `--shadow-float` token so it lifts off the drawing surface without competing with content; hierarchy still comes from placement, borders, and tint.
+Notespace uses **flat elevation** with zero shadows and zero decorative blur. All `--shadow-*` tokens (`--shadow-xs`, `--shadow-card`, `--shadow-card-hover`, `--shadow-float`, `--shadow-popup`, `--shadow-dialog`) are `none`. Hierarchy comes from placement, surface contrast, tint, and crisp `1px solid var(--line)` borders.
 
 | Layer | Current value | Use |
 | --- | --- | --- |
-| Flat surface | `none` | Excalidraw islands, main content surfaces |
-| Floating chrome | `var(--shadow-float)` = `0 1px 2px #0000000a, 0 4px 12px #0000000f` (dark: `#0006` / `#00000059`) | Canvas rail, view controls, selection and code toolbars, Diagram palette |
-| Lightweight popup | `var(--shadow-popup)` = `0 12px 32px #0002` | Shared `PopupSurface`, context menus, Note card popups, Workspace card hover, and activity dock outside the Canvas |
-| Dialog | Existing `shadow-2xl shadow-black/20` | Modal confirmation and dialog surfaces only |
+| Flat surfaces & chrome | `shadow: none`, `1px solid var(--line)`, solid `bg-surface` | Excalidraw islands, Canvas rail, Zoom Pill, selection/code toolbars, Diagram palette |
+| Popups & context menus | `shadow: none`, `1px solid var(--line)`, solid `bg-surface`, zero `backdrop-blur` | `AnchoredPopover`, `ContextMenu`, Canvas options, Note card popups |
+| Dialogs | `shadow: none`, `1px solid var(--line)`, `rounded-xl`, flat `bg-black/30` overlay (zero `backdrop-blur`) | Settings, Quick Open, confirmations, and recovery dialogs |
 
-Canvas overlay strata are local implementation tokens and should remain consistent:
+Overlay z-index strata are semantic CSS variables in `globals.css` consumed via `z-[var(--z-*)]` (never magic numeric z-indices):
 
 ```text
-utility bar       → z-10
-Canvas rail host   → z-100
-tooltip portal     → z-200
-Canvas panel       → z-1000
+--z-base          → 10
+--z-sticky        → 20
+--z-shell-backdrop → 30
+--z-shell-overlay → 40
+--z-desktop-chrome → 55
+--z-canvas-chrome → 60
+--z-popover       → 70
+--z-context-menu  → 80
+--z-dialog-overlay → 90
+--z-dialog        → 95
+--z-toast         → 200
 ```
 
 An overlay must still be positioned from its owning anchor. A larger z-index is not a substitute for correct placement, ownership, or dismissal behavior.
@@ -277,13 +287,12 @@ Every interactive component needs an accessible name and a keyboard path. Icon-o
 
 ## Color and emphasis
 
-Notespace is **neutral-first** and **user-adaptive**. Writing and spatial thinking are the primary visual subjects; UI color supports navigation and focus without competing with user-authored notes or Canvas content:
+Notespace is **neutral-first** and **light-only**. Writing and spatial thinking are the primary visual subjects; UI color supports navigation and focus without competing with user-authored notes or Canvas content:
 
-- **Adaptive Mode:** users choose `System` (live `prefers-color-scheme`), `Light`, or `Dark` in Settings → Appearance.
-- **Curated Color Themes:** users choose between `Paper` (default warm paper + indigo `#3252B6` / `#8CAAF9`), `Stone` (cool architectural stone + cobalt `#2858D8` / `#91B1FF`), `Sage`, `Amber`, and `Graphite`. Preferences live locally in browser storage (`notespace-theme`, `notespace-palette`).
+- **Light Mode & Curated Color Palettes:** runtime runs in Light mode with five curated palettes selectable in `Settings → General` (`Graphite` default, `Paper`, `Stone`, `Sage`, and `Amber`), persisted locally in browser storage (`notespace-palette`). There is no Dark mode toggle in Settings.
 - **Fixed Brand Mark:** the Fox Spirit mark stays Cobalt `#2858D8` and White `#FFFFFF` across all palettes.
 
-The active palette accent colors theme-aware navigation, focus, selected states, and new diagram presets. Existing user-authored Canvas colors are content and must not be rewritten during a theme or palette change.
+The active palette accent colors theme-aware navigation, focus, selected states, and new diagram presets. Existing user-authored Canvas colors are content and must not be rewritten during a palette change.
 
 ### Color distribution
 
@@ -311,16 +320,17 @@ The current runtime defines color values directly in semantic tokens; **do not i
 - **Primary actions:** use neutral `--button` / `--button-text` by default, not an accent-blue button on every page. Filled destructive actions use `--danger` / `--danger-foreground` as a pair; never force white text for every theme.
 - **Selected, active, or focused:** pair `--tint` with `--accent` where needed; preserve the shared keyboard focus outline. Hover uses restrained tint.
 - **Destructive or success feedback:** use `--danger` or `--success` only for their state meaning; accompany color with clear text, icons, or labels when needed.
+- **Navigation icons:** top-level navigation app icons (`Map`, `Cards`, `Journal`, `Highlights`, `Tags`) use calm neutral semantic tokens (`border-line bg-surface text-muted` default; `border-accent/40 bg-tint text-accent` active) — never `--success` or `--warning` status hues.
 - **Exceptional fixed colors:** allowed for user-authored content, illustrations, syntax/data palettes, logos, or deliberate terminal previews; keep them scoped and document why a semantic token is unsuitable.
 - Do not introduce additional accent hues, gradients, glow, neon, or decorative color noise into functional UI surfaces.
 
 Emphasis should come primarily from information hierarchy, density, typography, spacing, and state—not saturation.
 
-### Contrast and light/dark verification
+### Contrast verification
 
 - Target **WCAG AA**: at least **4.5:1 for normal text**, **3:1 for large text**, and **3:1 for essential non-text UI indicators** against adjacent colors where applicable. Evaluate actual rendered surfaces, including opacity and overlays.
-- Check text, links, placeholders, inactive-but-readable labels, focus indicators, selected states, and Canvas controls in both light and dark mode. Decorative or disabled-only elements do not need to be forced into normal-text treatment.
-- **Resolved baseline contrast:** every curated palette (`Paper`, `Stone`, `Sage`, `Amber`, `Graphite`) is verified in `apps/web/src/shared/styles/design-tokens.test.ts` to reach at least **4.5:1** for `--ink`, `--muted`, `--accent`, `--success`, `--danger`, and `--warning` over `--bg`, `--surface`, `--sidebar`, `--canvas`, and `--tint`, as well as `--danger-foreground` over `--danger` and `--button-text` over `--button`.
+- Check text, links, placeholders, inactive-but-readable labels, focus indicators, selected states, and Canvas controls across every palette. Decorative or disabled-only elements do not need to be forced into normal-text treatment.
+- **Resolved baseline contrast:** every curated light palette (`Graphite`, `Paper`, `Stone`, `Sage`, `Amber`) is verified in `apps/web/src/shared/styles/design-tokens.test.ts` to reach at least **4.5:1** for `--ink`, `--muted`, `--accent`, `--success`, `--danger`, and `--warning` over `--bg`, `--surface`, `--sidebar`, `--canvas`, and `--tint`, as well as `--danger-foreground` over `--danger` and `--button-text` over `--button`.
 - Preserve the approved Cobalt / White Fox Spirit brand mark across palettes; brand illustrations never override semantic UI state colors.
 
 ### Fox Spirit brand asset contract
@@ -350,7 +360,7 @@ The approved rebrand uses **Cobalt `#2858D8` and White `#FFFFFF`** for the fox c
 Reject UI that relies on any of the following without a concrete information or interaction purpose:
 
 - giant gradient hero areas;
-- neon glow or excessive blur;
+- neon glow, drop shadows, or `backdrop-blur` on flat surfaces;
 - decorative sparkles/AI motifs;
 - excessive glass cards or nested card-on-card framing;
 - oversized rounded rectangles around ordinary content;
@@ -368,7 +378,7 @@ A design change is not complete because the page renders or matches a screenshot
 - primary action remains obvious;
 - progressive disclosure still works;
 - keyboard navigation/focus remains usable;
-- light/dark state remains coherent when affected;
+- all curated light palettes remain coherent when affected;
 - foreground/background contrast and semantic color roles remain valid on the affected surfaces;
 - narrow layout remains usable when affected;
 - workspace focus is not diluted by library/dashboard chrome;

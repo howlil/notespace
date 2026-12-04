@@ -14,12 +14,12 @@ func sampleBackup() domain.LibraryBackup {
 	now := "2026-11-25T00:00:00Z"
 	ws := domain.Workspace{
 		WorkspaceSummary: domain.WorkspaceSummary{
-			ID:         "ws-1",
-			CategoryID: domain.UncategorizedCategoryID,
-			Title:      "Architecture",
-			CreatedAt:  now,
-			UpdatedAt:  now,
-			Version:    1,
+			ID:        "ws-1",
+			ParentID:  nil,
+			Title:     "Architecture",
+			CreatedAt: now,
+			UpdatedAt: now,
+			Version:   1,
 		},
 		Canvas: domain.CanvasSnapshot{
 			Format:  "excalidraw",
@@ -32,9 +32,6 @@ func sampleBackup() domain.LibraryBackup {
 		Format:      domain.LibraryBackupFormat,
 		Version:     domain.LibraryBackupVersion,
 		GeneratedAt: now,
-		Categories: []domain.CategorySummary{{
-			ID: domain.UncategorizedCategoryID, Title: "Uncategorized", CreatedAt: now, UpdatedAt: now,
-		}},
 		Workspaces: []domain.WorkspaceEnvelope{{
 			Project: ws,
 			Assets: []domain.StoredAsset{{
@@ -77,11 +74,316 @@ func TestArchiveDecodeRejectsUnsafeEntryPaths(t *testing.T) {
 	}
 }
 
-func TestValidateLibraryBackupRequiresUncategorizedCategory(t *testing.T) {
+func TestValidateLibraryBackupRejectsMissingParentAndCycles(t *testing.T) {
 	b := sampleBackup()
-	b.Categories[0].ID = "custom"
-	b.Workspaces[0].Project.CategoryID = "custom"
+	missing := "missing-parent"
+	b.Workspaces[0].Project.ParentID = &missing
 	if err := domain.ValidateLibraryBackup(b); !errors.Is(err, domain.ErrBackupInvalid) {
-		t.Fatalf("error = %v, want ErrBackupInvalid", err)
+		t.Fatalf("missing parent error = %v, want ErrBackupInvalid", err)
+	}
+
+	b = sampleBackup()
+	ws2 := b.Workspaces[0]
+	ws2.Project.ID = "ws-2"
+	ws2.Assets = nil
+	p1 := "ws-2"
+	p2 := "ws-1"
+	b.Workspaces[0].Project.ParentID = &p1
+	ws2.Project.ParentID = &p2
+	b.Workspaces = append(b.Workspaces, ws2)
+	if err := domain.ValidateLibraryBackup(b); !errors.Is(err, domain.ErrBackupInvalid) {
+		t.Fatalf("cycle error = %v, want ErrBackupInvalid", err)
+	}
+}
+
+func docV2(t *testing.T, md string) json.RawMessage {
+	t.Helper()
+	raw, err := domain.ConvertMarkdownToDocV2(md)
+	if err != nil {
+		t.Fatalf("ConvertMarkdownToDocV2(%q): %v", md, err)
+	}
+	return raw
+}
+
+func TestArchiveV6RoundTripWithTagsAndNoteTags(t *testing.T) {
+	now := "2026-11-26T00:00:00Z"
+	b := sampleBackup()
+	b.Notes = []domain.Note{{
+		ID:            "note-1",
+		SchemaVersion: domain.NoteSchemaVersion,
+		Revision:      1,
+		Document:      docV2(t, "# Hello"),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}}
+	b.Tags = []domain.Tag{{
+		ID:            "tag-1",
+		Name:          "Design",
+		NormalizedKey: "design",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}}
+	b.NoteTags = []domain.NoteTag{{
+		NoteID:    "note-1",
+		TagID:     "tag-1",
+		CreatedAt: now,
+	}}
+
+	raw, err := Encode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Tags) != 1 || decoded.Tags[0].NormalizedKey != "design" {
+		t.Fatalf("decoded tags = %+v", decoded.Tags)
+	}
+	if len(decoded.NoteTags) != 1 || decoded.NoteTags[0].NoteID != "note-1" || decoded.NoteTags[0].TagID != "tag-1" {
+		t.Fatalf("decoded noteTags = %+v", decoded.NoteTags)
+	}
+}
+
+func TestArchiveDecodesV5ManifestWithoutTags(t *testing.T) {
+	now := "2026-11-25T00:00:00Z"
+	manifest := Manifest{
+		Format:        domain.LibraryBackupFormat,
+		Version:       5,
+		SchemaVersion: 17,
+		GeneratedAt:   now,
+		Workspaces: []WorkspaceEnvelope{{
+			Project: sampleBackup().Workspaces[0].Project,
+			Assets:  []Asset{},
+		}},
+		Trash: []TrashRecord{},
+		Blobs: []Blob{},
+	}
+	raw, err := writeArchive(manifest, map[string][]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode v5 failed: %v", err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatalf("Validate v5 failed: %v", err)
+	}
+	if len(decoded.Workspaces) != 1 || len(decoded.Tags) != 0 || len(decoded.NoteTags) != 0 {
+		t.Fatalf("unexpected v5 decoded backup: %+v", decoded)
+	}
+}
+
+func TestArchiveV7RoundTripWithMapCanvasNoteKindAndTrashGroup(t *testing.T) {
+	now := "2026-11-27T00:00:00Z"
+	b := sampleBackup()
+	b.Notes = []domain.Note{{
+		ID:            "note-journal",
+		SchemaVersion: domain.NoteSchemaVersion,
+		Kind:          domain.NoteKindJournal,
+		Revision:      1,
+		Document:      docV2(t, "# Journal"),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}}
+	b.MapCanvas = &domain.CanvasState{
+		Canvas: domain.CanvasSnapshot{
+			Format:  "excalidraw",
+			Version: 1,
+			Data:    json.RawMessage(`{"elements":[{"id":"tile-1","type":"rectangle"}],"appState":{},"files":{}}`),
+		},
+		Version:   2,
+		UpdatedAt: now,
+	}
+	trashed := b.Workspaces[0]
+	trashed.Project.ID = "ws-trashed"
+	trashed.Assets = nil
+	b.Trash = []domain.TrashRecord{{
+		ID:           "ws-trashed",
+		ParentID:     nil,
+		Title:        "Trashed",
+		DeletedAt:    now,
+		TrashGroupID: "ws-trashed",
+		Payload:      trashed,
+	}}
+
+	raw, err := Encode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Notes) != 1 || decoded.Notes[0].Kind != domain.NoteKindJournal {
+		t.Fatalf("decoded note kind = %+v, want journal", decoded.Notes)
+	}
+	if decoded.MapCanvas == nil || decoded.MapCanvas.Version != 2 {
+		t.Fatalf("decoded mapCanvas = %+v, want version 2", decoded.MapCanvas)
+	}
+	if len(decoded.Trash) != 1 || decoded.Trash[0].TrashGroupID != "ws-trashed" {
+		t.Fatalf("decoded trash = %+v, want trashGroupId ws-trashed", decoded.Trash)
+	}
+}
+
+func TestArchiveV6ImportNormalizesNoteKind(t *testing.T) {
+	now := "2026-11-26T00:00:00Z"
+	manifest := Manifest{
+		Format:        domain.LibraryBackupFormat,
+		Version:       6,
+		SchemaVersion: 18,
+		GeneratedAt:   now,
+		Notes: []domain.Note{{
+			ID:            "note-legacy-kind",
+			SchemaVersion: domain.NoteSchemaVersion,
+			Revision:      1,
+			Document:      docV2(t, "Plain"),
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}},
+		Workspaces: []WorkspaceEnvelope{{
+			Project: sampleBackup().Workspaces[0].Project,
+			Assets:  []Asset{},
+		}},
+		Trash: []TrashRecord{},
+		Blobs: []Blob{},
+	}
+	raw, err := writeArchive(manifest, map[string][]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode v6 failed: %v", err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatalf("Validate v6 failed: %v", err)
+	}
+	if len(decoded.Notes) != 1 || decoded.Notes[0].Kind != domain.NoteKindNote {
+		t.Fatalf("decoded v6 note kind = %+v, want %q", decoded.Notes, domain.NoteKindNote)
+	}
+	if decoded.MapCanvas != nil {
+		t.Fatalf("decoded v6 mapCanvas = %+v, want nil", decoded.MapCanvas)
+	}
+}
+
+func TestArchiveV11RoundTripWithTagHierarchyAndViewCardOrder(t *testing.T) {
+	now := "2026-12-03T00:00:00Z"
+	parentTagID := "tag-parent"
+	b := sampleBackup()
+	b.Tags = []domain.Tag{
+		{
+			ID:            "tag-child",
+			ParentID:      &parentTagID,
+			Name:          "Backend",
+			NormalizedKey: "backend",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+		{
+			ID:            parentTagID,
+			ParentID:      nil,
+			Name:          "Engineering",
+			NormalizedKey: "engineering",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+	}
+	b.TagViews = []domain.TagView{{
+		ID:            "view-1",
+		TagID:         parentTagID,
+		Name:          "Kanban",
+		Kind:          "kanban",
+		Filter:        json.RawMessage(`{"conjunction":"and","rules":[]}`),
+		Sort:          json.RawMessage(`[]`),
+		HiddenColumns: []string{},
+		CardOrder:     map[string][]string{"opt-todo": {"note-a", "note-b"}},
+		SortOrder:     0,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}}
+
+	raw, err := Encode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Tags) != 2 || decoded.Tags[0].ParentID == nil || *decoded.Tags[0].ParentID != parentTagID {
+		t.Fatalf("decoded tags = %+v", decoded.Tags)
+	}
+	if len(decoded.TagViews) != 1 || len(decoded.TagViews[0].CardOrder["opt-todo"]) != 2 {
+		t.Fatalf("decoded tagViews = %+v", decoded.TagViews)
+	}
+
+	// Reject tag parent cycle in backup validation.
+	childID := "tag-child"
+	decoded.Tags[1].ParentID = &childID
+	if err := domain.ValidateLibraryBackup(decoded); !errors.Is(err, domain.ErrBackupInvalid) {
+		t.Fatalf("tag cycle validation err = %v, want ErrBackupInvalid", err)
+	}
+}
+
+func TestArchiveDecodesV10ManifestWithoutParentIDOrCardOrder(t *testing.T) {
+	now := "2026-12-01T00:00:00Z"
+	manifest := Manifest{
+		Format:        domain.LibraryBackupFormat,
+		Version:       10,
+		SchemaVersion: 22,
+		GeneratedAt:   now,
+		Tags: []domain.Tag{{
+			ID:            "tag-v10",
+			Name:          "LegacyTag",
+			NormalizedKey: "legacytag",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}},
+		TagViews: []domain.TagView{{
+			ID:            "view-v10",
+			TagID:         "tag-v10",
+			Name:          "Table",
+			Kind:          "table",
+			Filter:        json.RawMessage(`{"conjunction":"and","rules":[]}`),
+			Sort:          json.RawMessage(`[]`),
+			HiddenColumns: []string{},
+			SortOrder:     0,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}},
+		Workspaces: []WorkspaceEnvelope{{
+			Project: sampleBackup().Workspaces[0].Project,
+			Assets:  []Asset{},
+		}},
+		Trash: []TrashRecord{},
+		Blobs: []Blob{},
+	}
+	raw, err := writeArchive(manifest, map[string][]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("Decode v10 failed: %v", err)
+	}
+	if err := domain.ValidateLibraryBackup(decoded); err != nil {
+		t.Fatalf("Validate v10 failed: %v", err)
+	}
+	if decoded.Tags[0].ParentID != nil {
+		t.Fatalf("v10 tag parentId = %v, want nil", decoded.Tags[0].ParentID)
+	}
+	if decoded.TagViews[0].CardOrder == nil || len(decoded.TagViews[0].CardOrder) != 0 {
+		t.Fatalf("v10 view cardOrder = %+v, want empty non-nil map", decoded.TagViews[0].CardOrder)
 	}
 }

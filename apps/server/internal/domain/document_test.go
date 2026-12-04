@@ -14,24 +14,41 @@ func md(text string) json.RawMessage {
 	return raw
 }
 
-func TestParseDocumentAcceptsOnlyTheMarkdownEnvelope(t *testing.T) {
-	if _, err := ParseDocument(md("# ok\n\nbody")); err != nil {
-		t.Fatalf("valid Markdown rejected: %v", err)
+func TestParseDocumentAcceptsOnlyCanonicalDocV2(t *testing.T) {
+	if _, err := ParseDocument(EmptyDocV2()); err != nil {
+		t.Fatalf("EmptyDocV2 rejected: %v", err)
+	}
+	converted, err := ConvertMarkdownToDocV2("# ok\n\nbody")
+	if err != nil {
+		t.Fatalf("ConvertMarkdownToDocV2 failed: %v", err)
+	}
+	if _, err := ParseDocument(converted); err != nil {
+		t.Fatalf("valid Doc JSON v2 rejected: %v", err)
 	}
 	for name, raw := range map[string]string{
-		"retired rich doc": `{"type":"doc","content":[]}`,
-		"extra key":        `{"type":"markdown","text":"x","html":"<b>"}`,
-		"missing text":     `{"type":"markdown"}`,
-		"non-string text":  `{"type":"markdown","text":1}`,
-		"nul byte":         `{"type":"markdown","text":"a\u0000b"}`,
-		"not an object":    `"markdown"`,
-		"empty":            ``,
+		"retired rich doc":  `{"type":"doc","content":[]}`,
+		"legacy markdown":   `{"type":"markdown","text":"# ok"}`,
+		"wrong version":     `{"type":"doc","version":1,"content":[]}`,
+		"extra root key":    `{"type":"doc","version":2,"content":[],"html":"<b>"}`,
+		"missing content":   `{"type":"doc","version":2}`,
+		"non-array content": `{"type":"doc","version":2,"content":"x"}`,
+		"nul byte in text":  `{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"a\u0000b"}]}]}`,
+		"invalid blockId":   `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"has space"}}]}`,
+		"javascript link":   `{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:alert(1)"}}]}]}]}`,
+		"data url image":    `{"type":"doc","version":2,"content":[{"type":"imageBlock","attrs":{"src":"data:image/svg+xml,<svg/>"}}]}`,
+		"not an object":     `"doc"`,
+		"empty":             ``,
 	} {
 		if _, err := ParseDocument(json.RawMessage(raw)); !errors.Is(err, ErrNoteInvalid) {
 			t.Errorf("%s: error = %v, want ErrNoteInvalid", name, err)
 		}
 	}
-	if _, err := ParseDocument(md(strings.Repeat("a", MaxDocumentBytes))); !errors.Is(err, ErrNoteInvalid) {
+	oversized, _ := ConvertMarkdownToDocV2(strings.Repeat("a", MaxDocumentBytes))
+	if oversized != nil {
+		t.Errorf("oversized document should fail ConvertMarkdownToDocV2")
+	}
+	rawOversized := json.RawMessage(`{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"` + strings.Repeat("a", MaxDocumentBytes) + `"}]}]}`)
+	if _, err := ParseDocument(rawOversized); !errors.Is(err, ErrNoteInvalid) {
 		t.Errorf("oversized document error = %v, want ErrNoteInvalid", err)
 	}
 }
@@ -120,5 +137,43 @@ func TestParseSceneDataReadsActivePlacementsAndRejectsMalformedJSON(t *testing.T
 	}
 	if _, err := ParseSceneData(json.RawMessage(`not json`)); !errors.Is(err, ErrNoteInvalid) {
 		t.Fatalf("malformed scene error = %v, want ErrNoteInvalid", err)
+	}
+}
+
+func TestExtractNoteReferencesClassifiesAndExtractsExcerpts(t *testing.T) {
+	text := "# Source\n\nSee [spec](/workspaces/w1?noteId=target-1) and ![diagram](/workspaces/w1?noteId=target-2)\n\n" +
+		"Jump to [section](/workspaces/w1?noteId=target-1&blockId=b1).\n\n" +
+		"`[ignored](/workspaces/w1?noteId=ignored)`\n\n```\n[fenced](/workspaces/w1?noteId=ignored)\n```\n\n" +
+		"\\[escaped](/workspaces/w1?noteId=ignored) and [ext](https://example.com/workspaces/w1?noteId=ignored)"
+
+	refs := ExtractNoteReferences(md(text))
+	want := []ExtractedNoteReference{
+		{TargetNoteID: "target-1", Kind: BacklinkKindLink, Excerpt: "See spec and diagram"},
+		{TargetNoteID: "target-2", Kind: BacklinkKindEmbed, Excerpt: "See spec and diagram"},
+		{TargetNoteID: "target-1", Kind: BacklinkKindBlockRef, Excerpt: "Jump to section.", TargetBlockID: "b1"},
+	}
+	if !reflect.DeepEqual(refs, want) {
+		t.Fatalf("ExtractNoteReferences = %+v\nwant %+v", refs, want)
+	}
+}
+
+func TestExtractNoteReferencesAndBacklinksSupportCardLinks(t *testing.T) {
+	text := "# Source\n\n[card](/cards/n1) and ![embed](/cards/n1) and [block](/cards/n1?blockId=b1)\n\n" +
+		"[legacy](/workspaces/ws1?noteId=n1) and [invalid](/cards/a/b) and [empty](/cards/)"
+
+	refs := ExtractNoteReferences(md(text))
+	want := []ExtractedNoteReference{
+		{TargetNoteID: "n1", Kind: BacklinkKindLink, Excerpt: "card and embed and block"},
+		{TargetNoteID: "n1", Kind: BacklinkKindEmbed, Excerpt: "card and embed and block"},
+		{TargetNoteID: "n1", Kind: BacklinkKindBlockRef, Excerpt: "card and embed and block", TargetBlockID: "b1"},
+		{TargetNoteID: "n1", Kind: BacklinkKindLink, Excerpt: "legacy and invalid and empty"},
+	}
+	if !reflect.DeepEqual(refs, want) {
+		t.Fatalf("ExtractNoteReferences = %+v\nwant %+v", refs, want)
+	}
+
+	label, kinds := ExtractBacklinkInfo(md(text), "n1")
+	if label != "Source" || !reflect.DeepEqual(kinds, []string{BacklinkKindLink, BacklinkKindEmbed, BacklinkKindBlockRef}) {
+		t.Fatalf("ExtractBacklinkInfo = %q %v", label, kinds)
 	}
 }

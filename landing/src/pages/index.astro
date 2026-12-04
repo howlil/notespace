@@ -34,13 +34,13 @@ const groups = [
   ]],
   ['Canvas notes', [
     ['Note tool', 'Press N to add a note.'],
-    ['Place existing Note', 'Put one note in several workspaces.'],
+    ['Place in workspace', 'Put one card in several workspaces.'],
     ['Info & backlinks', 'Lists the workspaces a note is in, and its backlinks.'],
     ['Markdown', 'Headings, task lists, tables, and LaTeX math.'],
     ['Remove', 'Move to Trash, or Remove instance.'],
   ]],
   ['Library and search', [
-    ['Categories', 'The Explorer groups workspaces by category.'],
+    ['New sub-workspace', 'Nest workspaces inside each other in the Explorer.'],
     ['Workspace grid', 'Paged cards, with Previous and Next.'],
     ['Quick Open', 'Ctrl/⌘ K, then type to find a workspace.'],
     ['Trash', 'Restore a Workspace or Note, or use Delete permanently.'],
@@ -55,7 +55,7 @@ const groups = [
   ['Settings', [
     ['Theme', 'System, Light, or Dark.'],
     ['Color theme', 'Paper, Stone, Sage, Amber, or Graphite.'],
-    ['Library storage', 'Shows "Saved in this browser" on the web and "Saved on this device" in the desktop app.'],
+    ['Library storage', 'Shows "Stored in your Notespace server SQLite library" on the web and "Saved on this device" in the desktop app.'],
   ]],
 ]
 ---
@@ -164,11 +164,11 @@ const groups = [
           <header class="nx-head">
             <p class="nx-num" aria-hidden="true">05</p>
             <h2 id="library-title" class="nx-h2">Every workspace, one shortcut away.</h2>
-            <p>Categories sit in the Explorer. Ctrl/⌘ K opens Quick Open.</p>
+            <p>Sub-workspaces nest in the Explorer. Ctrl/⌘ K opens Quick Open.</p>
           </header>
           <div class="nx-pair">
             <figure class="nx-shot">
-              <img src="/product/library.webp" width="2160" height="1350" alt="Your workspaces as a card grid beside the Categories explorer." loading="lazy" decoding="async" />
+              <img src="/product/library.webp" width="2160" height="1350" alt="Your workspaces as a card grid beside the Explorer." loading="lazy" decoding="async" />
             </figure>
             <figure class="nx-shot">
               <img src="/product/quick-open.webp" width="2160" height="1350" alt="Quick Open with API typed in, returning API architecture under Engineering." loading="lazy" decoding="async" />

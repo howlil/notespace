@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getNote, trashNote } from "../platform/api/note-api";
-import { listAllWorkspaces } from "../platform/api/workspace-api";
+import { fetchAllWorkspaces } from "../platform/api/workspace-api";
 import { CardDetailPage } from "../app/pages/CardDetailPage";
 
 export const Route = createFileRoute("/cards/$noteId")({
@@ -41,10 +41,7 @@ function CardDetailRoute() {
       initialHighlightId={search.highlightId}
       initialTimestamp={search.t}
       trashCard={trashNote}
-      loadWorkspaces={async () => {
-        const page = await listAllWorkspaces({ limit: 50, snapshot: "start" });
-        return page.items;
-      }}
+      loadWorkspaces={() => fetchAllWorkspaces(Number.POSITIVE_INFINITY)}
     />
   );
 }

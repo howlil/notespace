@@ -197,7 +197,7 @@ export function SelectMenu({
         horizontalAlignment={horizontalAlignment}
         role="menu"
         aria-label={ariaLabel}
-        className="rounded-xl p-1"
+        className="max-h-[min(320px,calc(100dvh-16px))] rounded-xl p-1"
       >
         <div className="grid gap-0.5" style={{ width: menuWidth - 10 }} onKeyDown={handleMenuKeyDown}>
           {options.map((option, index) => {

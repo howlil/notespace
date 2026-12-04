@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { ensureJournalNote, getJournalOverview } from "../platform/api/journal-api";
 import { getNote, updateNote } from "../platform/api/note-api";
-import { listAllWorkspaces } from "../platform/api/workspace-api";
+import { fetchAllWorkspaces } from "../platform/api/workspace-api";
 import { JournalPage } from "../app/pages/JournalPage";
 
 type JournalSearch = {
@@ -28,10 +28,7 @@ function JournalRoute() {
       ensureJournalCard={ensureJournalNote}
       getCard={getNote}
       updateCard={updateNote}
-      loadWorkspaces={async () => {
-        const page = await listAllWorkspaces({ limit: 50, snapshot: "start" });
-        return page.items;
-      }}
+      loadWorkspaces={() => fetchAllWorkspaces(Number.POSITIVE_INFINITY)}
     />
   );
 }

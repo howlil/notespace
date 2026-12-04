@@ -19,6 +19,7 @@ export const browserProofPolicy = {
     override(/narrow Canvas/, "P2", "Narrow Canvas has no horizontal page overflow"),
   ]),
   "canvas/workspace-recovery.e2e.mjs": suite("P0", "Protect unconfirmed local assets and recover version conflicts without losing drafts"),
+  "library/card-workspace-lists.e2e.mjs": suite("P1", "Card and Journal routes offer Workspaces past one listing page"),
   "library/cards-right-dock.e2e.mjs": suite("P1", "Global Card Library filtering, Far-Right Icon Rail, and Docked Right Drawer workflows"),
   "library/critical-journeys.e2e.mjs": suite("P1", "First-run creation and legacy Workspace deep-link compatibility", [], /Welcome creates/),
   "library/edge-constraints.e2e.mjs": suite("P1", "Invalid Workspace titles cannot create partial records"),

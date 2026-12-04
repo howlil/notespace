@@ -10,7 +10,7 @@ import {
   trashNote,
   updateNote,
 } from "../platform/api/note-api";
-import { listAllWorkspaces } from "../platform/api/workspace-api";
+import { fetchAllWorkspaces } from "../platform/api/workspace-api";
 import { batchUpdateNoteTags, listTags } from "../platform/api/tag-api";
 import { CardsPage } from "../app/pages/CardsPage";
 
@@ -22,10 +22,7 @@ export const Route = createFileRoute("/cards/")({
 function CardsRoute() {
   return (
     <CardsPage
-      loadWorkspaces={async () => {
-        const page = await listAllWorkspaces({ limit: 50, snapshot: "start" });
-        return page.items;
-      }}
+      loadWorkspaces={() => fetchAllWorkspaces(Number.POSITIVE_INFINITY)}
       loadTags={listTags}
       createCard={createNote}
       trashCard={trashNote}

@@ -1165,3 +1165,205 @@ test("Note renders safe inline marks and shows script-like text literally withou
     await cleanupWorkspace(workspace.id);
   }
 });
+
+async function liveElements(workspaceId) {
+  const stored = await api(`/api/workspaces/${workspaceId}`);
+  return (stored.canvas.data.elements ?? []).filter((candidate) => !candidate.isDeleted);
+}
+
+/** Distance from a connection endpoint to the box it is bound to; zero when inside it. */
+function endpointGap(elements, arrow, end) {
+  const target = elements.find((candidate) => candidate.id === arrow[end].elementId);
+  const point = arrow.points[end === "startBinding" ? 0 : arrow.points.length - 1];
+  const x = arrow.x + point[0];
+  const y = arrow.y + point[1];
+  return Math.hypot(Math.max(target.x - x, 0, x - target.x - target.width), Math.max(target.y - y, 0, y - target.y - target.height));
+}
+
+async function drawShape(origin, x, y) {
+  await click(role("button", "Rectangle", { exact: true, scope: role("toolbar", "Canvas tools") }));
+  await drag({ x: origin.x + x, y: origin.y + y }, { x: origin.x + x + 120, y: origin.y + y + 80 });
+  await press("Escape");
+}
+
+async function drawConnection(origin, from, to) {
+  await press("c");
+  await drag({ x: origin.x + from[0], y: origin.y + from[1] }, { x: origin.x + to[0], y: origin.y + to[1] }, 20);
+}
+
+async function labelSelectedConnection(text) {
+  const input = 'input[placeholder="Label..."]';
+  await press("Enter");
+  await visible(input);
+  if (text) await typeText(text);
+  await press("Enter");
+  await expectCount(input, 0);
+}
+
+test("critical: connections follow a folded Note and keep label history and removal clean", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Connection ${Date.now()}`);
+  try {
+    await openWorkspace(workspace.id);
+    await createNoteOnCanvas(workspace.id);
+    const card = "[data-note-element]";
+    await fill(`${card} .ProseMirror`, "Headline\nA\nB\nC\nD\nE\nF\nG");
+    await waitSaved();
+    await press("Escape");
+    await expectCount(`${card} .ProseMirror`, 0);
+    await press("Escape");
+    const cardBox = await visualBox(card);
+    const origin = { x: cardBox.x + cardBox.width + 140, y: cardBox.y + cardBox.height + 20 };
+    await drawShape(origin, 0, 0);
+    await drawConnection(origin, [10, 20], [-140 - cardBox.width / 2, -32]);
+
+    const connection = async () => {
+      const elements = await liveElements(workspace.id);
+      return { elements, arrow: elements.find((candidate) => candidate.type === "arrow") };
+    };
+    const attached = async (message) => waitFor(async () => {
+      const { elements, arrow } = await connection();
+      return Boolean(arrow?.startBinding && arrow.endBinding)
+        && endpointGap(elements, arrow, "startBinding") < 12
+        && endpointGap(elements, arrow, "endBinding") < 12;
+    }, message);
+    await attached("The drawn connection is bound at both ends");
+    const drawn = (await connection()).arrow;
+
+    await labelSelectedConnection("depends on");
+    await labelSelectedConnection("");
+    await press("Control+z");
+    await waitFor(async () => !(await connection()).arrow.customData?.notespaceConnectionLabel, "One undo removes the label: confirming it unchanged added no step");
+    await press("Control+Shift+z");
+
+    await press("Escape");
+    const placed = await visualBox(card);
+    await clickAt(placed.x + 30, placed.y + 30);
+    await press("Control+Alt+Enter");
+    await visible(`${card}[data-note-compact="true"]`);
+    await waitFor(async () => (await connection()).arrow.points.at(-1)[1] < drawn.points.at(-1)[1] - 100, "The endpoint rises with the folded card edge");
+    await attached("The connection stays attached to the folded Note");
+
+    await press("Control+z");
+    await visible(`${card}:not([data-note-compact="true"])`);
+    await attached("Undoing the fold re-routes the connection");
+    await waitFor(async () => Math.abs((await connection()).arrow.points.at(-1)[1] - drawn.points.at(-1)[1]) < 1, "The original route returns");
+    assert.equal((await connection()).arrow.customData.notespaceConnectionLabel, "depends on");
+
+    await openWorkspace(workspace.id);
+    await attached("The route survives reload");
+    await press("Escape");
+
+    const clickConnection = async () => {
+      const { elements, arrow } = await connection();
+      const note = elements.find((candidate) => candidate.customData?.notespaceNote);
+      const view = await visualBox(card);
+      const zoom = view.width / note.width;
+      // A point well along the longest segment is on the drawn line, clear of the label at its middle.
+      const segments = arrow.points.slice(1).map((point, index) => [arrow.points[index], point]);
+      const [from, to] = segments.sort((a, b) => Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1]) - Math.hypot(a[1][0] - a[0][0], a[1][1] - a[0][1]))[0];
+      await clickAt(
+        view.x + (arrow.x + from[0] + (to[0] - from[0]) * 0.8 - note.x) * zoom,
+        view.y + (arrow.y + from[1] + (to[1] - from[1]) * 0.8 - note.y) * zoom,
+      );
+    };
+    const routedAsElbow = async (message) => {
+      await attached(message);
+      await waitFor(async () => {
+        const { arrow } = await connection();
+        const xs = arrow.points.map((point) => point[0]);
+        const ys = arrow.points.map((point) => point[1]);
+        const orthogonal = arrow.points.slice(1).every((point, index) => Math.abs(point[0] - arrow.points[index][0]) < 0.5 || Math.abs(point[1] - arrow.points[index][1]) < 0.5);
+        // Selection and zoom-to-fit read width and height: every bend has to be inside them.
+        return arrow.elbowed && orthogonal
+          && arrow.width >= Math.max(...xs) - Math.min(...xs) - 0.5
+          && arrow.height >= Math.max(...ys) - Math.min(...ys) - 0.5;
+      }, `${message}: orthogonal and fully bounded`);
+    };
+
+    await clickConnection();
+    const toolbar = role("toolbar", "Connection actions");
+    await click('[aria-label="Connection actions"] button[title="Path style"]');
+    await click(role("button", "Elbow", { exact: true, scope: toolbar }));
+    await routedAsElbow("Switching to an elbow route");
+    await press("Escape");
+    const unfolded = await visualBox(card);
+    await clickAt(unfolded.x + 30, unfolded.y + 30);
+    const elbow = (await connection()).arrow;
+    await press("Control+Alt+Enter");
+    await visible(`${card}[data-note-compact="true"]`);
+    await waitFor(async () => JSON.stringify((await connection()).arrow.points) !== JSON.stringify(elbow.points), "Folding re-routes the elbow");
+    await routedAsElbow("The elbow follows the folded Note");
+    await press("Control+z");
+    await visible(`${card}:not([data-note-compact="true"])`);
+    await waitFor(async () => {
+      const { points } = (await connection()).arrow;
+      return points.length === elbow.points.length && points.every((point, index) => Math.hypot(point[0] - elbow.points[index][0], point[1] - elbow.points[index][1]) < 1);
+    }, "Undoing the fold restores the elbow route");
+    await routedAsElbow("The elbow follows the undone fold");
+    await waitFor(async () => Math.abs((await visualBox(card)).height - unfolded.height) < 2, "The card finished unfolding");
+    await waitSaved();
+
+    await press("Escape");
+    await clickConnection();
+    const { arrow } = await connection();
+    assert.equal(arrow.customData.notespaceConnectionLabel, "depends on", "Route changes keep the label");
+    await click(role("button", "Remove connection (Del)", { scope: toolbar }));
+    await waitFor(async () => {
+      const after = await liveElements(workspace.id);
+      return after.length === 2 && after.every((candidate) => !(candidate.boundElements ?? []).some((bound) => bound.id === arrow.id));
+    }, "Removing a connection keeps both objects and unbinds them");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});
+
+test("Section turned into a sub-workspace keeps inner connections and re-attaches crossing ones", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Section Connection ${Date.now()}`);
+  let childId = null;
+  try {
+    await openWorkspace(workspace.id);
+    const surface = await visualBox(".excalidraw__canvas.interactive");
+    const origin = { x: surface.x + 260, y: surface.y + 200 };
+    await drawShape(origin, 0, 0);
+    await drawShape(origin, 250, 0);
+    await drawShape(origin, 600, 220);
+    await drawConnection(origin, [110, 40], [260, 40]);
+    await labelSelectedConnection("inner");
+    await press("Escape");
+    await drawConnection(origin, [360, 70], [610, 260]);
+    await press("Escape");
+    // Marquee only the first two shapes, then wrap them in a Section.
+    await drag({ x: origin.x - 60, y: origin.y - 60 }, { x: origin.x + 400, y: origin.y + 120 });
+    await press("Control+Shift+g");
+    await waitFor(async () => (await liveElements(workspace.id)).some((candidate) => candidate.type === "frame"), "Section created");
+    const before = await liveElements(workspace.id);
+    const outer = before.filter((candidate) => candidate.type === "rectangle").sort((a, b) => b.x - a.x)[0];
+    const crossing = before.find((candidate) => candidate.type === "arrow" && candidate.endBinding?.elementId === outer.id);
+    assert.ok(crossing, "A connection crosses the Section edge");
+
+    await clickAt(origin.x - 28, origin.y + 40, { button: 2 });
+    await click(role("menuitem", "Turn into sub-workspace"));
+
+    await waitFor(async () => {
+      const after = await liveElements(workspace.id);
+      const tile = after.find((candidate) => candidate.customData?.notespaceWorkspaceShortcut);
+      const arrows = after.filter((candidate) => candidate.type === "arrow");
+      childId = tile?.customData.notespaceWorkspaceShortcut.targetWorkspaceId ?? childId;
+      return Boolean(tile)
+        && arrows.length === 1
+        && arrows[0].id === crossing.id
+        && arrows[0].startBinding?.elementId === tile.id
+        && arrows[0].endBinding?.elementId === outer.id
+        && endpointGap(after, arrows[0], "startBinding") < 12;
+    }, "Only the crossing connection stays, attached to the tile");
+    const child = await liveElements(childId);
+    const inner = child.filter((candidate) => candidate.type === "arrow");
+    assert.equal(inner.length, 1, "The inner connection moved with its objects");
+    assert.equal(inner[0].customData?.notespaceConnectionLabel, "inner");
+    assert.ok(child.some((candidate) => candidate.id === inner[0].startBinding?.elementId));
+    assert.ok(child.some((candidate) => candidate.id === inner[0].endBinding?.elementId));
+  } finally {
+    await cleanupWorkspace(workspace.id);
+    if (childId) await cleanupWorkspace(childId);
+  }
+});

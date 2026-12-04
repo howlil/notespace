@@ -159,7 +159,7 @@ import {
   computeAutoGrownSectionUpdates,
   type WorkspaceOutlineSection,
 } from "../objects/frame/section-model";
-import { withConnectionLabelData } from "../objects/connection/model/connection-model";
+import { readConnectionLabel, withConnectionLabelData } from "../objects/connection/model/connection-model";
 
 const canvasUIOptions = {
   canvasActions: {
@@ -986,7 +986,7 @@ export default function CanvasEditor({
             files: {},
           },
         },
-        0,
+        child.canvasVersion,
       );
       createdChild = { id: child.id, version: child.version + Math.max(0, childCanvasState.version - child.canvasVersion) };
 
@@ -1891,6 +1891,9 @@ export default function CanvasEditor({
     const value = api.current;
     if (!value) return;
     const all = value.getSceneElementsIncludingDeleted();
+    const target = all.find((el) => el.id === arrowId);
+    // Confirming an unchanged label must not become an undo step.
+    if (!target || readConnectionLabel(target) === label.trim()) return;
     const next = all.map((el) =>
       el.id === arrowId && el.type === "arrow"
         ? newElementWith(el, { customData: withConnectionLabelData(el.customData, label) })

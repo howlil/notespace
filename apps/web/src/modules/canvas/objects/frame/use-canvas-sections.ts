@@ -1,11 +1,14 @@
 import { CaptureUpdateAction, convertToExcalidrawElements, newElementWith } from "@excalidraw/excalidraw";
 import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/transform";
-import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+import type { ExcalidrawArrowElement, OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useCallback, type RefObject } from "react";
 import { notePlacement } from "../../../../entities/note";
 import { withCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
 import { codeOverlayElements } from "../../core/canvas-scene-state";
+import { excalidrawConnectionRouter } from "../../core/excalidraw-bridge/connection-router";
+import { isBoundConnection } from "../connection/model/connection-sync";
+import { planSectionMove } from "../connection/model/section-connections";
 import { isFrameElement } from "./canvas-frame-style";
 import {
   computeAutoGrownSectionUpdates,
@@ -92,10 +95,13 @@ export function useCanvasSections({
       width: bounds.width,
       height: bounds.height,
       name: title?.trim() || "Section",
+      // Required by the converter; membership is assigned below.
+      children: [],
     };
     const converted = convertToExcalidrawElements([skeleton]) as OrderedExcalidrawElement[];
-    const frame = converted[0];
-    if (!frame) return null;
+    if (!converted[0]) return null;
+    // The converter derives bounds from `children` wherever a coordinate is zero.
+    const frame = newElementWith(converted[0], bounds);
 
     const updatedElements = allElements.map((element) => (
       selectedIds.has(element.id) && !element.isDeleted && !isFrameElement(element)
@@ -134,7 +140,8 @@ export function useCanvasSections({
     const frame = allElements.find((element) => element.id === frameId && !element.isDeleted && isFrameElement(element));
     if (!frame) return false;
 
-    const members = allElements.filter((element) => !element.isDeleted && element.frameId === frameId);
+    // Bound connections follow their endpoints; laying them out as objects would tear them off.
+    const members = allElements.filter((element) => !element.isDeleted && element.frameId === frameId && !("startBinding" in element && isBoundConnection(element)));
     const placements = computeTidySectionLayout(frame, members);
     if (placements.length === 0) return false;
 
@@ -323,7 +330,9 @@ export function useCanvasSections({
     const frame = allElements.find((element) => element.id === frameId && !element.isDeleted && isFrameElement(element));
     if (!frame) return null;
 
-    const members = allElements.filter((element) => !element.isDeleted && element.frameId === frameId);
+    const frameMemberIds = new Set(allElements.filter((element) => !element.isDeleted && element.frameId === frameId).map((element) => element.id));
+    const plan = planSectionMove(allElements, frameMemberIds);
+    const members = allElements.filter((element) => plan.moveIds.has(element.id));
     const sectionTitle = ("name" in frame && typeof frame.name === "string" ? frame.name.trim() : "") || "Section";
     const workspaceId = await onTurnSectionIntoSubWorkspace(frameId, sectionTitle, members);
     if (!workspaceId) return null;
@@ -333,15 +342,23 @@ export function useCanvasSections({
     const shortcutElement = createWorkspaceShortcutElement(frame.x, frame.y, workspaceId);
     if (!shortcutElement) return null;
 
-    const memberIds = new Set(members.map((member) => member.id));
     const latestElements = latestApi.getSceneElementsIncludingDeleted();
-    const nextElements = latestElements.map((element) => (
-      element.id === frameId || memberIds.has(element.id)
-        ? newElementWith(element, { isDeleted: true })
-        : element
-    )) as OrderedExcalidrawElement[];
+    const nextElements = latestElements.map((element) => {
+      if (element.id === frameId || plan.moveIds.has(element.id)) return newElementWith(element, { isDeleted: true });
+      const crossing = plan.boundary.get(element.id);
+      const leftBehind = element.frameId === frameId ? { frameId: null } : null;
+      if (crossing) {
+        const binding = { elementId: shortcutElement.id, fixedPoint: [0.5001, 0.5001] as [number, number], mode: "orbit" as const };
+        return newElementWith(element as ExcalidrawArrowElement, { ...leftBehind, [crossing]: binding }) as OrderedExcalidrawElement;
+      }
+      return leftBehind ? newElementWith(element, leftBehind) : element;
+    }) as OrderedExcalidrawElement[];
+    const tile = newElementWith(shortcutElement, {
+      boundElements: [...plan.boundary.keys()].map((id) => ({ id, type: "arrow" as const })),
+    });
+    const routed = excalidrawConnectionRouter.reroute([...nextElements, tile], [tile.id]);
 
-    commitScene(latestApi, [...nextElements, shortcutElement], { [shortcutElement.id]: true });
+    commitScene(latestApi, routed, { [tile.id]: true });
     return workspaceId;
   }, [apiRef, commitScene, createWorkspaceShortcutElement, onTurnSectionIntoSubWorkspace]);
 

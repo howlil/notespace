@@ -65,7 +65,7 @@ function ToastCard({ toast, dismiss }: { toast: ToastItem; dismiss: (id: string)
     exit={{ opacity: 0, y: 6, scale: 0.98 }}
     transition={{ duration: 0.14, ease: "easeOut" }}
     className={cn(
-      "pointer-events-auto relative flex min-w-0 gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-ink shadow-[var(--shadow-popup)]",
+      "pointer-events-auto relative flex min-w-0 gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-ink",
       hasDescription ? "items-start" : "items-center",
     )}
   >
@@ -73,8 +73,8 @@ function ToastCard({ toast, dismiss }: { toast: ToastItem; dismiss: (id: string)
       <ToastGlyph kind={kind} />
     </span>
     <div className="min-w-0 flex-1">
-      <p className="m-0 break-words text-[12px] font-medium leading-[1.4] text-ink">{toast.message}</p>
-      {toast.description && <p className="m-0 mt-0.5 break-words text-[11px] leading-[1.4] text-muted">{toast.description}</p>}
+      <p className="m-0 break-words text-sm font-medium leading-[1.4] text-ink">{toast.message}</p>
+      {toast.description && <p className="m-0 mt-0.5 break-words text-xs leading-[1.4] text-muted">{toast.description}</p>}
     </div>
     <div className="flex shrink-0 items-center gap-1">
       {toast.action && <Button
@@ -181,7 +181,7 @@ function ToastViewport({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id:
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
       }}>
       {toasts.length > 1 && <button type="button"
-        className="mb-1.5 ml-auto block rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted hover:text-ink focus-visible:text-accent"
+        className="mb-1.5 ml-auto block rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted hover:text-ink focus-visible:text-accent"
         aria-expanded={expanded}
         aria-label={expanded ? "Collapse notifications" : `Expand ${toasts.length} notifications`}
         onClick={() => setExpandedByClick((open) => !open)}>

@@ -61,26 +61,19 @@ func TestCategoriesMigrationPreservesLegacyProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var categoryID string
-	if err := db.QueryRowContext(ctx, `SELECT category_id FROM projects WHERE id='legacy-project'`).Scan(&categoryID); err != nil {
+	var parentID sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT parent_id FROM projects WHERE id='legacy-project'`).Scan(&parentID); err != nil {
 		t.Fatal(err)
 	}
-	if categoryID != "legacy" {
-		t.Fatalf("legacy project category_id = %q, want legacy", categoryID)
-	}
-	var notNull int
-	if err := db.QueryRowContext(ctx, `SELECT "notnull" FROM pragma_table_info('projects') WHERE name='category_id'`).Scan(&notNull); err != nil {
-		t.Fatal(err)
-	}
-	if notNull != 1 {
-		t.Fatalf("category_id notnull = %d, want 1", notNull)
+	if parentID.Valid {
+		t.Fatalf("legacy project parent_id = %q, want NULL", parentID.String)
 	}
 	var foreignKeyCount int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_list('projects') WHERE "table"='categories'`).Scan(&foreignKeyCount); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_list('projects') WHERE "table"='projects'`).Scan(&foreignKeyCount); err != nil {
 		t.Fatal(err)
 	}
 	if foreignKeyCount != 1 {
-		t.Fatalf("projects foreign keys to categories = %d, want 1", foreignKeyCount)
+		t.Fatalf("projects self foreign keys = %d, want 1", foreignKeyCount)
 	}
 	var duplicateAuthoredColumns int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name IN ('document_state','notes_state','canvas_state','references_state','split_ratio','notes_revision')`).Scan(&duplicateAuthoredColumns); err != nil {
@@ -182,5 +175,100 @@ func TestContractRetiredDomainsMigrationPreservesActiveWorkspaces(t *testing.T) 
 	}
 	if title != "Workspace" || version != 2 || canvasVersion != 5 {
 		t.Fatalf("preserved project = title:%q version:%d canvasVersion:%d", title, version, canvasVersion)
+	}
+}
+
+func TestNoteRevisionsTableExistsAfterRun(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "revisions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	if err := Run(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='note_revisions'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("note_revisions table count = %d, want 1", count)
+	}
+	var highlightsCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='note_highlights'`).Scan(&highlightsCount); err != nil {
+		t.Fatal(err)
+	}
+	if highlightsCount != 1 {
+		t.Fatalf("note_highlights table count = %d, want 1", highlightsCount)
+	}
+}
+
+func TestMigration0046TagHierarchyAndViewOrderFreshAndUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "upgrade-0046.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, checksum TEXT, applied_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+
+	names, err := fs.Glob(files, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.Compare(name, TagHierarchyAndViewOrderMigration) >= 0 {
+			break
+		}
+		contents, err := fs.ReadFile(files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, string(contents)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(name,checksum,applied_at) VALUES (?,?,?)`, name, checksum(contents), "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO tags(id,name,normalized_key,created_at,updated_at) VALUES ('t1','Root','root','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,sort_order,created_at,updated_at) VALUES ('v1','t1','Table','table','','{"conjunction":"and","rules":[]}','[]','[]',0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run(ctx, db); err != nil {
+		t.Fatalf("Run upgrade to 0046: %v", err)
+	}
+
+	var parentID sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT parent_id FROM tags WHERE id='t1'`).Scan(&parentID); err != nil {
+		t.Fatalf("select tags.parent_id: %v", err)
+	}
+	if parentID.Valid {
+		t.Fatalf("existing tag parent_id = %q, want NULL", parentID.String)
+	}
+
+	var cardOrder string
+	if err := db.QueryRowContext(ctx, `SELECT card_order_json FROM tag_views WHERE id='v1'`).Scan(&cardOrder); err != nil {
+		t.Fatalf("select tag_views.card_order_json: %v", err)
+	}
+	if cardOrder != "{}" {
+		t.Fatalf("existing tag_view card_order_json = %q, want {}", cardOrder)
+	}
+
+	var idxCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='idx_tags_parent_id'`).Scan(&idxCount); err != nil || idxCount != 1 {
+		t.Fatalf("idx_tags_parent_id count = %d, err = %v", idxCount, err)
 	}
 }

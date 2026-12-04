@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,34 +34,40 @@ type DocumentSummary struct {
 	IsEmpty   bool
 }
 
-// ParsedDocument is a validated Markdown Note document: the canonical
-// {"type":"markdown","text":string} envelope and nothing else.
-type ParsedDocument struct {
-	raw  json.RawMessage
-	text string
+// ExtractedNoteReference describes a single internal Note link, embed, or
+// block reference extracted from a Note's document.
+type ExtractedNoteReference struct {
+	TargetNoteID  string
+	Kind          string
+	Excerpt       string
+	SourceBlockID string
+	TargetBlockID string
 }
 
-// ParseDocument strictly validates the Markdown envelope: exactly the keys
-// type and text, valid UTF-8 without NUL, within the size limit.
+// ParsedDocument is a validated Canonical Block Document JSON v2 envelope.
+type ParsedDocument struct {
+	raw json.RawMessage
+	doc DocV2
+}
+
+// ParseDocument strictly validates a Canonical Block Document JSON v2 envelope:
+// type=="doc", version==2, content array of valid nodes, valid UTF-8 without NUL,
+// safe URLs, valid blockId format, max nesting depth, within MaxDocumentBytes.
 func ParseDocument(raw json.RawMessage) (ParsedDocument, error) {
-	if len(raw) == 0 || len(raw) > MaxDocumentBytes || !json.Valid(raw) {
-		return ParsedDocument{}, ErrNoteInvalid
-	}
-	text, ok := markdownText(raw, true)
-	if !ok || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
-		return ParsedDocument{}, ErrNoteInvalid
-	}
-	return ParsedDocument{raw: raw, text: text}, nil
+	return parseDocV2(raw)
 }
 
 func (d ParsedDocument) Raw() json.RawMessage { return d.raw }
-func (d ParsedDocument) IsEmpty() bool        { return strings.TrimSpace(d.text) == "" }
+func (d ParsedDocument) Doc() DocV2           { return d.doc }
+func (d ParsedDocument) Text() string         { return d.Summary().PlainText }
+func (d ParsedDocument) MediaURLs() []string  { return extractDocV2MediaURLs(d.doc) }
+func (d ParsedDocument) IsEmpty() bool        { return isDocV2Empty(d.doc) }
 func (d ParsedDocument) Summary() DocumentSummary {
-	return summarizeMarkdown(d.text)
+	return summarizeDocV2(d.doc)
 }
 
 func (d ParsedDocument) BacklinkInfo(targetNoteID string) (string, []string) {
-	return backlinkInfo(d.text, targetNoteID)
+	return backlinkInfoDocV2(d.doc, targetNoteID)
 }
 
 // markdownText decodes the envelope; strict also requires exactly two keys.
@@ -84,9 +89,12 @@ func markdownText(raw json.RawMessage, strict bool) (string, bool) {
 }
 
 // SummarizeDocument derives search text, label, excerpt and emptiness from a
-// stored document. A stored value that is not a Markdown envelope is indexed
-// as opaque text rather than hidden from search.
+// stored document (Doc JSON v2 or legacy Markdown fallback). A stored value
+// that is neither is indexed as opaque text rather than hidden from search.
 func SummarizeDocument(raw json.RawMessage) DocumentSummary {
+	if doc, ok := decodeDocV2Loose(raw); ok {
+		return summarizeDocV2(doc)
+	}
 	text, ok := markdownText(raw, false)
 	if !ok {
 		fallback := string(raw)
@@ -97,6 +105,9 @@ func SummarizeDocument(raw json.RawMessage) DocumentSummary {
 
 // IsEmptyDocument reports whether a stored document has no authored text.
 func IsEmptyDocument(raw json.RawMessage) bool {
+	if doc, ok := decodeDocV2Loose(raw); ok {
+		return isDocV2Empty(doc)
+	}
 	text, ok := markdownText(raw, false)
 	return ok && strings.TrimSpace(text) == ""
 }
@@ -104,11 +115,62 @@ func IsEmptyDocument(raw json.RawMessage) bool {
 // ExtractBacklinkInfo returns the referencing Note's label and the distinct
 // reference kinds (link, embed, blockRef) that target targetNoteID.
 func ExtractBacklinkInfo(raw json.RawMessage, targetNoteID string) (string, []string) {
+	if doc, ok := decodeDocV2Loose(raw); ok {
+		return backlinkInfoDocV2(doc, targetNoteID)
+	}
 	text, ok := markdownText(raw, false)
 	if !ok {
 		return "", nil
 	}
 	return backlinkInfo(text, targetNoteID)
+}
+
+// ExtractNoteReferences returns all internal Note references in document order
+// with their classified kind, block coordinates, and human-readable excerpt,
+// ignoring code blocks, inline code, escaped links, and external URLs.
+func ExtractNoteReferences(raw json.RawMessage) []ExtractedNoteReference {
+	if doc, ok := decodeDocV2Loose(raw); ok {
+		return extractDocV2NoteReferences(doc)
+	}
+	text, ok := markdownText(raw, false)
+	if !ok {
+		return nil
+	}
+	return extractNoteReferences(text)
+}
+
+func backlinkInfoDocV2(doc DocV2, targetNoteID string) (string, []string) {
+	if targetNoteID == "" {
+		return "", nil
+	}
+	var hasLink, hasEmbed, hasBlockRef bool
+	for _, ref := range extractDocV2NoteReferences(doc) {
+		if ref.TargetNoteID != targetNoteID {
+			continue
+		}
+		switch ref.Kind {
+		case BacklinkKindLink:
+			hasLink = true
+		case BacklinkKindEmbed:
+			hasEmbed = true
+		case BacklinkKindBlockRef:
+			hasBlockRef = true
+		}
+	}
+	var kinds []string
+	if hasLink {
+		kinds = append(kinds, BacklinkKindLink)
+	}
+	if hasEmbed {
+		kinds = append(kinds, BacklinkKindEmbed)
+	}
+	if hasBlockRef {
+		kinds = append(kinds, BacklinkKindBlockRef)
+	}
+	if len(kinds) == 0 {
+		return "", nil
+	}
+	return summarizeDocV2(doc).Label, kinds
 }
 
 var (
@@ -216,20 +278,60 @@ func summarizeMarkdown(text string) DocumentSummary {
 	return summary
 }
 
+func extractNoteReferences(text string) []ExtractedNoteReference {
+	stripped := stripCode(strings.ReplaceAll(text, "\r\n", "\n"))
+	indices := markdownLink.FindAllStringSubmatchIndex(stripped, -1)
+	if len(indices) == 0 {
+		return nil
+	}
+	refs := make([]ExtractedNoteReference, 0, len(indices))
+	for _, idx := range indices {
+		bang := stripped[idx[4]:idx[5]]
+		href := stripped[idx[6]:idx[7]]
+		targetID, blockID, ok := internalNoteTarget(href)
+		if !ok {
+			continue
+		}
+		kind := BacklinkKindLink
+		switch {
+		case bang == "!":
+			kind = BacklinkKindEmbed
+		case blockID != "":
+			kind = BacklinkKindBlockRef
+		}
+		lineStart := strings.LastIndexByte(stripped[:idx[0]], '\n') + 1
+		lineEnd := strings.IndexByte(stripped[idx[1]:], '\n')
+		if lineEnd < 0 {
+			lineEnd = len(stripped)
+		} else {
+			lineEnd += idx[1]
+		}
+		line := stripped[lineStart:lineEnd]
+		excerpt := TruncateRunes(strings.Join(readableLines(line), " "), MaxExcerptRunes)
+		refs = append(refs, ExtractedNoteReference{
+			TargetNoteID:  targetID,
+			Kind:          kind,
+			Excerpt:       excerpt,
+			TargetBlockID: blockID,
+		})
+	}
+	return refs
+}
+
 func backlinkInfo(text, targetNoteID string) (string, []string) {
 	if targetNoteID == "" {
 		return "", nil
 	}
 	var hasLink, hasEmbed, hasBlockRef bool
 	for _, match := range markdownLink.FindAllStringSubmatch(stripCode(text), -1) {
-		query, ok := internalNoteQuery(match[3])
-		if !ok || !slices.Contains(query["noteId"], targetNoteID) {
+		noteID, blockID, ok := internalNoteTarget(match[3])
+		if !ok || noteID != targetNoteID {
 			continue
 		}
 		switch {
 		case match[2] == "!":
 			hasEmbed = true
-		case query.Get("blockId") != "":
+		case blockID != "":
 			hasBlockRef = true
 		default:
 			hasLink = true
@@ -251,13 +353,38 @@ func backlinkInfo(text, targetNoteID string) (string, []string) {
 	return summarizeMarkdown(text).Label, kinds
 }
 
-// internalNoteQuery parses a Note route such as /workspaces/<id>?noteId=<id>.
-func internalNoteQuery(href string) (url.Values, bool) {
+// internalNoteTarget parses a Note route such as /workspaces/<id>?noteId=<id> or /cards/<id>.
+func internalNoteTarget(href string) (string, string, bool) {
 	parsed, err := url.Parse(strings.TrimSpace(href))
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" || !strings.HasPrefix(parsed.Path, InternalWorkspaceRoutePrefix) {
-		return nil, false
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return "", "", false
 	}
-	return parsed.Query(), true
+	query := parsed.Query()
+	blockID := strings.TrimSpace(query.Get("blockId"))
+	if strings.HasPrefix(parsed.Path, InternalWorkspaceRoutePrefix) {
+		noteID := strings.TrimSpace(query.Get("noteId"))
+		if !ValidID(noteID, MaxNoteIDLength) {
+			return "", "", false
+		}
+		return noteID, blockID, true
+	}
+	escapedPath := parsed.EscapedPath()
+	if strings.HasPrefix(escapedPath, InternalCardRoutePrefix) {
+		rawID := strings.TrimPrefix(escapedPath, InternalCardRoutePrefix)
+		if rawID == "" || strings.Contains(rawID, "/") {
+			return "", "", false
+		}
+		noteID, err := url.PathUnescape(rawID)
+		if err != nil {
+			return "", "", false
+		}
+		noteID = strings.TrimSpace(noteID)
+		if !ValidID(noteID, MaxNoteIDLength) {
+			return "", "", false
+		}
+		return noteID, blockID, true
+	}
+	return "", "", false
 }
 
 func collapseWhitespace(value string) string {

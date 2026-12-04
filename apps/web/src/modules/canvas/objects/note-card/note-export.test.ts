@@ -6,13 +6,15 @@ import {
   type CanvasNoteReference,
   type NoteDocument,
 } from "../../../../entities/note.ts";
+import { ensureNoteDocument } from "../../../note-editor/export.ts";
 import {
   canvasNotesSvgMarkup,
   noteCardSurfaceColors,
   type NoteSceneElement,
 } from "./note-export.ts";
 
-const md = (...lines: string[]): NoteDocument => ({ type: "markdown", text: lines.join("\n") });
+const md = (...lines: string[]): NoteDocument =>
+  ensureNoteDocument(lines.join("\n"));
 
 function noteElement(
   overrides: Partial<NoteSceneElement> = {},
@@ -205,4 +207,48 @@ test("word wrapping splits long paragraphs to card inner width and applies expor
   assert.match(markup, /<rect x="10" y="10" width="180" height="200" rx="8"/);
   assert.ok((markup.match(/<text /g) ?? []).length >= 3, "Long paragraph should wrap across multiple SVG text rows");
   assert.match(markup, /notespace-note-export-clip-0-body/);
+});
+
+test("direct Canonical Doc JSON v2 documents render toggle headings, tasks, and code blocks cleanly", () => {
+  const v2Doc: NoteDocument = {
+    type: "doc",
+    version: 2,
+    content: [
+      {
+        type: "heading",
+        attrs: { blockId: "b_title", level: 1 },
+        content: [{ type: "text", text: "Direct V2 Card" }],
+      },
+      {
+        type: "taskList",
+        attrs: { blockId: "b_tasks" },
+        content: [
+          {
+            type: "taskItem",
+            attrs: { blockId: "b_t1", checked: true },
+            content: [{ type: "paragraph", attrs: { blockId: "b_p1" }, content: [{ type: "text", text: "Shipped v2 export" }] }],
+          },
+        ],
+      },
+      {
+        type: "toggle",
+        attrs: { blockId: "b_tog", open: true, headingLevel: 2 },
+        content: [
+          { type: "toggleSummary", content: [{ type: "text", text: "Toggle Section" }] },
+          {
+            type: "toggleContent",
+            content: [
+              { type: "paragraph", attrs: { blockId: "b_p2" }, content: [{ type: "text", text: "Nested v2 detail" }] },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const markup = canvasNotesSvgMarkup([noteElement({ height: 320 })], false, { "note-1": v2Doc });
+  assert.match(markup, /Direct V2 Card/);
+  assert.match(markup, /Shipped v2 export/);
+  assert.match(markup, /Toggle Section/);
+  assert.match(markup, /Nested v2 detail/);
 });

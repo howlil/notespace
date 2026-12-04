@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -43,7 +45,7 @@ func CreateManualSnapshot(ctx context.Context, source string) (string, error) {
 		_ = db.Close()
 		return "", fmt.Errorf("source library failed integrity validation: %w", err)
 	}
-	output, err := vacuumAndPublishSnapshot(ctx, db, dir, "manual")
+	output, err := vacuumAndPublishSnapshot(ctx, db, absolute, dir, "manual")
 	closeErr := db.Close()
 	if err != nil {
 		return "", err
@@ -59,7 +61,7 @@ func snapshotBeforeMigration(ctx context.Context, db *sql.DB, databasePath strin
 	if err := ensureSnapshotDir(dir); err != nil {
 		return "", err
 	}
-	final, err := vacuumAndPublishSnapshot(ctx, db, dir, "pre-migration")
+	final, err := vacuumAndPublishSnapshot(ctx, db, databasePath, dir, "pre-migration")
 	if err != nil {
 		return "", err
 	}
@@ -81,7 +83,7 @@ func ensureSnapshotDir(dir string) error {
 	return nil
 }
 
-func vacuumAndPublishSnapshot(ctx context.Context, db *sql.DB, dir, prefix string) (string, error) {
+func vacuumAndPublishSnapshot(ctx context.Context, db *sql.DB, sourceDBPath, dir, prefix string) (string, error) {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return "", fmt.Errorf("create snapshot identifier: %w", err)
@@ -104,12 +106,24 @@ func vacuumAndPublishSnapshot(ctx context.Context, db *sql.DB, dir, prefix strin
 	}
 	snapshot.SetMaxOpenConns(1)
 	validationErr := migrations.ValidateFull(ctx, snapshot)
+	var blobSHAs []string
+	var blobQueryErr error
+	if validationErr == nil {
+		blobSHAs, blobQueryErr = collectSnapshotExternalBlobs(ctx, snapshot)
+	}
 	closeErr := snapshot.Close()
 	if validationErr != nil {
 		return "", fmt.Errorf("validate snapshot: %w", validationErr)
 	}
+	if blobQueryErr != nil {
+		return "", fmt.Errorf("inspect snapshot external blobs: %w", blobQueryErr)
+	}
 	if closeErr != nil {
 		return "", fmt.Errorf("close snapshot: %w", closeErr)
+	}
+
+	if err := snapshotExternalAssetBlobs(sourceDBPath+".assets", final+".assets", blobSHAs); err != nil {
+		return "", fmt.Errorf("copy snapshot media assets: %w", err)
 	}
 
 	file, err := os.OpenFile(partial, os.O_RDWR, 0)
@@ -142,4 +156,88 @@ func vacuumAndPublishSnapshot(ctx context.Context, db *sql.DB, dir, prefix strin
 		}
 	}
 	return final, nil
+}
+
+func collectSnapshotExternalBlobs(ctx context.Context, db *sql.DB) ([]string, error) {
+	var hasCol int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('workspace_assets') WHERE name='blob_sha256'`).Scan(&hasCol); err != nil {
+		return nil, err
+	}
+	if hasCol == 0 {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT blob_sha256 FROM workspace_assets WHERE blob_sha256 != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		if len(sha) == 64 {
+			out = append(out, sha)
+		}
+	}
+	return out, rows.Err()
+}
+
+func snapshotExternalAssetBlobs(srcDir, dstDir string, shas []string) error {
+	if len(shas) == 0 {
+		return nil
+	}
+	if _, err := os.Stat(srcDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	partialDir := dstDir + ".partial"
+	_ = os.RemoveAll(partialDir)
+	if err := os.MkdirAll(partialDir, 0700); err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(partialDir)
+		}
+	}()
+	for _, sha := range shas {
+		srcPath := filepath.Join(srcDir, sha)
+		dstPath := filepath.Join(partialDir, sha)
+		if _, err := os.Stat(srcPath); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := os.Link(srcPath, dstPath); err != nil {
+			if copyErr := copySnapshotBlobFile(srcPath, dstPath); copyErr != nil {
+				return copyErr
+			}
+		}
+	}
+	if err := os.Rename(partialDir, dstDir); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func copySnapshotBlobFile(srcPath, dstPath string) error {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

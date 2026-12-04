@@ -13,8 +13,9 @@ import (
 )
 
 type Dependencies struct {
-	Library *store.Store
-	Icons   domain.IconSource
+	Library     *store.Store
+	Icons       domain.IconSource
+	Transcripts domain.TranscriptSource
 }
 
 type PoolStats = middleware.PoolStats
@@ -28,8 +29,9 @@ func New(deps Dependencies) http.Handler {
 	}
 
 	h := handler.New(handler.Dependencies{
-		Library: deps.Library,
-		Icons:   deps.Icons,
+		Library:     deps.Library,
+		Icons:       deps.Icons,
+		Transcripts: deps.Transcripts,
 	})
 	mux := http.NewServeMux()
 
@@ -37,42 +39,77 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/health", h.Health)
 	mux.HandleFunc("GET /api/icons/eraser/{slug}", h.ServeEraserIcon)
 
-	// Categories
-	mux.HandleFunc("GET /api/categories", h.ListCategories)
-	mux.HandleFunc("GET /api/categories/{id}/workspaces", h.ListCategoryWorkspaces)
-	mux.HandleFunc("POST /api/categories", h.CreateCategory)
-	mux.HandleFunc("PATCH /api/categories/{id}", h.UpdateCategory)
-	mux.HandleFunc("DELETE /api/categories/{id}", h.DeleteCategory)
-
 	// Workspaces, Canvas & Workspace Trash
 	mux.HandleFunc("GET /api/workspaces", h.ListWorkspaces)
 	mux.HandleFunc("POST /api/workspaces", h.CreateWorkspace)
 	mux.HandleFunc("GET /api/workspaces/{id}", h.GetWorkspace)
 	mux.HandleFunc("PATCH /api/workspaces/{id}/title", h.RenameWorkspace)
-	mux.HandleFunc("PATCH /api/workspaces/{id}/category", h.MoveWorkspace)
+	mux.HandleFunc("PATCH /api/workspaces/{id}/parent", h.MoveWorkspaceParent)
+	mux.HandleFunc("POST /api/workspaces/{id}/reparent-children", h.ReparentWorkspaceChildren)
 	mux.HandleFunc("DELETE /api/workspaces/{id}", h.DeleteWorkspace)
 	mux.HandleFunc("GET /api/workspaces/{id}/canvas", h.GetCanvas)
 	mux.HandleFunc("PATCH /api/workspaces/{id}/canvas", h.UpdateCanvas)
+	mux.HandleFunc("GET /api/map/canvas", h.GetMapCanvas)
+	mux.HandleFunc("PATCH /api/map/canvas", h.UpdateMapCanvas)
 	mux.HandleFunc("GET /api/trash", h.ListTrash)
 	mux.HandleFunc("POST /api/trash/{id}", h.RestoreTrash)
 	mux.HandleFunc("DELETE /api/trash/{id}", h.DeleteTrash)
+	mux.HandleFunc("GET /api/legacy/categories/{id}", h.ResolveLegacyCategory)
 
 	// Assets
 	mux.HandleFunc("GET /api/workspaces/{id}/assets/{assetId}", h.GetAsset)
 	mux.HandleFunc("PUT /api/workspaces/{id}/assets/{assetId}", h.PutAsset)
+	mux.HandleFunc("PUT /api/notes/{id}/assets/{assetId}", h.PutNoteAsset)
 
 	// Notes, Placements & Note Trash
 	mux.HandleFunc("POST /api/workspaces/{id}/note-instances", h.CreateNoteInstance)
 	mux.HandleFunc("DELETE /api/workspaces/{id}/note-instances/{instanceId}", h.DeleteNoteInstance)
 	mux.HandleFunc("GET /api/notes", h.ListNotes)
+	mux.HandleFunc("POST /api/notes", h.CreateNote)
 	mux.HandleFunc("GET /api/notes/{id}", h.GetNote)
 	mux.HandleFunc("GET /api/notes/{id}/info", h.GetNoteInfo)
+	mux.HandleFunc("GET /api/notes/{id}/highlights", h.ListNoteHighlights)
+	mux.HandleFunc("POST /api/notes/{id}/highlights", h.CreateNoteHighlight)
+	mux.HandleFunc("PATCH /api/notes/{id}/highlights/{highlightId}", h.UpdateNoteHighlight)
+	mux.HandleFunc("DELETE /api/notes/{id}/highlights/{highlightId}", h.DeleteNoteHighlight)
+	mux.HandleFunc("GET /api/highlights", h.ListHighlightsOverview)
+	mux.HandleFunc("GET /api/journal", h.GetJournalOverview)
+	mux.HandleFunc("POST /api/journal/{date}", h.EnsureJournalNote)
+	mux.HandleFunc("GET /api/media/metadata", h.GetMediaMetadata)
+	mux.HandleFunc("GET /api/notes/{id}/transcript", h.GetNoteTranscript)
+	mux.HandleFunc("PUT /api/notes/{id}/transcript", h.PutNoteTranscript)
+	mux.HandleFunc("POST /api/notes/{id}/transcript/generate", h.GenerateNoteTranscript)
+	mux.HandleFunc("GET /api/notes/{id}/revisions", h.ListNoteRevisions)
+	mux.HandleFunc("POST /api/notes/{id}/revisions/{revisionId}/restore", h.RestoreNoteRevision)
 	mux.HandleFunc("PUT /api/notes/{id}", h.UpdateNote)
 	mux.HandleFunc("DELETE /api/notes/{id}", h.DeleteEmptyNote)
+	mux.HandleFunc("POST /api/notes/{id}/duplicate", h.DuplicateNote)
 	mux.HandleFunc("POST /api/notes/{id}/trash", h.TrashNote)
+	mux.HandleFunc("POST /api/notes/batch-trash", h.BatchTrashNotes)
 	mux.HandleFunc("GET /api/trash/notes", h.ListTrashedNotes)
 	mux.HandleFunc("POST /api/trash/notes/{id}", h.RestoreTrashedNote)
 	mux.HandleFunc("DELETE /api/trash/notes/{id}", h.DeleteTrashedNote)
+
+	// Tags & Note Tags
+	mux.HandleFunc("GET /api/tags", h.ListTags)
+	mux.HandleFunc("POST /api/tags", h.CreateTag)
+	mux.HandleFunc("PATCH /api/tags/{id}", h.UpdateTag)
+	mux.HandleFunc("DELETE /api/tags/{id}", h.DeleteTag)
+	mux.HandleFunc("GET /api/tags/{id}/database", h.GetTagDatabase)
+	mux.HandleFunc("GET /api/tags/{id}/cards", h.GetTagDatabase)
+	mux.HandleFunc("POST /api/tags/{id}/properties", h.CreateTagProperty)
+	mux.HandleFunc("PATCH /api/tags/{id}/properties/{propId}", h.UpdateTagProperty)
+	mux.HandleFunc("DELETE /api/tags/{id}/properties/{propId}", h.DeleteTagProperty)
+	mux.HandleFunc("POST /api/tags/{id}/batch-property-values", h.BatchPutCardPropertyValues)
+	mux.HandleFunc("POST /api/tags/{id}/views", h.CreateTagView)
+	mux.HandleFunc("PATCH /api/tags/{id}/views/{viewId}", h.UpdateTagView)
+	mux.HandleFunc("DELETE /api/tags/{id}/views/{viewId}", h.DeleteTagView)
+	mux.HandleFunc("GET /api/notes/{id}/properties", h.GetNoteProperties)
+	mux.HandleFunc("PUT /api/notes/{id}/properties/{propId}", h.PutCardPropertyValue)
+	mux.HandleFunc("GET /api/workspaces/{id}/note-properties", h.ListWorkspaceCardProperties)
+	mux.HandleFunc("POST /api/notes/{id}/tags", h.AssignNoteTag)
+	mux.HandleFunc("DELETE /api/notes/{id}/tags/{tagId}", h.RemoveNoteTag)
+	mux.HandleFunc("POST /api/notes/batch-tags", h.BatchUpdateNoteTags)
 
 	// Portable Backup
 	mux.HandleFunc("GET /api/backup", h.ExportBackup)

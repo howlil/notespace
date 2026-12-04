@@ -24,10 +24,45 @@ func TestNormalizeAssetMimeTypeAcceptsCanonicalImageMediaTypes(t *testing.T) {
 }
 
 func TestNormalizeAssetMimeTypeRejectsNonImageOrMalformedMediaTypes(t *testing.T) {
-	for _, input := range []string{"", "text/html", "application/json", "image", "image/", " not a type ", "image/png; charset=utf-8; ;"} {
+	for _, input := range []string{"", "text/html", "application/json", "application/javascript", "text/javascript", "image", "image/", " not a type ", "image/png; charset=utf-8; ;"} {
 		if _, err := NormalizeAssetMimeType(input); !errors.Is(err, ErrAssetInvalid) {
 			t.Fatalf("NormalizeAssetMimeType(%q) error = %v, want ErrAssetInvalid", input, err)
 		}
+	}
+}
+
+func TestNormalizeAssetMimeTypeAcceptsSafeMediaAndDocumentTypes(t *testing.T) {
+	for input, want := range map[string]string{
+		"application/pdf":                "application/pdf",
+		"APPLICATION/PDF; charset=utf-8": "application/pdf",
+		"audio/mpeg":                     "audio/mpeg",
+		"audio/mp4":                      "audio/mp4",
+		"audio/ogg":                      "audio/ogg",
+		"audio/wav":                      "audio/wav",
+		"audio/webm":                     "audio/webm",
+		"audio/flac":                     "audio/flac",
+		"audio/aac":                      "audio/aac",
+		"video/mp4":                      "video/mp4",
+		"video/webm":                     "video/webm",
+		"video/ogg":                      "video/ogg",
+		"video/quicktime":                "video/quicktime",
+	} {
+		got, err := NormalizeAssetMimeType(input)
+		if err != nil {
+			t.Fatalf("NormalizeAssetMimeType(%q): %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("NormalizeAssetMimeType(%q) = %q, want %q", input, got, want)
+		}
+		if IsImageMimeType(input) {
+			t.Fatalf("IsImageMimeType(%q) = true, want false", input)
+		}
+	}
+	if !IsImageMimeType("image/png; charset=utf-8") {
+		t.Fatal("IsImageMimeType(image/png) = false, want true")
+	}
+	if IsImageMimeType("image/svg+xml") {
+		t.Fatal("IsImageMimeType(image/svg+xml) = true, want false")
 	}
 }
 

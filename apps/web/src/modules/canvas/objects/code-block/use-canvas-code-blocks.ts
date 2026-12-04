@@ -112,7 +112,7 @@ export function useCanvasCodeBlocks({
     const elements = value.getSceneElementsIncludingDeleted().map((element) => (
       element.id === elementId ? newElementWith(element, { height: targetHeight }) : element
     )) as OrderedExcalidrawElement[];
-    value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+    value.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
   }, [apiRef, expectedAutoFitHeightRef]);
 
   const insertCodeBlock = useCallback(() => {

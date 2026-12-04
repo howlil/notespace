@@ -4,6 +4,7 @@ import { useTheme } from "../../../shared/ui/theme/theme-provider";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
 import { useWorkspaceSession } from "./use-workspace-session";
 import { normalizeWorkspaceContent } from "../model/workspace-content";
+import type { NoteHighlightTone } from "../../../entities/note";
 import { workspaceContentOf, type Workspace } from "../../../entities/workspace";
 import { registerDesktopFlush } from "../../../platform/runtime/durability-barrier";
 import { CanvasConflictRecovery } from "./CanvasConflictRecovery";
@@ -11,32 +12,84 @@ import { createNoteInstance, deleteNote, deleteNoteInstance, updateNote } from "
 import type { SaveStatus } from "../model/autosave";
 import {
   useCanvasNoteSnapshot,
-  useCanvasNoteStore,
+  useSharedNoteStore,
+  type SideCardOpenOptions,
 } from "../../note-editor";
+
+type WorkspaceOutlineKind = "note" | "frame" | "shortcut" | "mindmap" | "object";
+
+type WorkspaceMindmapFromHighlightsInput = {
+  sourceNoteId: string;
+  sourceTitle: string;
+  highlights: Array<{
+    highlightNoteId: string;
+    quote: string;
+    annotation?: string;
+    page?: number;
+    color?: NoteHighlightTone;
+  }>;
+  groupBy?: "page" | "color" | "flat";
+};
 
 const CanvasEditor = lazy(() => import("../../canvas/core/CanvasEditor"));
 
 export function useWorkspaceAuthoring({
   workspace,
+  workspaceTitles,
+  workspaceParents,
+  onWorkspaceCreated,
   focusNoteId,
   focusBlockId,
+  focusSectionId,
   focusNonce,
   fullMode = false,
   onToggleFullMode,
+  rightPanelOpen = false,
+  onToggleRightPanel,
   onRegisterNotePlacer,
+  onRegisterMindmapFromHighlights,
+  onRegisterFocusHandlers,
+  onSelectNoteId,
+  onOpenInSideCards,
+  onOpenNoteInfo,
+  onOpenWorkspaceShortcut,
+  onOutlineChange,
 }: {
   workspace: Workspace;
+  workspaceTitles?: ReadonlyMap<string, string>;
+  workspaceParents?: ReadonlyMap<string, string | null>;
+  onWorkspaceCreated?: (workspace: { id: string; title: string; parentId: string | null }) => void;
   focusNoteId?: string;
   focusBlockId?: string;
+  focusSectionId?: string;
   focusNonce?: string;
   fullMode?: boolean;
   onToggleFullMode?: () => void;
-  onRegisterNotePlacer?: (placer: (noteId: string) => Promise<void> | void) => (() => void) | void;
+  rightPanelOpen?: boolean;
+  onToggleRightPanel?: () => void;
+  onRegisterNotePlacer?: (placer: (noteId: string, options?: { clientPoint?: { x: number; y: number }; allowDuplicate?: boolean }) => Promise<void> | void) => (() => void) | void;
+  onRegisterMindmapFromHighlights?: (handler: (input: WorkspaceMindmapFromHighlightsInput) => void) => (() => void) | void;
+  onRegisterFocusHandlers?: (handlers: { focusNote: (noteId: string) => void; focusElement: (elementId: string) => void }) => (() => void) | void;
+  onSelectNoteId?: (noteId: string | null) => void;
+  onOpenInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
+  onOpenNoteInfo?: (noteId: string) => void;
+  onOpenWorkspaceShortcut?: (workspaceId: string, options?: { background?: boolean }) => void;
+  onOutlineChange?: (
+    items: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>,
+    tree?: {
+      sections: Array<{
+        elementId: string;
+        label: string;
+        children: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>;
+      }>;
+      ungrouped: Array<{ elementId: string; noteId?: string; label: string; kind: WorkspaceOutlineKind }>;
+    },
+  ) => void;
 }) {
   const { dark, palette } = useTheme();
   const { showToast, dismissToast } = useToast();
   const [recoveryOpen, setRecoveryOpen] = useState(false);
-  const noteStore = useCanvasNoteStore({ updateNote });
+  const noteStore = useSharedNoteStore();
   const noteSaveStatus = useCanvasNoteSnapshot(noteStore).save;
   const normalized = useMemo(() => normalizeWorkspaceContent(workspaceContentOf(workspace)), [workspace]);
   const handleConflict = useCallback(() => {
@@ -54,6 +107,7 @@ export function useWorkspaceAuthoring({
     getCanvasVersion,
     status: canvasStatus,
     dirty,
+    flushCanvas,
     flushAll,
     updateCanvas,
     acknowledgeCanvas,
@@ -94,16 +148,19 @@ export function useWorkspaceAuthoring({
   const createdNoteIds = useRef(new Set<string>());
   const flushOnLeave = useRef(flushAll);
   const createCanvasNote = useCallback(async (request: Parameters<typeof createNoteInstance>[1]) => {
-    const result = await createNoteInstance(workspace.id, { ...request, expectedCanvasVersion: Math.max(request.expectedCanvasVersion, canvasVersion) });
+    const result = await createNoteInstance(workspace.id, {
+      ...request,
+      expectedCanvasVersion: Math.max(request.expectedCanvasVersion, getCanvasVersion()),
+    });
     acknowledgeCanvas(result.canvas);
     if (!request.existingNoteId) createdNoteIds.current.add(result.note.id);
     return result;
-  }, [acknowledgeCanvas, canvasVersion, workspace.id]);
+  }, [acknowledgeCanvas, getCanvasVersion, workspace.id]);
   const deleteCanvasNote = useCallback(async (workspaceId: string, instanceId: string, canvas: Parameters<typeof deleteNoteInstance>[2], expectedCanvasVersion: number) => {
-    const result = await deleteNoteInstance(workspaceId, instanceId, canvas, Math.max(expectedCanvasVersion, canvasVersion));
+    const result = await deleteNoteInstance(workspaceId, instanceId, canvas, Math.max(expectedCanvasVersion, getCanvasVersion()));
     acknowledgeCanvas(result);
     return result;
-  }, [acknowledgeCanvas, canvasVersion]);
+  }, [acknowledgeCanvas, getCanvasVersion]);
 
   useEffect(() => {
     const result = reconcileWorkspace({
@@ -240,15 +297,30 @@ export function useWorkspaceAuthoring({
       <Suspense fallback={<div className="grid h-full place-items-center text-xs text-muted" role="status">Opening Canvas…</div>}>
         <CanvasEditor
           workspaceId={workspace.id}
+          workspaceTitles={workspaceTitles}
+          workspaceParents={workspaceParents}
+          onWorkspaceCreated={onWorkspaceCreated}
           focusNoteId={focusNoteId}
           focusBlockId={focusBlockId}
+          focusSectionId={focusSectionId}
           focusNonce={focusNonce}
           canvasVersion={canvasVersion}
+          getCanvasVersion={getCanvasVersion}
+          onFlushCanvas={flushCanvas}
           initial={current.current.canvas}
           noteStore={noteStore}
           fullMode={fullMode}
           onToggleFullMode={onToggleFullMode}
+          rightPanelOpen={rightPanelOpen}
+          onToggleRightPanel={onToggleRightPanel}
           onRegisterNotePlacer={onRegisterNotePlacer}
+          onRegisterMindmapFromHighlights={onRegisterMindmapFromHighlights}
+          onRegisterFocusHandlers={onRegisterFocusHandlers}
+          onSelectNoteId={onSelectNoteId}
+          onOpenInSideCards={onOpenInSideCards}
+          onOpenNoteInfo={onOpenNoteInfo}
+          onOpenWorkspaceShortcut={onOpenWorkspaceShortcut}
+          onOutlineChange={onOutlineChange}
           onChange={updateCanvas}
           onCreateNote={createCanvasNote}
           onUpdateNote={updateNote}

@@ -30,6 +30,34 @@ export function createImageApi(fetcher: typeof fetch = globalThis.fetch) {
       });
     },
 
+    async uploadNoteImageAsset(
+      noteId: string,
+      assetId: string,
+      blob: Blob,
+    ): Promise<{ src: string }> {
+      return trackDesktopMutation(async () => {
+        const response = await fetcher(
+          `/api/notes/${encodeURIComponent(noteId)}/assets/${encodeURIComponent(assetId)}`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": blob.type || "application/octet-stream" },
+            body: blob,
+            signal: AbortSignal.timeout(20_000),
+          },
+        );
+
+        if (!response.ok) {
+          const body = await response.json().catch(() => null);
+          throw new Error(body?.error || "Could not store image for this Note.");
+        }
+        const body = (await response.json()) as { src?: string };
+        if (!body?.src) {
+          throw new Error("Server did not return an image source path.");
+        }
+        return { src: body.src };
+      });
+    },
+
     async loadRemoteImageAsset(
       workspaceId: string,
       id: string,
@@ -58,4 +86,5 @@ export function createImageApi(fetcher: typeof fetch = globalThis.fetch) {
 const defaultImageApi = createImageApi();
 
 export const uploadRemoteImageAsset = defaultImageApi.uploadRemoteImageAsset;
+export const uploadNoteImageAsset = defaultImageApi.uploadNoteImageAsset;
 export const loadRemoteImageAsset = defaultImageApi.loadRemoteImageAsset;

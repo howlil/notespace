@@ -78,7 +78,7 @@ function CodeLanguageSubmenuContent({ block, onChoose }: { block: CanvasCodeBloc
         </button>
         {groups.map((group) => group.options.length > 0 && (
           <div key={group.label} role="group" aria-label={group.label}>
-            <div className="px-2 pt-2 pb-1 text-[10px] font-medium text-muted">{group.label}</div>
+            <div className="px-2 pt-2 pb-1 text-2xs font-medium text-muted">{group.label}</div>
             {group.options.map(([value, label]) => {
               const active = block.languageLocked && language === value;
               return (
@@ -91,7 +91,7 @@ function CodeLanguageSubmenuContent({ block, onChoose }: { block: CanvasCodeBloc
             })}
           </div>
         ))}
-        {!filtered.length && <p className="p-2 text-[11px] text-muted">No matching languages</p>}
+        {!filtered.length && <p className="p-2 text-xs text-muted">No matching languages</p>}
       </div>
     </div>
   );
@@ -204,11 +204,11 @@ export function CodeBlockContextMenu({ code, openSub, setOpenSub, onClose }: {
         onOpen={setOpenSub}
       >
         <div className="grid gap-0.5">
-          <div role="group" aria-label="Code theme" className="flex min-h-8 items-center gap-1 px-2 text-[12px]">
+          <div role="group" aria-label="Code theme" className="flex min-h-8 items-center gap-1 px-2 text-sm">
             <span className="mr-auto text-ink">Theme</span>
             <button
               type="button"
-              className={cn("rounded-md px-1.5 py-0.5 text-[11px] text-muted hover:bg-tint hover:text-accent", block.theme === "auto" && "bg-tint text-accent")}
+              className={cn("rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-tint hover:text-accent", block.theme === "auto" && "bg-tint text-accent")}
               onClick={() => code.onUpdate({ ...block, theme: "auto" })}
             >
               Auto

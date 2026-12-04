@@ -11,7 +11,7 @@ export function resolveInPage(config) {
   }
 
   const NAME_FROM_CONTENT = new Set([
-    "button", "link", "heading", "menuitem", "option", "tab", "treeitem", "cell", "list", "listitem", "tooltip",
+    "button", "link", "heading", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "tab", "treeitem", "cell", "list", "listitem", "tooltip",
   ]);
 
   function explicitRole(element) {

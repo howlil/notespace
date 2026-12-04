@@ -1,0 +1,445 @@
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { AnimatePresence, motion } from "motion/react";
+import { BookOpen, Info, LayoutGrid, ListTree, PanelRightClose } from "lucide-react";
+import type { Workspace } from "../../entities/workspace";
+import type { Note } from "../../platform/api/note-api";
+import {
+  DockedCardLibraryView,
+  DockedSideCardsView,
+  NoteInfoContent,
+} from "../../modules/note-editor";
+import { useStore } from "../../shared/lib/use-store";
+import {
+  hasActiveOverlay,
+  isBlockEditorTarget,
+  isSafeGlobalShellShortcut,
+  isTextInputTarget,
+} from "../../shared/browser/keyboard-guards";
+import { useDesktopChrome } from "../../platform/desktop";
+import { useLibraryExplorer } from "../../modules/library";
+import { IconButton, cn } from "../../shared/ui";
+import {
+  requestCreateMindmapFromHighlightsOnActiveCanvas,
+  requestFocusNoteOnActiveCanvas,
+  requestPlaceNoteOnActiveCanvas,
+} from "./active-workspace-store";
+import { DockedOutlineView } from "./DockedOutlineView";
+import {
+  RIGHT_DOCK_MAX_WIDTH,
+  clampRightDockWidth,
+  clearRightDockLibraryTagFilter,
+  closeRightDock,
+  closeSideCard,
+  filterRightDockLibraryByTag,
+  openNoteInSideCards,
+  openRightDockMode,
+  requestPlaceNoteDialog,
+  rightDockStore,
+  setActiveSideCard,
+  setDockHighlightBlockId,
+  setRightDockWidth,
+  setSideCardsLayout,
+  toggleRightDock,
+  toggleRightDockMode,
+  type RightDockMode,
+} from "./right-dock-store";
+
+type Props = {
+  activeWorkspace?: Workspace;
+  activeCard?: Note;
+};
+
+const RAIL_ITEMS: ReadonlyArray<{
+  mode: RightDockMode;
+  label: string;
+  shortcut: string;
+  icon: typeof LayoutGrid;
+}> = [
+  { mode: "library", label: "Cards", shortcut: "Alt+1", icon: LayoutGrid },
+  { mode: "sidecards", label: "Side Cards", shortcut: "Alt+2", icon: BookOpen },
+  { mode: "info", label: "Info & Backlinks", shortcut: "Alt+3", icon: Info },
+  { mode: "outline", label: "Outline", shortcut: "Alt+4", icon: ListTree },
+];
+
+export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
+  const navigate = useNavigate();
+  const dock = useStore(rightDockStore);
+  const { setPreference } = useLibraryExplorer();
+  const { customChromeActive, platform } = useDesktopChrome();
+  const isWindowsCustom = customChromeActive && platform === "windows";
+  const [narrow, setNarrow] = useState(false);
+  const [resizingWidth, setResizingWidth] = useState<number | null>(null);
+  const railRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const prevOpenRef = useRef(dock.open);
+  const prevWorkspaceIdRef = useRef<string | undefined>(activeWorkspace?.id);
+  const workspaceChanged = prevWorkspaceIdRef.current !== activeWorkspace?.id;
+
+  const contextNoteId = dock.selectedNoteId ?? activeCard?.id ?? null;
+
+  useEffect(() => {
+    if (prevWorkspaceIdRef.current !== activeWorkspace?.id) {
+      prevWorkspaceIdRef.current = activeWorkspace?.id;
+      clearRightDockLibraryTagFilter();
+    }
+  }, [activeWorkspace?.id]);
+
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = dock.open;
+    if (!wasOpen && dock.open && typeof window !== "undefined") {
+      if (window.innerWidth > 760 && window.innerWidth < 1280) {
+        setPreference("closed");
+      }
+    }
+  }, [dock.open, setPreference]);
+
+  const openCardPage = (noteId: string) => {
+    void navigate({ to: "/cards/$noteId", params: { noteId } });
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const media = window.matchMedia("(max-width: 760px)");
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || hasActiveOverlay()) return;
+      const blockedByInput = isTextInputTarget(event.target)
+        && !(isBlockEditorTarget(event.target) && isSafeGlobalShellShortcut(event));
+
+      if (
+        (event.ctrlKey || event.metaKey)
+        && event.altKey
+        && !event.shiftKey
+        && (event.key === "\\" || event.code === "Backslash")
+        && !blockedByInput
+      ) {
+        event.preventDefault();
+        toggleRightDock();
+        return;
+      }
+
+      if (
+        event.altKey
+        && event.shiftKey
+        && !event.ctrlKey
+        && !event.metaKey
+        && event.key.toLowerCase() === "i"
+        && !isTextInputTarget(event.target)
+      ) {
+        event.preventDefault();
+        if (contextNoteId) {
+          if (dock.open && dock.mode === "sidecards" && dock.expandedInfoNoteId === contextNoteId) {
+            closeRightDock();
+          } else {
+            openNoteInSideCards(contextNoteId, { focusDock: true, expandInfo: true });
+          }
+        } else {
+          toggleRightDockMode("info");
+        }
+        return;
+      }
+
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !blockedByInput) {
+        const keyMap: Record<string, RightDockMode> = {
+          "1": "library",
+          "2": "sidecards",
+          "3": "info",
+          "4": "outline",
+          Digit1: "library",
+          Digit2: "sidecards",
+          Digit3: "info",
+          Digit4: "outline",
+        };
+        const targetMode = keyMap[event.key] ?? keyMap[event.code];
+        if (targetMode) {
+          event.preventDefault();
+          toggleRightDockMode(targetMode);
+          return;
+        }
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && !isTextInputTarget(event.target)) {
+        const lower = event.key.toLowerCase();
+        if (event.code === "Digit1" || event.key === "1" || event.key === "!") {
+          event.preventDefault();
+          toggleRightDockMode("sidecards");
+          return;
+        }
+        if (event.code === "Digit2" || event.key === "2" || event.key === "@") {
+          event.preventDefault();
+          toggleRightDockMode("library");
+          return;
+        }
+        if (event.code === "Digit3" || event.key === "3" || event.key === "#") {
+          event.preventDefault();
+          toggleRightDockMode("outline");
+          return;
+        }
+        if (lower === "i") {
+          event.preventDefault();
+          toggleRightDockMode("info");
+          return;
+        }
+      }
+
+      if (
+        event.key === "Escape"
+        && !event.defaultPrevented
+        && !hasActiveOverlay()
+        && dock.open
+        && !isTextInputTarget(event.target)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRightDock();
+        railRefs.current[dock.mode]?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [contextNoteId, dock.expandedInfoNoteId, dock.mode, dock.open]);
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (narrow) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = dock.width;
+    const maxAllowed = Math.max(320, Math.min(RIGHT_DOCK_MAX_WIDTH, window.innerWidth - 340));
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.min(maxAllowed, clampRightDockWidth(startWidth + (startX - moveEvent.clientX)));
+      setResizingWidth(next);
+      setRightDockWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setResizingWidth(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const handlePlaceNote = (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => {
+    requestPlaceNoteOnActiveCanvas(noteId, options);
+  };
+
+  const handleFocusNote = (noteId: string) => {
+    requestFocusNoteOnActiveCanvas(noteId);
+  };
+
+  const renderDrawerContent = () => {
+    if (dock.mode === "library") {
+      return (
+        <DockedCardLibraryView
+          key={activeWorkspace?.id ?? "__global__"}
+          drawerWidth={dock.width}
+          activeWorkspaceId={activeWorkspace?.id}
+          selectedNoteId={contextNoteId}
+          requestedTagFilterId={workspaceChanged ? null : dock.libraryTagFilterId}
+          requestedTagFilterToken={workspaceChanged ? 0 : dock.libraryTagFilterToken}
+          onOpenInSideCards={(noteId) => openNoteInSideCards(noteId, { focusDock: true })}
+          onPlaceNote={handlePlaceNote}
+          onOpenWorkspace={(wsId) => {
+            void navigate({
+              to: "/workspaces/$workspaceId",
+              params: { workspaceId: wsId },
+              search: { noteId: undefined },
+            });
+          }}
+        />
+      );
+    }
+    if (dock.mode === "sidecards") {
+      return (
+        <DockedSideCardsView
+          sideCardIds={dock.sideCardIds}
+          activeSideCardId={dock.activeSideCardId}
+          layout={dock.sideCardsLayout}
+          highlightBlockId={dock.highlightBlockId}
+          locateTarget={dock.sideCardLocateTarget}
+          activeWorkspaceId={activeWorkspace?.id}
+          expandedInfoNoteId={dock.expandedInfoNoteId}
+          onLayoutChange={setSideCardsLayout}
+          onSelectCard={setActiveSideCard}
+          onCloseCard={closeSideCard}
+          onOpenCardPage={openCardPage}
+          onPlaceNote={activeWorkspace ? (noteId, options) => handlePlaceNote(noteId, options) : undefined}
+          onPlaceNoteElsewhere={(noteId) => requestPlaceNoteDialog(noteId)}
+          onCreateMindmapFromHighlights={activeWorkspace
+            ? (input) => {
+                requestCreateMindmapFromHighlightsOnActiveCanvas(input);
+              }
+            : undefined}
+          onFocusNote={activeWorkspace ? handleFocusNote : undefined}
+          onOpenNoteInSideCards={(noteId, options) => openNoteInSideCards(noteId, { focusDock: true, ...options })}
+          onFilterByTag={(tagId) => {
+            filterRightDockLibraryByTag(tagId);
+          }}
+        />
+      );
+    }
+    if (dock.mode === "info") {
+      return (
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="min-h-0 flex-1 overflow-y-auto p-3.5 no-scrollbar">
+            <NoteInfoContent
+              noteId={contextNoteId}
+              active={dock.open && dock.mode === "info"}
+              currentWorkspaceId={activeWorkspace?.id}
+              onFocusNote={activeWorkspace ? handleFocusNote : undefined}
+              onOpenNoteInSideCards={(noteId) => openNoteInSideCards(noteId, { focusDock: true })}
+              onPlaceNote={activeWorkspace
+                ? (noteId) => handlePlaceNote(noteId)
+                : (noteId) => requestPlaceNoteDialog(noteId)}
+              onFilterByTag={(tag) => {
+                filterRightDockLibraryByTag(typeof tag === "string" ? tag : tag.id);
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <DockedOutlineView
+        activeWorkspace={activeWorkspace}
+        selectedNoteId={contextNoteId}
+        onSelectHeading={(noteId, blockId, headingIndex, ancestorToggleIds) => {
+          const detail = {
+            noteId,
+            blockId,
+            index: headingIndex,
+            headingIndex,
+            ...(ancestorToggleIds?.length ? { ancestorToggleIds } : {}),
+          };
+          if (activeCard?.id === noteId || (!activeWorkspace && contextNoteId === noteId)) {
+            window.dispatchEvent(new CustomEvent("notespace:scroll-heading", { detail }));
+            return;
+          }
+          setDockHighlightBlockId(blockId ?? null);
+          openNoteInSideCards(noteId, { focusDock: true, blockId });
+          openRightDockMode("sidecards");
+          window.requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent("notespace:scroll-heading", { detail }));
+          });
+        }}
+      />
+    );
+  };
+
+  const targetWidth = narrow ? Math.min(dock.width, 360) : dock.width;
+
+  return (
+    <AnimatePresence initial={false}>
+      {dock.open && narrow && (
+        <motion.button
+          key="right-dock-backdrop"
+          type="button"
+          tabIndex={-1}
+          aria-label="Close Right Sidebar"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-[var(--z-shell-backdrop)] bg-black/35"
+          onClick={closeRightDock}
+        />
+      )}
+
+      {dock.open && (
+        <motion.aside
+          key="right-dock-drawer"
+          aria-label="Right sidebar drawer"
+          data-notespace-right-drawer={dock.mode}
+          initial={{ width: 0, opacity: 0 }}
+          animate={{ width: targetWidth, opacity: 1 }}
+          exit={{ width: 0, opacity: 0 }}
+          transition={resizingWidth !== null ? { duration: 0 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          className={cn(
+            "relative flex h-full min-h-0 shrink-0 overflow-hidden border-l border-line bg-surface",
+            narrow && "fixed right-0 top-0 bottom-0 z-[var(--z-shell-overlay)] max-w-full",
+          )}
+        >
+        {!narrow && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize right sidebar"
+            className="w-1.5 -ml-[3px] shrink-0 cursor-col-resize transition-colors hover:bg-accent/50"
+            onPointerDown={startResize}
+          />
+        )}
+        {resizingWidth !== null && (
+          <span className="pointer-events-none absolute left-2 top-2 z-[var(--z-popover)] rounded bg-button px-1.5 py-0.5 text-xs font-medium tabular-nums text-button-text">
+            {resizingWidth}px
+          </span>
+        )}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-2.5"
+            style={{ height: isWindowsCustom ? 72 : 40, paddingTop: isWindowsCustom ? 32 : 0 }}
+          >
+            <nav
+              aria-label="Right sidebar tools"
+              data-notespace-right-rail=""
+              className="flex items-center gap-1"
+            >
+              {RAIL_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = dock.mode === item.mode;
+                const showBadge = item.mode === "sidecards" && dock.sideCardIds.length > 0;
+                return (
+                  <div key={item.mode} className="relative">
+                    <IconButton
+                      ref={(el) => { railRefs.current[item.mode] = el; }}
+                      type="button"
+                      size="xs"
+                      active={active}
+                      data-right-rail-mode={item.mode}
+                      aria-label={item.label}
+                      aria-pressed={active}
+                      title={`${item.label} · ${item.shortcut}`}
+                      className={active ? undefined : "text-muted hover:bg-ink/[0.05] hover:text-ink"}
+                      onClick={() => openRightDockMode(item.mode)}
+                    >
+                      <Icon size={14} aria-hidden="true" />
+                    </IconButton>
+                    {showBadge && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-button px-1 text-2xs font-semibold tabular-nums text-button-text"
+                      >
+                        {dock.sideCardIds.length}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+            <IconButton
+              type="button"
+              size="xs"
+              aria-label="Close right drawer"
+              title="Hide side panel · Esc"
+              className="text-muted hover:bg-ink/[0.05] hover:text-ink"
+              onClick={closeRightDock}
+            >
+              <PanelRightClose size={14} aria-hidden="true" />
+            </IconButton>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {renderDrawerContent()}
+          </div>
+        </div>
+        </motion.aside>
+      )}
+    </AnimatePresence>
+  );
+}

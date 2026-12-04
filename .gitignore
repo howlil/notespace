@@ -11,6 +11,7 @@ test-results/
 .env
 bin/
 apps/web/public/excalidraw-assets/
+apps/web/public/mermaid/
 __pycache__/
 *.py[cod]
 

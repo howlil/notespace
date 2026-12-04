@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CornerLeftUp, Folder } from "lucide-react";
 import { CommandListDialog, Kbd, SectionLabel, cn } from "../../../shared/ui";
-import { listAllWorkspaces } from "../../../platform/api/workspace-api";
+import { fetchAllWorkspaces } from "../../../platform/api/workspace-api";
 import type { WorkspaceSummary } from "../../../entities/workspace";
 import { buildWorkspaceTree } from "../model/hierarchy";
 
@@ -32,10 +32,10 @@ export function WorkspaceMoveDialog({ workspace, onOpenChange, onSelectParent }:
     setSelected(0);
     setStatus("loading");
     let active = true;
-    void listAllWorkspaces({ limit: 100 })
-      .then((page) => {
+    void fetchAllWorkspaces(Number.POSITIVE_INFINITY)
+      .then((items) => {
         if (!active) return;
-        setWorkspaces(page.items);
+        setWorkspaces(items);
         setStatus("ready");
       })
       .catch(() => {

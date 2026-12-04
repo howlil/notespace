@@ -12,7 +12,7 @@ import {
   cn,
 } from "../../../../shared/ui";
 import type { WorkspaceSummary } from "../../../../entities/workspace";
-import { createWorkspace, listAllWorkspaces } from "../../../../platform/api/workspace-api";
+import { createWorkspace, fetchAllWorkspaces } from "../../../../platform/api/workspace-api";
 import { notifyLibraryChanged } from "../../../../platform/api/library-invalidation";
 import { useToast } from "../../../../shared/ui/feedback/toast-provider";
 
@@ -110,10 +110,10 @@ export function WorkspaceShortcutPickerDialog({
     setSelected(0);
     setStatus("loading");
     let active = true;
-    void listAllWorkspaces({ limit: 100 })
-      .then((page) => {
+    void fetchAllWorkspaces(Number.POSITIVE_INFINITY)
+      .then((items) => {
         if (!active) return;
-        setWorkspaces(page.items);
+        setWorkspaces(items);
         setStatus("ready");
       })
       .catch(() => {

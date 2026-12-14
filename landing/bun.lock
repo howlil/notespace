@@ -5,7 +5,7 @@
     "": {
       "name": "@notespace/landing",
       "dependencies": {
-        "@fontsource/geist": "^5.2.8",
+        "@fontsource/geist": "^5.3.1",
         "astro": "^7.3.1",
       },
       "devDependencies": {

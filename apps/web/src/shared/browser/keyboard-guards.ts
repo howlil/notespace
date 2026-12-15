@@ -71,6 +71,7 @@ export function isSafeGlobalShellShortcut(event: KeyboardShortcutEventLike): boo
 
   if (mod && !alt) {
     if (lower === "t") return true;
+    if (lower === "n" && !shift) return true;
     if (lower === "w" && !shift) return true;
     if (key === "Tab") return true;
     if (!shift && (/^[1-9]$/.test(key) || /^Digit[1-9]$/.test(code))) return true;

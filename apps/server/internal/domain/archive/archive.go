@@ -23,6 +23,11 @@ const (
 	SchemaVersion    = 23
 	ManifestPath     = "manifest.json"
 	MaxManifestBytes = 16 << 20
+	// SourceTextsPath holds extracted PDF text outside the manifest so its size never
+	// counts against MaxManifestBytes. It is optional: archives without it, and readers
+	// that predate it, still restore, and the reader re-extracts text when a PDF opens.
+	SourceTextsPath     = "source-texts.json"
+	MaxSourceTextsBytes = 512 << 20
 )
 
 type Blob struct {
@@ -154,7 +159,43 @@ func EncodeToWriter(w io.Writer, backup domain.LibraryBackup, openBlob BlobOpene
 	if err != nil {
 		return err
 	}
-	return writeArchiveStream(w, manifest, sources, openBlob)
+	sourceTexts, err := encodeSourceTexts(backup.NoteSourceTexts)
+	if err != nil {
+		return err
+	}
+	return writeArchiveStream(w, manifest, sources, openBlob, sourceTexts)
+}
+
+// encodeSourceTexts returns nil when there is nothing to write, or when the projection is
+// too large to restore: it is derived data, so the backup stays valid without it.
+func encodeSourceTexts(items []domain.NoteSourceText) ([]byte, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(items)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxSourceTextsBytes {
+		return nil, nil
+	}
+	return data, nil
+}
+
+func readArchiveSourceTexts(entries map[string]*zip.File) ([]domain.NoteSourceText, error) {
+	file := entries[SourceTextsPath]
+	if file == nil {
+		return nil, nil
+	}
+	data, err := readArchiveEntry(file, MaxSourceTextsBytes)
+	if err != nil {
+		return nil, err
+	}
+	var items []domain.NoteSourceText
+	if err := json.Unmarshal(data, &items); err != nil {
+		return nil, invalidArchive("invalid source text entry")
+	}
+	return items, nil
 }
 
 func Decode(data []byte) (domain.LibraryBackup, error) {
@@ -184,7 +225,14 @@ func DecodeFromReaderAt(ra io.ReaderAt, archiveSize int64, sink BlobSink) (domai
 		}
 		return buildBackupFromLegacyArchive(rawJSON, legacyBlobs)
 	}
-	return buildBackupFromDecodedArchive(manifest, blobs)
+	result, err := buildBackupFromDecodedArchive(manifest, blobs)
+	if err != nil {
+		return domain.LibraryBackup{}, err
+	}
+	if result.NoteSourceTexts, err = readArchiveSourceTexts(entries); err != nil {
+		return domain.LibraryBackup{}, err
+	}
+	return result, nil
 }
 
 func archiveHash(data []byte) string {
@@ -305,7 +353,7 @@ func writeArchive(manifest Manifest, blobs map[string][]byte) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
-func writeArchiveStream(w io.Writer, manifest Manifest, sources map[string]domain.StoredAsset, openBlob BlobOpener) error {
+func writeArchiveStream(w io.Writer, manifest Manifest, sources map[string]domain.StoredAsset, openBlob BlobOpener, sourceTexts []byte) error {
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
 		return err
@@ -339,6 +387,15 @@ func writeArchiveStream(w io.Writer, manifest Manifest, sources map[string]domai
 		}
 		if written != entry.Size || written != size || hex.EncodeToString(hasher.Sum(nil)) != entry.SHA256 {
 			return invalidArchive("blob stream changed during backup")
+		}
+	}
+	if len(sourceTexts) > 0 {
+		textWriter, err := writer.CreateHeader(&zip.FileHeader{Name: SourceTextsPath, Method: zip.Deflate})
+		if err != nil {
+			return err
+		}
+		if _, err := textWriter.Write(sourceTexts); err != nil {
+			return err
 		}
 	}
 	return writer.Close()

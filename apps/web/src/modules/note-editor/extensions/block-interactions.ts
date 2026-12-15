@@ -28,8 +28,15 @@ import {
   findTopLevelBlockAtPos,
   moveBlocksByDelta,
   resolveBlockNodeById,
+  turnBlocksInto,
+  type BlockTransformTarget,
 } from "./block-commands";
 import { pasteTsvIntoTable } from "./table-extensions";
+
+// Index = the digit pressed: 0 text, 1–3 headings, 4 to-do, 5 bullet, 6 numbered, 7 toggle, 8 code, 9 math.
+const BLOCK_CONVERT_SHORTCUTS: readonly (BlockTransformTarget | "mathBlock")[] = [
+  "paragraph", "heading1", "heading2", "heading3", "taskList", "bulletList", "orderedList", "toggle", "codeBlock", "mathBlock",
+];
 
 // ============================================================================
 // BlockSelectionExtension
@@ -349,7 +356,20 @@ export const BlockSelectionExtension = Extension.create<BlockSelectionExtensionO
       return deleted;
     };
 
+    // Heptabase converts the current block(s) with Cmd+Option+0–9 (Mac) / Ctrl+Shift+0–9 (Windows, Linux).
+    const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
+    const convertShortcuts: Record<string, () => boolean> = {};
+    BLOCK_CONVERT_SHORTCUTS.forEach((target, digit) => {
+      const key = isMac ? `Mod-Alt-${digit}` : `Ctrl-Shift-${digit}`;
+      convertShortcuts[key] = () => {
+        if (target === "mathBlock") return this.editor.chain().focus().insertMathBlock("").run();
+        return turnBlocksInto(this.editor, target, getSelectedOrUndefined());
+      };
+    });
+
     return {
+      ...convertShortcuts,
+
       "Mod-Shift-a": () => this.editor.commands.selectAllBlocks(),
 
       "Mod-d": () => duplicateBlocks(this.editor, getSelectedOrUndefined()),

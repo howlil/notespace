@@ -31,6 +31,8 @@ export type HighlightSourceSummary = {
   mediaType: string;
   highlightCount: number;
   updatedAt: string;
+  /** "" available, "trashed" (restorable) or "missing" (permanently deleted). */
+  state?: "trashed" | "missing";
 };
 
 export type HighlightsOverview = {
@@ -133,4 +135,30 @@ export function generateNoteTranscript(
 export function listHighlightsOverview(sourceNoteId?: string): Promise<HighlightsOverview> {
   const qs = sourceNoteId ? `?sourceNoteId=${encodeURIComponent(sourceNoteId)}` : "";
   return request<HighlightsOverview>(`/api/highlights${qs}`);
+}
+
+export type NoteSourceText = {
+  noteId: string;
+  assetId: string;
+  sourceSha256: string;
+  pageCount: number;
+  /** Text stored for assetId (a file without a text layer still counts as indexed). */
+  indexed: boolean;
+  /** The stored text was extracted from the asset's current bytes. */
+  current: boolean;
+  updatedAt?: string;
+};
+
+export function getNoteSourceText(noteId: string): Promise<NoteSourceText> {
+  return request<NoteSourceText>(`/api/notes/${encodeURIComponent(noteId)}/source-text`);
+}
+
+export function putNoteSourceText(
+  noteId: string,
+  input: { assetId: string; pageCount: number; text: string },
+): Promise<NoteSourceText> {
+  return request<NoteSourceText>(`/api/notes/${encodeURIComponent(noteId)}/source-text`, {
+    method: "PUT",
+    ...json(input),
+  });
 }

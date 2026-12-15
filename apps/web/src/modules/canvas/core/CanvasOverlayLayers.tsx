@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { Note } from "../../../platform/api/note-api";
-import type { CanvasNoteReference, NoteDocument } from "../../../entities/note";
+import type { NoteDocument } from "../../../entities/note";
 import { useStore } from "../../../shared/lib/use-store";
 import type { CanvasNoteStore, NoteActivationPoint } from "../../note-editor";
 import {
@@ -23,7 +23,6 @@ import { CanvasCodeBlockLayer, type CodeBlockViewOptions } from "../objects/code
 import type { CanvasCodeBlockData } from "../objects/code-block/model/canvas-code-block";
 import type { CodeRunView } from "../objects/code-block/execution/use-code-runner";
 import { CanvasNoteCardLayer } from "../objects/note-card/CanvasNoteCardLayer";
-import type { CanvasNoteCardFloatingActions } from "../objects/note-card/CanvasNoteCard";
 import { useCanvasController } from "./CanvasControllerContext";
 
 /**
@@ -85,7 +84,6 @@ export function CanvasOverlayLayers({
   onCommitSnapshot,
   onRegisterNoteFlush,
   onRegisterNoteDocuments,
-  getCardActions,
   onUpdateNote,
   onAutoResizeNote,
   onMoveNote,
@@ -151,7 +149,6 @@ export function CanvasOverlayLayers({
   onCommitSnapshot?: (elements: readonly OrderedExcalidrawElement[], state: AppState) => void;
   onRegisterNoteFlush: (flush: () => Promise<void>) => (() => void) | void;
   onRegisterNoteDocuments: (read: () => Record<string, NoteDocument>) => (() => void) | void;
-  getCardActions?: (element: OrderedExcalidrawElement, reference: CanvasNoteReference) => CanvasNoteCardFloatingActions | undefined;
   onUpdateNote: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   onAutoResizeNote: (elementId: string, height: number) => void;
   onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
@@ -284,11 +281,6 @@ export function CanvasOverlayLayers({
         activationPoint={noteActivationPoint}
         highlightNoteId={highlightedBlock?.noteId ?? null}
         highlightBlockId={highlightedBlock?.blockId ?? null}
-        getCardActions={
-          mode !== "map" && !scene.viewModeEnabled && !selection.isManipulating && selection.selectedElementCount === 1
-            ? getCardActions
-            : undefined
-        }
         onEditingChange={onEditingNoteChange}
         onHistoryNoteChange={onHistoryNoteChange}
         onTrashNoteChange={onTrashNoteChange}

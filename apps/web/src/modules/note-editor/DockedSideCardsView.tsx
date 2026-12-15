@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, CopyPlus, FileText, GripVertical, Info, MapPin, Maximize2, MoreHorizontal, Pencil, Plus, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight, CopyPlus, FileText, Info, MapPin, Maximize2, MoreHorizontal, Pencil, Plus, X } from "lucide-react";
 import {
   isEmptyNoteDocument,
   noteFirstLine,
@@ -175,12 +175,21 @@ const LAYOUT_OPTIONS = [
 function SideCardActionsMenu({
   label,
   onDuplicate,
+  onEdit,
+  editing = false,
+  onFocus,
+  onPlace,
 }: {
   label: string;
   onDuplicate: () => void | Promise<void>;
+  onEdit?: () => void;
+  editing?: boolean;
+  onFocus?: () => void;
+  onPlace?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const itemCount = 1 + (onEdit ? 1 : 0) + (onFocus ? 1 : 0) + (onPlace ? 1 : 0);
 
   return (
     <>
@@ -204,13 +213,43 @@ function SideCardActionsMenu({
         open={open}
         anchorRef={triggerRef}
         onClose={() => setOpen(false)}
-        width={184}
-        height={64}
+        width={196}
+        height={itemCount * 30 + 10}
         horizontalAlignment="end"
         role="menu"
         aria-label={`Actions for ${label}`}
         className="p-1"
       >
+        {onEdit && (
+          <MenuItem
+            icon={<Pencil size={13} aria-hidden="true" />}
+            label={editing ? "Done editing" : "Edit card"}
+            onClick={() => {
+              setOpen(false);
+              onEdit();
+            }}
+          />
+        )}
+        {onFocus && (
+          <MenuItem
+            icon={<MapPin size={13} aria-hidden="true" />}
+            label="Focus on Canvas"
+            onClick={() => {
+              setOpen(false);
+              onFocus();
+            }}
+          />
+        )}
+        {onPlace && (
+          <MenuItem
+            icon={<Plus size={13} aria-hidden="true" />}
+            label="Place on Canvas"
+            onClick={() => {
+              setOpen(false);
+              onPlace();
+            }}
+          />
+        )}
         <MenuItem
           icon={<CopyPlus size={13} aria-hidden="true" />}
           label="Duplicate card"
@@ -253,7 +292,6 @@ export function DockedSideCardsView({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedBlockNoteId, setCopiedBlockNoteId] = useState<string | null>(null);
-  const [dragGhost, setDragGhost] = useState<{ noteId: string; label: string; x: number; y: number } | null>(null);
   const [, setToneRevision] = useState(0);
 
   useEffect(() => {
@@ -332,39 +370,6 @@ export function DockedSideCardsView({
     }).catch(() => undefined);
   }, []);
 
-  const handleCardPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>, noteId: string, label: string) => {
-    if (event.button !== 0 || !activeWorkspaceId || !onPlaceNote) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    let dragging = false;
-
-    const onMove = (moveEvent: PointerEvent) => {
-      const distance = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
-      if (!dragging && distance > 6) {
-        dragging = true;
-      }
-      if (dragging) {
-        setDragGhost({ noteId, label, x: moveEvent.clientX, y: moveEvent.clientY });
-      }
-    };
-
-    const onUp = (upEvent: PointerEvent) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      setDragGhost(null);
-      if (!dragging) return;
-      const target = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
-      if (target instanceof Element && target.closest("[data-notespace-canvas-surface]")) {
-        onPlaceNote(noteId, { clientPoint: { x: upEvent.clientX, y: upEvent.clientY } });
-      }
-    };
-
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  }, [activeWorkspaceId, onPlaceNote]);
-
   const currentActiveId = activeSideCardId && sideCardIds.includes(activeSideCardId)
     ? activeSideCardId
     : (sideCardIds[0] ?? null);
@@ -390,6 +395,14 @@ export function DockedSideCardsView({
     const entry = snapshot.entries[noteId];
     return entry?.status === "ready"
       && extractPrimaryMediaFromDoc(entry.note.document)?.mediaType === "pdf";
+  };
+
+  // Plain cards are always live editors (Heptabase/Notion style) so block drag handles are available.
+  const isInlineEditableCard = (noteId: string): boolean => {
+    const entry = snapshot.entries[noteId];
+    return entry?.status === "ready"
+      && entry.note.kind !== "highlight"
+      && !extractPrimaryMediaFromDoc(entry.note.document);
   };
 
   const isAudioOrVideoSideCard = (noteId: string): boolean => {
@@ -647,12 +660,15 @@ export function DockedSideCardsView({
             );
           }
 
-          if (isEditing) {
+          if (isEditing || isInlineEditableCard(noteId)) {
             return (
-              <div className="space-y-2">
+              <div className="space-y-2 pl-5">
                 <BlockNoteEditor
                   noteId={entry.note.id}
                   workspaceId={activeWorkspaceId ?? ""}
+                  compactGutter
+                  firstLineTitle
+                  autoFocus={isEditing}
                   document={entry.note.document}
                   highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
                   readDocument={() => store.readDocument(noteId)}
@@ -841,7 +857,7 @@ export function DockedSideCardsView({
           <span>Info</span>
         </button>
         <Collapsible open={infoExpanded}>
-          <div className="mt-2 border-t border-line/50 pt-2.5">
+          <div className="pt-1.5">
             <NoteInfoContent
               noteId={noteId}
               active={true}
@@ -1011,24 +1027,6 @@ export function DockedSideCardsView({
             )}
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
-                {activeWorkspaceId && onPlaceNote && (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Drag card to canvas"
-                    title="Drag to canvas"
-                    className="inline-flex shrink-0 cursor-grab items-center rounded p-0.5 text-muted hover:bg-tint hover:text-ink active:cursor-grabbing"
-                    onPointerDown={(event) => {
-                      const entry = snapshot.entries[currentActiveId];
-                      const label = entry?.status === "ready" || entry?.status === "trashed"
-                        ? (noteFirstLine(entry.note.document) || "Untitled card")
-                        : "Card";
-                      handleCardPointerDown(event, currentActiveId, label);
-                    }}
-                  >
-                    <GripVertical size={13} aria-hidden="true" />
-                  </span>
-                )}
                 {renderCardSaveIndicator(currentActiveId)}
                 {copiedBlockNoteId === currentActiveId && (
                   <span role="status" className="text-xs font-medium text-success">
@@ -1037,52 +1035,36 @@ export function DockedSideCardsView({
                 )}
               </div>
               <div className="flex items-center gap-1">
-                {snapshot.entries[currentActiveId]?.status === "ready" && !activeIsPdf && (
-                  <Button
+                {onOpenCardPage && (
+                  <IconButton
                     type="button"
                     size="xs"
-                    variant={editingNoteId === currentActiveId ? "secondary" : "ghost"}
-                    onClick={() => {
-                      if (editingNoteId === currentActiveId) finishEditing(currentActiveId);
-                      else setEditingNoteId(currentActiveId);
-                    }}
+                    aria-label="Open full card page"
+                    title="Open card page"
+                    onClick={() => onOpenCardPage(currentActiveId)}
                   >
-                    <Pencil size={11} aria-hidden="true" />
-                    <span>{editingNoteId === currentActiveId ? (snapshot.saves[currentActiveId] === "saving" ? "Saving…" : "Done") : "Edit"}</span>
-                  </Button>
+                    <Maximize2 size={12} aria-hidden="true" />
+                  </IconButton>
                 )}
-              {onOpenCardPage && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  aria-label="Open full card page"
-                  onClick={() => onOpenCardPage(currentActiveId)}
-                >
-                  <Maximize2 size={11} aria-hidden="true" />
-                  <span>Open</span>
-                </Button>
-              )}
-              {onFocusNote && (
-                <Button type="button" size="xs" variant="ghost" onClick={() => onFocusNote(currentActiveId)}>
-                  <MapPin size={11} aria-hidden="true" />
-                  <span>Focus</span>
-                </Button>
-              )}
-              {onPlaceNote && activeWorkspaceId && (
-                <Button type="button" size="xs" variant="ghost" onClick={() => onPlaceNote(currentActiveId)}>
-                  <Plus size={11} aria-hidden="true" />
-                  <span>Place</span>
-                </Button>
-              )}
-              {snapshot.entries[currentActiveId]?.status === "ready" && (
-                <SideCardActionsMenu
-                  label={
-                    noteFirstLine(snapshot.entries[currentActiveId].note.document).trim() || "Untitled card"
-                  }
-                  onDuplicate={() => handleDuplicateCard(currentActiveId)}
-                />
-              )}
+                {snapshot.entries[currentActiveId]?.status === "ready" && (
+                  <SideCardActionsMenu
+                    label={
+                      noteFirstLine(snapshot.entries[currentActiveId].note.document).trim() || "Untitled card"
+                    }
+                    onDuplicate={() => handleDuplicateCard(currentActiveId)}
+                    editing={editingNoteId === currentActiveId}
+                    onEdit={
+                      activeIsPdf || isInlineEditableCard(currentActiveId)
+                        ? undefined
+                        : () => {
+                            if (editingNoteId === currentActiveId) finishEditing(currentActiveId);
+                            else setEditingNoteId(currentActiveId);
+                          }
+                    }
+                    onFocus={onFocusNote ? () => onFocusNote(currentActiveId) : undefined}
+                    onPlace={onPlaceNote && activeWorkspaceId ? () => onPlaceNote(currentActiveId) : undefined}
+                  />
+                )}
               </div>
             </div>
             {renderCardBody(currentActiveId)}
@@ -1122,18 +1104,6 @@ export function DockedSideCardsView({
                   )}
                   <div className={cn("flex items-center justify-between gap-1.5 border-b border-line/70 py-1.5 pr-2.5", highlightSwatch ? "pl-3.5" : "pl-2.5")}>
                     <div className="flex min-w-0 flex-1 items-center gap-1">
-                      {activeWorkspaceId && onPlaceNote && (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          aria-label={`Drag ${label} to canvas`}
-                          title="Drag to canvas"
-                          className="inline-flex shrink-0 cursor-grab items-center rounded p-0.5 text-muted hover:bg-tint hover:text-ink active:cursor-grabbing"
-                          onPointerDown={(event) => handleCardPointerDown(event, noteId, label)}
-                        >
-                          <GripVertical size={12} aria-hidden="true" />
-                        </span>
-                      )}
                       <button
                         type="button"
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
@@ -1168,47 +1138,22 @@ export function DockedSideCardsView({
                           <Maximize2 size={12} aria-hidden="true" />
                         </IconButton>
                       )}
-                      {isReady && !isPdf && (
-                        <IconButton
-                          type="button"
-                          size="xs"
-                          aria-label={isEditing ? "Finish editing" : "Edit card"}
-                          title={isEditing ? "Done" : "Edit"}
-                          onClick={() => {
-                            setFoldedIds((prev) => ({ ...prev, [noteId]: false }));
-                            if (isEditing) finishEditing(noteId);
-                            else setEditingNoteId(noteId);
-                          }}
-                        >
-                          <Pencil size={12} aria-hidden="true" />
-                        </IconButton>
-                      )}
-                      {onFocusNote && (
-                        <IconButton
-                          type="button"
-                          size="xs"
-                          aria-label={`Focus ${label}`}
-                          title="Focus on Canvas"
-                          onClick={() => onFocusNote(noteId)}
-                        >
-                          <MapPin size={12} aria-hidden="true" />
-                        </IconButton>
-                      )}
-                      {onPlaceNote && activeWorkspaceId && (
-                        <IconButton
-                          type="button"
-                          size="xs"
-                          aria-label={`Place ${label}`}
-                          title="Place on Canvas"
-                          onClick={() => onPlaceNote(noteId)}
-                        >
-                          <Plus size={12} aria-hidden="true" />
-                        </IconButton>
-                      )}
                       {isReady && (
                         <SideCardActionsMenu
                           label={label}
                           onDuplicate={() => handleDuplicateCard(noteId)}
+                          editing={isEditing}
+                          onEdit={
+                            isPdf || isInlineEditableCard(noteId)
+                              ? undefined
+                              : () => {
+                                  setFoldedIds((prev) => ({ ...prev, [noteId]: false }));
+                                  if (isEditing) finishEditing(noteId);
+                                  else setEditingNoteId(noteId);
+                                }
+                          }
+                          onFocus={onFocusNote ? () => onFocusNote(noteId) : undefined}
+                          onPlace={onPlaceNote && activeWorkspaceId ? () => onPlaceNote(noteId) : undefined}
                         />
                       )}
                       <IconButton
@@ -1241,18 +1186,6 @@ export function DockedSideCardsView({
           </div>
         )}
       </div>
-
-      {dragGhost && (
-        <div
-          className="pointer-events-none fixed z-[var(--z-popover)] w-52 rounded-lg border border-accent bg-surface p-2.5"
-          style={{ left: dragGhost.x + 12, top: dragGhost.y + 12 }}
-        >
-          <div className="truncate text-xs font-semibold text-ink">
-            {dragGhost.label}
-          </div>
-          <div className="text-xs text-muted">Drop on Canvas to place linked</div>
-        </div>
-      )}
     </div>
   );
 }

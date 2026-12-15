@@ -12,7 +12,7 @@ import {
 import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
 import { cn, type FloatingAnchorRect } from "../../shared/ui";
 import { NativeMindmapContextMenu } from "./NativeMindmapContextMenu";
-import { NativeMindmapNodeView } from "./NativeMindmapNodeView";
+import { NativeMindmapNodeView, type MindmapEditFollowUp } from "./NativeMindmapNodeView";
 import { renderSingleMindmapSvg } from "./mindmap-svg-export";
 import {
   computeDropTarget,
@@ -24,6 +24,7 @@ import {
   addChildNode,
   addSiblingNode,
   deleteNodeSubtree,
+  removeNodeKeepChildren,
   findNextNodeByArrow,
   insertMarkdownBranches,
   moveMindmapRoot,
@@ -417,6 +418,44 @@ export function NativeMindmapCanvas({
     ],
   );
 
+  const handleRemoveNodeOnly = useCallback(
+    (mindmapId: string, nodeId: string) => {
+      if (readOnly) return;
+      const mm = mindmapById.get(mindmapId);
+      if (!mm) return;
+      const res = removeNodeKeepChildren(mm, nodeId);
+      if (!res.nextSelectedId) return;
+      updateMindmap(mindmapId, () => res.mindmap);
+      setEditingNode(null);
+      setSelection({ mindmapId, nodeId: res.nextSelectedId });
+      focusNodeElement(res.nextSelectedId);
+    },
+    [focusNodeElement, mindmapById, readOnly, setEditingNode, setSelection, updateMindmap],
+  );
+
+  const handleCommitEdit = useCallback(
+    (mindmapId: string, nodeId: string, text: string, then?: MindmapEditFollowUp) => {
+      const mm = mindmapById.get(mindmapId);
+      const node = mm?.nodes.find((n) => n.id === nodeId);
+      if (!mm || !node) return;
+      const committed = updateNodeText(mm, nodeId, text);
+      updateMindmap(mindmapId, () => committed);
+      // The new node is its own history step, so undoing it keeps the text just written.
+      if (then === "sibling" || then === "child") {
+        const res = then === "sibling" ? addSiblingNode(committed, nodeId) : addChildNode(committed, nodeId);
+        updateMindmap(mindmapId, () => res.mindmap);
+        setSelection({ mindmapId, nodeId: res.nodeId });
+        setEditingNode(res.nodeId, "");
+        return;
+      }
+      const nextId = then === "parent" ? node.parentId ?? nodeId : nodeId;
+      setEditingNode(null);
+      setSelection({ mindmapId, nodeId: nextId });
+      focusNodeElement(nextId);
+    },
+    [focusNodeElement, mindmapById, setEditingNode, setSelection, updateMindmap],
+  );
+
   const handleCopyMindmapMarkdown = useCallback(
     (mindmapId: string) => {
       const mm = mindmapById.get(mindmapId);
@@ -592,6 +631,19 @@ export function NativeMindmapCanvas({
     updateStandaloneViewport,
   ]);
 
+  // A folded branch hides its descendants, so a selection inside it moves to the branch that hides it.
+  useEffect(() => {
+    if (!selection) return;
+    const layout = layoutByMindmapId.get(selection.mindmapId);
+    const mm = mindmapById.get(selection.mindmapId);
+    if (!layout || !mm || !layout.hiddenIds.has(selection.nodeId)) return;
+    const parentOf = new Map(mm.nodes.map((node) => [node.id, node.parentId]));
+    let visibleId: string | null | undefined = parentOf.get(selection.nodeId);
+    while (visibleId && layout.hiddenIds.has(visibleId)) visibleId = parentOf.get(visibleId);
+    setEditingNode(null);
+    setSelection(visibleId ? { mindmapId: selection.mindmapId, nodeId: visibleId } : null);
+  }, [layoutByMindmapId, mindmapById, selection, setEditingNode, setSelection]);
+
   // Keyboard shortcuts & paste outline when a mindmap node is selected and not editing.
   useEffect(() => {
     if (!selection || editingNodeId) return;
@@ -652,6 +704,17 @@ export function NativeMindmapCanvas({
         return;
       }
 
+      // Selecting the parent is navigation: it never changes the hierarchy.
+      if (event.key === "Tab" && event.shiftKey) {
+        event.preventDefault();
+        const parentId = mm.nodes.find((n) => n.id === selection.nodeId)?.parentId;
+        if (parentId) {
+          setSelection({ mindmapId: selection.mindmapId, nodeId: parentId });
+          focusNodeElement(parentId);
+        }
+        return;
+      }
+
       if (readOnly) return;
 
       if (event.key === "Tab") {
@@ -668,7 +731,12 @@ export function NativeMindmapCanvas({
 
       if (event.key === "Enter" && !mod && !event.altKey) {
         event.preventDefault();
-        handleAddSibling(selection.mindmapId, selection.nodeId, true);
+        // A text node opens for writing first; a Card node has no inline text, so it gets a sibling.
+        if (mm.nodes.find((n) => n.id === selection.nodeId)?.noteId) {
+          handleAddSibling(selection.mindmapId, selection.nodeId, true);
+        } else {
+          setEditingNode(selection.nodeId);
+        }
         return;
       }
 
@@ -680,7 +748,8 @@ export function NativeMindmapCanvas({
 
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
-        handleDeleteNode(selection.mindmapId, selection.nodeId);
+        if (event.altKey) handleRemoveNodeOnly(selection.mindmapId, selection.nodeId);
+        else handleDeleteNode(selection.mindmapId, selection.nodeId);
         return;
       }
 
@@ -730,6 +799,7 @@ export function NativeMindmapCanvas({
     handleAddSibling,
     handleDeleteNode,
     handlePasteMarkdown,
+    handleRemoveNodeOnly,
     layoutByMindmapId,
     mindmapById,
     mode,
@@ -1036,11 +1106,7 @@ export function NativeMindmapCanvas({
                 onPointerDown={handlePointerDown}
                 onDoubleClick={handleDoubleClick}
                 onContextMenu={handleContextMenu}
-                onCommitEdit={(nextText) => {
-                  updateMindmap(layout.mindmapId, (m) => updateNodeText(m, node.id, nextText));
-                  setEditingNode(null);
-                  focusNodeElement(node.id);
-                }}
+                onCommitEdit={(nextText, then) => handleCommitEdit(layout.mindmapId, node.id, nextText, then)}
                 onCancelEdit={() => {
                   setEditingNode(null);
                   focusNodeElement(node.id);
@@ -1214,6 +1280,11 @@ export function NativeMindmapCanvas({
               : undefined
           }
           onDelete={() => handleDeleteNode(contextMenuData.mm.id, contextMenuData.node.id)}
+          onDeleteNodeOnly={
+            contextMenuData.node.id !== contextMenuData.mm.rootId
+              ? () => handleRemoveNodeOnly(contextMenuData.mm.id, contextMenuData.node.id)
+              : undefined
+          }
         />
       )}
     </div>

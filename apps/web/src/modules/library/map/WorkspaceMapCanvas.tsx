@@ -11,7 +11,6 @@ import { registerDesktopFlush } from "../../../platform/runtime/durability-barri
 import {
   ArrowUpDown,
   ArrowUpRight,
-  LayoutGrid,
   ListTree,
   Map as MapIcon,
   MoveRight,
@@ -82,8 +81,7 @@ export type MapCanvasRenderProps = {
   canvasVersion: number;
   workspaceTitles: ReadonlyMap<string, string>;
   workspaceTileDetails: ReadonlyMap<string, MapWorkspaceTileDetail>;
-  subWhiteboardView: "list" | "preview";
-  onSubWhiteboardViewChange: (view: "list" | "preview") => void;
+  onMapTileCommand: (workspaceId: string, command: "delete" | "move") => void;
   onOpenWorkspaceShortcut: (workspaceId: string, options?: { background?: boolean }) => void;
   renderShortcutContextMenu: (workspaceId: string, helpers: { onClose: () => void }) => ReactNode;
 };
@@ -135,27 +133,6 @@ export function WorkspaceMapCanvas({
   } = model;
 
   const [viewMode, setViewMode] = useState<"map" | "list">("map");
-  const [subWhiteboardView, setSubWhiteboardView] = useState<"list" | "preview">(() => {
-    try {
-      const saved = typeof window !== "undefined"
-        ? window.localStorage.getItem("notespace:map-sub-whiteboard-view")
-        : null;
-      return saved === "preview" ? "preview" : "list";
-    } catch {
-      return "list";
-    }
-  });
-  const toggleSubWhiteboardView = useCallback(() => {
-    setSubWhiteboardView((prev) => {
-      const next = prev === "list" ? "preview" : "list";
-      try {
-        window.localStorage.setItem("notespace:map-sub-whiteboard-view", next);
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
   const [treeSort, setTreeSort] = useState<MapTreeSort>("updated");
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
   const [quickJumpQuery, setQuickJumpQuery] = useState("");
@@ -445,6 +422,13 @@ export function WorkspaceMapCanvas({
     setNewWorkspaceTitle,
   ]);
 
+  const handleMapTileCommand = useCallback((workspaceId: string, command: "delete" | "move") => {
+    const workspace = rootById.get(workspaceId);
+    if (!workspace) return;
+    if (command === "delete") requestDeleteWorkspace(workspace);
+    else setMovingWorkspace(workspace);
+  }, [requestDeleteWorkspace, rootById, setMovingWorkspace]);
+
   const handleCanvasChange = useCallback((nextSnapshot: Snapshot) => {
     scheduleMapSave(nextSnapshot);
   }, [scheduleMapSave]);
@@ -563,21 +547,6 @@ export function WorkspaceMapCanvas({
           onChange={(v) => setTreeSort(v as MapTreeSort)}
           options={MAP_TREE_SORT_OPTIONS}
         />
-      )}
-
-      {viewMode === "map" && (
-        <IconButton
-          type="button"
-          size="sm"
-          variant="ghost"
-          active={subWhiteboardView === "preview"}
-          aria-label={`Sub-whiteboard view: ${subWhiteboardView === "preview" ? "Preview" : "List"}`}
-          title={`Sub-whiteboard view: ${subWhiteboardView === "preview" ? "Preview" : "List"} (click to toggle)`}
-          aria-pressed={subWhiteboardView === "preview"}
-          onClick={toggleSubWhiteboardView}
-        >
-          <LayoutGrid size={15} aria-hidden="true" />
-        </IconButton>
       )}
 
       {(viewMode === "list" || rootWorkspaces.length > 0) && (
@@ -721,15 +690,7 @@ export function WorkspaceMapCanvas({
           canvasVersion,
           workspaceTitles,
           workspaceTileDetails,
-          subWhiteboardView,
-          onSubWhiteboardViewChange: (next) => {
-            setSubWhiteboardView(next);
-            try {
-              window.localStorage.setItem("notespace:map-sub-whiteboard-view", next);
-            } catch {
-              // ignore
-            }
-          },
+          onMapTileCommand: handleMapTileCommand,
           onOpenWorkspaceShortcut: onOpenWorkspace,
           renderShortcutContextMenu,
         })

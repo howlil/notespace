@@ -785,6 +785,16 @@
   margin-bottom: 0;
 }
 
+/* Card editors: the first line is the card title (Heptabase-style), styled automatically */
+.notespace-block-editor.notespace-first-line-title .ProseMirror > p:first-child {
+  margin: 0.2em 0 0.35em;
+  font-size: 1.5em;
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
 /* Placeholder */
 .notespace-block-editor .ProseMirror p.is-editor-empty:first-child::before,
 .notespace-block-editor .ProseMirror .is-empty::before {
@@ -1167,10 +1177,8 @@
 
 /* Block selection & ProseMirror node selection (zero layout shift) */
 .notespace-block-editor .notespace-block-selected {
-  border-radius: 6px;
-  background-color: var(--tint);
-  outline: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
-  outline-offset: 2px;
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
 .notespace-block-editor .ProseMirror .ProseMirror-selectednode {

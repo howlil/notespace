@@ -203,3 +203,25 @@ func (h *Handler) ListHighlightsOverview(w http.ResponseWriter, r *http.Request)
 	}
 	transport.SendJSON(w, http.StatusOK, overview)
 }
+
+func (h *Handler) GetNoteSourceText(w http.ResponseWriter, r *http.Request) {
+	value, err := h.deps.Library.GetNoteSourceText(r.Context(), r.PathValue("id"))
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, value)
+}
+
+func (h *Handler) PutNoteSourceText(w http.ResponseWriter, r *http.Request) {
+	var req domain.PutSourceTextRequest
+	if !transport.DecodeJSON(w, r, &req) {
+		return
+	}
+	value, err := h.deps.Library.PutNoteSourceText(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, value)
+}

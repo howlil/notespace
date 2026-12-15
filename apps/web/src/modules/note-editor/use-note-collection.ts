@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { TagFilterGroup } from "../../platform/api/tag-api";
+import { isCompleteFilterRule } from "./model/tag-database";
 import {
   getLibraryRevision,
   subscribeEntityEvents,
@@ -26,6 +28,12 @@ export type UseNoteCollectionOptions = {
   enabled?: boolean;
 };
 
+const EMPTY_RULE_FILTER: TagFilterGroup = { conjunction: "and", rules: [] };
+
+function parseRuleFilter(json: string): TagFilterGroup | undefined {
+  return json ? (JSON.parse(json) as TagFilterGroup) : undefined;
+}
+
 export function useNoteCollection({
   workspaceId,
   initialPlaced = "all",
@@ -43,6 +51,12 @@ export function useNoteCollection({
   const [sort, setSort] = useState<NoteSortMode>(initialSort);
   const [scope, setScope] = useState<NoteCollectionScope>(initialScope);
   const [tagIds, setTagIds] = useState<string[]>(initialTagIds);
+  const [ruleFilter, setRuleFilter] = useState<TagFilterGroup>(EMPTY_RULE_FILTER);
+  // Only rules that can be evaluated reach the server; a half-filled rule leaves the list as is.
+  const ruleFilterJson = useMemo(() => {
+    const rules = ruleFilter.rules.filter(isCompleteFilterRule);
+    return rules.length > 0 ? JSON.stringify({ conjunction: ruleFilter.conjunction, rules }) : "";
+  }, [ruleFilter]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(initialSelectedNoteId);
   const [scopeWorkspaceId, setScopeWorkspaceId] = useState<string | undefined>(workspaceId);
   const [collectionState, setCollectionState] = useState<{
@@ -114,6 +128,7 @@ export function useNoteCollection({
         tagIds: tagIds.length ? tagIds : undefined,
         scope,
         selectedNoteId: selectedNoteId ?? undefined,
+        filter: parseRuleFilter(ruleFilterJson),
         offset: 0,
         limit: pageSize,
       } as ListNotesParams)
@@ -136,7 +151,7 @@ export function useNoteCollection({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [enabled, kind, pageSize, placed, query, refreshRevision, scope, scopeWorkspaceId, selectedNoteId, sort, tagIds]);
+  }, [enabled, kind, pageSize, placed, query, refreshRevision, ruleFilterJson, scope, scopeWorkspaceId, selectedNoteId, sort, tagIds]);
 
   const loadMore = useCallback(async () => {
     if (!hasMore || loadingMore) return;
@@ -152,6 +167,7 @@ export function useNoteCollection({
         tagIds: tagIds.length ? tagIds : undefined,
         scope,
         selectedNoteId: selectedNoteId ?? undefined,
+        filter: parseRuleFilter(ruleFilterJson),
         offset: notes.length,
         limit: pageSize,
       } as ListNotesParams);
@@ -175,7 +191,7 @@ export function useNoteCollection({
         setLoadingMore(false);
       }
     }
-  }, [hasMore, kind, loadingMore, notes.length, pageSize, placed, query, scope, scopeWorkspaceId, selectedNoteId, sort, tagIds]);
+  }, [hasMore, kind, loadingMore, notes.length, pageSize, placed, query, ruleFilterJson, scope, scopeWorkspaceId, selectedNoteId, sort, tagIds]);
 
   const toggleTagId = useCallback((tagId: string) => {
     setTagIds((prev) => (prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]));
@@ -192,6 +208,7 @@ export function useNoteCollection({
     setSort("updated");
     setScope("all");
     setTagIds([]);
+    setRuleFilter(EMPTY_RULE_FILTER);
   }, []);
 
   return {
@@ -208,6 +225,9 @@ export function useNoteCollection({
     tagIds,
     setTagIds,
     toggleTagId,
+    ruleFilter,
+    setRuleFilter,
+    activeRuleCount: ruleFilterJson ? (JSON.parse(ruleFilterJson) as TagFilterGroup).rules.length : 0,
     selectedNoteId,
     setSelectedNoteId,
     scopeWorkspaceId,

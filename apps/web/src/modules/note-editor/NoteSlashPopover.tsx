@@ -41,7 +41,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { NoteCalloutTone } from "../../entities/note";
 import type { NoteHighlight } from "../../platform/api/note-highlight-api";
-import { Badge, FloatingRectPortal, MenuSection, Skeleton, cn } from "../../shared/ui";
+import { Badge, FloatingRectPortal, Skeleton, cn } from "../../shared/ui";
 import type { SlashCommand } from "./model/markdown-commands";
 import type { NoteMentionAnchorRect } from "./NoteMentionPopover";
 
@@ -90,7 +90,7 @@ export const SLASH_BLOCK_COMMANDS: readonly SlashBlockCommand[] = [
   {
     id: "text",
     category: "basic",
-    label: "Paragraph",
+    label: "Text",
     description: "Plain text block",
     keywords: ["text", "paragraph", "plain", "p"],
     insert: "",
@@ -226,7 +226,7 @@ export const SLASH_BLOCK_COMMANDS: readonly SlashBlockCommand[] = [
   {
     id: "numbered",
     category: "lists",
-    label: "Numbered list",
+    label: "Number list",
     description: "Ordered list (1. 2. 3.)",
     keywords: ["ol", "number", "numbered", "ordered", "list"],
     insert: "1. ",
@@ -253,7 +253,7 @@ export const SLASH_BLOCK_COMMANDS: readonly SlashBlockCommand[] = [
   {
     id: "task",
     category: "lists",
-    label: "To-do list",
+    label: "Todo list",
     description: "Trackable checklist item",
     keywords: ["todo", "to-do", "task", "checkbox", "checklist"],
     insert: "- [ ] ",
@@ -409,7 +409,7 @@ export const SLASH_BLOCK_COMMANDS: readonly SlashBlockCommand[] = [
   {
     id: "card",
     category: "references",
-    label: "Note mention",
+    label: "Card",
     description: "Link or embed another note (@)",
     keywords: ["card", "note", "mention", "link", "@", "reference"],
     insert: "",
@@ -427,7 +427,7 @@ export const SLASH_BLOCK_COMMANDS: readonly SlashBlockCommand[] = [
   {
     id: "whiteboard",
     category: "references",
-    label: "Whiteboard / Canvas",
+    label: "Whiteboard",
     description: "Reference a whiteboard canvas",
     keywords: ["whiteboard", "board", "workspace", "canvas", "reference"],
     insert: "",
@@ -461,70 +461,35 @@ export const SLASH_BLOCK_COMMANDS: readonly SlashBlockCommand[] = [
   },
 ];
 
+/** Heptabase lists the menu flat, leading with the blocks people reach for most. */
+const SLASH_DISPLAY_ORDER: readonly string[] = [
+  "text", "h1", "h2", "h3", "card", "whiteboard", "highlight", "date", "task", "bullet", "numbered",
+];
+
+const SLASH_COMMANDS_IN_DISPLAY_ORDER: readonly SlashBlockCommand[] = (() => {
+  const rank = (id: string) => {
+    const index = SLASH_DISPLAY_ORDER.indexOf(id);
+    return index === -1 ? SLASH_DISPLAY_ORDER.length : index;
+  };
+  // Array.prototype.sort is stable: commands outside the list keep their authored order.
+  return [...SLASH_BLOCK_COMMANDS].sort((a, b) => rank(a.id) - rank(b.id));
+})();
+
 export function filterSlashBlockCommands(query: string): readonly SlashBlockCommand[] {
   const normalized = query.trim().toLowerCase();
-  if (!normalized) return SLASH_BLOCK_COMMANDS;
-  return SLASH_BLOCK_COMMANDS.filter(
-    (command) =>
-      command.label.toLowerCase().includes(normalized) ||
-      command.description.toLowerCase().includes(normalized) ||
-      command.keywords.some((keyword) => keyword.includes(normalized)),
-  );
-}
-
-const FALLBACK_CATEGORY_BY_ID: Readonly<Record<string, SlashCommandCategory>> = {
-  text: "basic",
-  paragraph: "basic",
-  h1: "basic",
-  h2: "basic",
-  h3: "basic",
-  h4: "basic",
-  h5: "basic",
-  h6: "basic",
-  quote: "basic",
-  callout: "basic",
-  callout_note: "basic",
-  callout_info: "basic",
-  callout_tip: "basic",
-  callout_warning: "basic",
-  callout_danger: "basic",
-  divider: "basic",
-  bullet: "lists",
-  numbered: "lists",
-  letter: "lists",
-  roman: "lists",
-  task: "lists",
-  toggle: "lists",
-  toggle_h1: "lists",
-  toggle_h2: "lists",
-  toggle_h3: "lists",
-  code: "technical",
-  math: "technical",
-  inline_math: "technical",
-  table: "technical",
-  mermaid: "technical",
-  image: "media",
-  video: "media",
-  audio: "media",
-  pdf: "media",
-  file: "media",
-  bookmark: "media",
-  embed: "media",
-  card: "references",
-  mention: "references",
-  block_embed: "references",
-  whiteboard: "references",
-  date: "references",
-  now: "references",
-  highlight: "references",
-  template: "references",
-};
-
-function inferCategory(command: SlashCommand | SlashBlockCommand): SlashCommandCategory {
-  if ("category" in command && command.category) {
-    return command.category;
-  }
-  return FALLBACK_CATEGORY_BY_ID[command.id] ?? "basic";
+  if (!normalized) return SLASH_COMMANDS_IN_DISPLAY_ORDER;
+  // Label matches lead (prefix before substring), so "tod" lands on Todo list, not Date's "today".
+  const score = (command: SlashBlockCommand): number => {
+    const label = command.label.toLowerCase();
+    if (label.startsWith(normalized)) return 0;
+    if (label.includes(normalized)) return 1;
+    return command.keywords.some((keyword) => keyword.includes(normalized)) ? 2 : -1;
+  };
+  return SLASH_COMMANDS_IN_DISPLAY_ORDER
+    .map((command) => ({ command, rank: score(command) }))
+    .filter((entry) => entry.rank >= 0)
+    .sort((a, b) => a.rank - b.rank)
+    .map((entry) => entry.command);
 }
 
 export type NoteTemplateItem = {
@@ -681,20 +646,6 @@ export function NoteSlashPopover({
     [commands, query],
   );
 
-  const groupedCommands = useMemo(() => {
-    const groups = new Map<SlashCommandCategory, Array<{ command: SlashCommand | SlashBlockCommand; index: number }>>();
-    for (const cat of SLASH_COMMAND_CATEGORIES) {
-      groups.set(cat.id, []);
-    }
-    resolvedCommands.forEach((command, index) => {
-      const cat = inferCategory(command);
-      groups.get(cat)?.push({ command, index });
-    });
-    return SLASH_COMMAND_CATEGORIES
-      .map((cat) => ({ ...cat, items: groups.get(cat.id) ?? [] }))
-      .filter((group) => group.items.length > 0);
-  }, [resolvedCommands]);
-
   const effectiveMode: NoteSlashPopoverMode = internalTablePicker ? "table" : mode;
 
   useEffect(() => {
@@ -847,13 +798,13 @@ export function NoteSlashPopover({
   return (
     <FloatingRectPortal
       rect={anchorRect}
-      width={304}
+      width={236}
       height={320}
       placement="below"
       role="listbox"
       ariaLabel={ariaLabel}
       dataAttr={{ "data-note-slash-popover": "" }}
-      className="w-[304px] max-h-[320px] overflow-y-auto overscroll-contain no-scrollbar"
+      className="w-[236px] max-h-[320px] overflow-y-auto overscroll-contain no-scrollbar"
     >
       <div onKeyDown={handleContainerKeyDown}>
         {effectiveMode === "table" ? (
@@ -1079,10 +1030,7 @@ export function NoteSlashPopover({
           </>
         ) : (
           <>
-            <div className="flex items-center justify-between gap-2 px-2 py-1 text-2xs font-medium text-muted">
-              <span>Insert block</span>
-              {query.trim() && <span className="max-w-[140px] truncate">/{query.trim()}</span>}
-            </div>
+            <div className="px-2 pb-1 pt-1.5 text-2xs text-muted">Type to filter</div>
 
             {searchable && onQueryChange && (
               <div className="px-1 pb-1" onMouseDown={(e) => e.stopPropagation()}>
@@ -1101,15 +1049,13 @@ export function NoteSlashPopover({
               </div>
             )}
 
-            {groupedCommands.length === 0 ? (
+            {resolvedCommands.length === 0 ? (
               <p className="m-0 px-2.5 py-3 text-center text-xs text-muted">
                 No matching commands
               </p>
             ) : (
-              <div className="space-y-1">
-                {groupedCommands.map((group) => (
-                  <MenuSection key={group.id} label={group.label}>
-                    {group.items.map(({ command, index }) => {
+              <div className="grid gap-px">
+                {resolvedCommands.map((command, index) => {
                       const Icon = COMMAND_ICONS[command.id] ?? Code;
                       const isSelected = index === selectedIndex;
                       const shortcutHint = "shortcutHint" in command ? command.shortcutHint : undefined;
@@ -1130,23 +1076,14 @@ export function NoteSlashPopover({
                             type="button"
                             role="option"
                             aria-selected={isSelected}
-                            className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left focus-visible:outline-none"
+                            title={shortcutHint ? `${command.label} — type ${shortcutHint}` : undefined}
+                            className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1 text-left focus-visible:outline-none"
                             onClick={() => onSelectCommand(command)}
                           >
-                            <Icon
-                              size={13}
-                              className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")}
-                              aria-hidden="true"
-                            />
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-xs font-medium">{command.label}</span>
-                              <span className="block truncate text-2xs text-muted">{command.description}</span>
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-line bg-canvas text-muted">
+                              <Icon size={12} aria-hidden="true" />
                             </span>
-                            {shortcutHint && !isTable && (
-                              <span className="shrink-0 rounded border border-line bg-canvas px-1 py-0.5 font-mono text-2xs text-muted">
-                                {shortcutHint}
-                              </span>
-                            )}
+                            <span className="min-w-0 flex-1 truncate text-xs">{command.label}</span>
                           </button>
 
                           {isTable && (
@@ -1182,9 +1119,7 @@ export function NoteSlashPopover({
                           )}
                         </div>
                       );
-                    })}
-                  </MenuSection>
-                ))}
+                })}
               </div>
             )}
           </>

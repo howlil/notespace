@@ -6,6 +6,7 @@ type SearchResult struct {
 	ParentTitle    string  `json:"parentTitle,omitempty"`
 	WorkspaceID    string  `json:"workspaceId"`
 	WorkspaceTitle string  `json:"workspaceTitle"`
+	Title          string  `json:"title,omitempty"`
 	NoteID         string  `json:"noteId,omitempty"`
 	InstanceID     string  `json:"instanceId,omitempty"`
 	PlacementCount int     `json:"placementCount,omitempty"`

@@ -71,6 +71,11 @@ export type TagFilterGroup = {
   rules: TagFilterRule[];
 };
 
+/** Minutes east of UTC, so the server reads created/edited dates on the viewer's calendar day. */
+export function viewerUtcOffsetMinutes(at: Date = new Date()): number {
+  return -at.getTimezoneOffset();
+}
+
 export type TagSortRule = {
   id: string;
   field: string; // "title" | "created_at" | "updated_at" | propertyId
@@ -166,6 +171,7 @@ interface TagHttpClient {
   ): Promise<TagView>;
   deleteTagView(tagId: string, viewId: string): Promise<void>;
   getNoteProperties(noteId: string): Promise<NotePropertiesResponse>;
+  listTagProperties(): Promise<TagProperty[]>;
   putCardPropertyValue(noteId: string, propId: string, value: unknown): Promise<CardPropertyValue>;
   listWorkspaceCardProperties(workspaceId: string): Promise<Record<string, NotePropertyDisplay[]>>;
 }
@@ -239,7 +245,10 @@ function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttp
       if (typeof options?.limit === "number") params.set("limit", String(options.limit));
       if (typeof options?.offset === "number") params.set("offset", String(options.offset));
       if (options?.includeDescendants) params.set("includeDescendants", "true");
-      if (options?.filter && options.filter.rules.length > 0) params.set("filterJson", JSON.stringify(options.filter));
+      if (options?.filter && options.filter.rules.length > 0) {
+        params.set("filterJson", JSON.stringify(options.filter));
+        params.set("utcOffset", String(viewerUtcOffsetMinutes()));
+      }
       if (options?.sort && options.sort.length > 0) params.set("sortJson", JSON.stringify(options.sort));
       const qs = params.toString();
       return request<TagDatabase>(
@@ -286,6 +295,10 @@ function createTagHttpClient(transport: HttpTransport = fetchTransport): TagHttp
       }, transport),
     getNoteProperties: (noteId) =>
       request<NotePropertiesResponse>(`/api/notes/${encodeURIComponent(noteId)}/properties`, undefined, transport),
+    listTagProperties: async () => {
+      const res = await request<{ properties?: TagProperty[] }>("/api/tag-properties", undefined, transport);
+      return Array.isArray(res?.properties) ? res.properties : [];
+    },
     putCardPropertyValue: async (noteId, propId, value) => {
       const updated = await request<CardPropertyValue>(`/api/notes/${encodeURIComponent(noteId)}/properties/${encodeURIComponent(propId)}`, {
         method: "PUT",
@@ -323,5 +336,6 @@ export const createTagView = defaultClient.createTagView;
 export const updateTagView = defaultClient.updateTagView;
 export const deleteTagView = defaultClient.deleteTagView;
 export const getNoteProperties = defaultClient.getNoteProperties;
+export const listTagProperties = defaultClient.listTagProperties;
 export const putCardPropertyValue = defaultClient.putCardPropertyValue;
 export const listWorkspaceCardProperties = defaultClient.listWorkspaceCardProperties;

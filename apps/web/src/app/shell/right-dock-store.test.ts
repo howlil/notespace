@@ -18,7 +18,23 @@ import {
   setRightDockWidth,
   setSideCardsLayout,
   toggleRightDockMode,
+  toggleRecentRightDockPanel,
 } from "./right-dock-store.ts";
+
+test("Cmd/Ctrl+3 toggles the last right panel used other than the Card Library", () => {
+  resetRightDockStore();
+  toggleRightDockMode("outline");
+  toggleRightDockMode("library");
+  assert.equal(rightDockStore.getSnapshot().mode, "library");
+  toggleRecentRightDockPanel();
+  assert.deepEqual(
+    { open: rightDockStore.getSnapshot().open, mode: rightDockStore.getSnapshot().mode },
+    { open: true, mode: "outline" },
+  );
+  toggleRecentRightDockPanel();
+  assert.equal(rightDockStore.getSnapshot().open, false);
+  resetRightDockStore();
+});
 
 function installMockStorage(initial: Record<string, string> = {}) {
   const map = new Map<string, string>(Object.entries(initial));

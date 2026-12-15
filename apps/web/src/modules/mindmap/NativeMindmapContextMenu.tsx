@@ -59,6 +59,7 @@ export type NativeMindmapContextMenuProps = {
   onTurnIntoCard?: () => void;
   onDetachToWhiteboard?: () => void;
   onDelete: () => void;
+  onDeleteNodeOnly?: () => void;
 };
 
 const LAYOUT_SHORT_LABELS: Record<MindmapLayoutDirection, string> = {
@@ -100,6 +101,7 @@ export function NativeMindmapContextMenu({
   onTurnIntoCard,
   onDetachToWhiteboard,
   onDelete,
+  onDeleteNodeOnly,
 }: NativeMindmapContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -357,6 +359,18 @@ export function NativeMindmapContextMenu({
 
         <MenuDivider />
 
+        {onDeleteNodeOnly && hasChildren ? (
+          <MenuItem
+            icon={<Trash2 className="size-3.5" />}
+            label="Delete node, keep children"
+            shortcut="Alt+Del"
+            danger
+            onClick={() => {
+              onClose();
+              onDeleteNodeOnly();
+            }}
+          />
+        ) : null}
         <MenuItem
           icon={<Trash2 className="size-3.5" />}
           label={isRoot ? "Delete mindmap" : "Delete branch"}

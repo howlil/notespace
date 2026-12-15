@@ -272,3 +272,58 @@ func TestMigration0046TagHierarchyAndViewOrderFreshAndUpgrade(t *testing.T) {
 		t.Fatalf("idx_tags_parent_id count = %d, err = %v", idxCount, err)
 	}
 }
+
+func TestMigration0047HighlightSourceAnchorKeepsLegacyRows(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "upgrade-0047.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, checksum TEXT, applied_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	names, err := fs.Glob(files, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.Compare(name, "0047_highlight_source_anchor.sql") >= 0 {
+			break
+		}
+		contents, err := fs.ReadFile(files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, string(contents)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(name,checksum,applied_at) VALUES (?,?,?)`, name, checksum(contents), "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ts = "2026-01-01T00:00:00Z"
+	for _, id := range []string{"src", "hl"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`, id, 1, "note", `{"text":"# legacy"}`, 1, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO note_highlights(id,source_note_id,highlight_note_id,kind,created_at,quote) VALUES ('h1','src','hl','text',?, 'legacy quote')`, ts); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run(ctx, db); err != nil {
+		t.Fatalf("Run upgrade to 0047: %v", err)
+	}
+	var quote, assetID, sha, prefix, suffix string
+	if err := db.QueryRowContext(ctx, `SELECT quote,source_asset_id,source_sha256,quote_prefix,quote_suffix FROM note_highlights WHERE id='h1'`).Scan(&quote, &assetID, &sha, &prefix, &suffix); err != nil {
+		t.Fatal(err)
+	}
+	if quote != "legacy quote" || assetID != "" || sha != "" || prefix != "" || suffix != "" {
+		t.Fatalf("legacy row changed: %q %q %q %q %q", quote, assetID, sha, prefix, suffix)
+	}
+}

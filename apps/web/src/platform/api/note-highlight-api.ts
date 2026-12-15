@@ -23,6 +23,14 @@ export type NoteHighlight = {
   timestampSeconds: number;
   quote: string;
   cropAssetSrc: string;
+  sourceAssetId?: string;
+  sourceSha256?: string;
+  quotePrefix?: string;
+  quoteSuffix?: string;
+  /** Server-derived against the pinned source revision: "" legacy, "current", "changed", "missing". */
+  sourceRevision?: string;
+  /** Derived in the Highlights overview: source card in Trash or permanently deleted. */
+  sourceState?: "trashed" | "missing";
   label: string;
   excerpt: string;
   createdAt: string;
@@ -37,6 +45,9 @@ export type CreateNoteHighlightInput = {
   quote?: string;
   annotation?: string;
   cropAssetSrc?: string;
+  sourceAssetId?: string;
+  quotePrefix?: string;
+  quoteSuffix?: string;
   document?: NoteDocument;
 };
 

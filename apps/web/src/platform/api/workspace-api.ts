@@ -23,6 +23,7 @@ export type SearchResult = {
   workspaceId: string;
   workspaceTitle: string;
   excerpt: string;
+  title?: string;
   noteId?: string;
   instanceId?: string;
   elementId?: string;

@@ -10,22 +10,28 @@ import { openWorkspaceFromCanvas } from "../shell/PersistentAppShell";
 import { closeRightDock, openNoteInSideCards, openRightDockMode, rightDockStore, selectDockNote } from "../shell/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 import {
-  consumePendingPlaceNote,
+  consumePendingPlaceNotes,
+  placeNotesOnActiveCanvas,
   registerActiveCanvasFocusHandlers,
   registerActiveCanvasMindmapFromHighlights,
   registerActiveCanvasNotePlacer,
   registerActiveWorkspaceSession,
-  requestPlaceNoteOnActiveCanvas,
   setActiveCanvasOutlineItems,
   updateActiveWorkspaceVersion,
 } from "../shell/active-workspace-store";
 import type { SideCardOpenOptions } from "../../modules/note-editor";
+import type { WorkspaceShortcutTileDetail } from "../../modules/canvas";
+
+type WorkspaceCardRef = { id: string; label: string };
 import { useWorkspaceAuthoring } from "../../modules/workspace";
 
 type Props = {
   workspace: Workspace;
   workspaceTitles?: Record<string, string>;
   workspaceParents?: Record<string, string | null>;
+  canvasWorkspaceIds?: readonly string[];
+  /** Cards placed on each whiteboard, loaded by the route only when this whiteboard has sub-boards. */
+  cardsByWorkspace?: ReadonlyMap<string, readonly WorkspaceCardRef[]>;
   focusNoteId?: string;
   focusBlockId?: string;
   focusSectionId?: string;
@@ -36,6 +42,8 @@ export function WorkspacePage({
   workspace,
   workspaceTitles,
   workspaceParents,
+  canvasWorkspaceIds,
+  cardsByWorkspace,
   focusNoteId,
   focusBlockId,
   focusSectionId,
@@ -47,6 +55,8 @@ export function WorkspacePage({
       workspace={workspace}
       workspaceTitles={workspaceTitles}
       workspaceParents={workspaceParents}
+      canvasWorkspaceIds={canvasWorkspaceIds}
+      cardsByWorkspace={cardsByWorkspace}
       focusNoteId={focusNoteId}
       focusBlockId={focusBlockId}
       focusSectionId={focusSectionId}
@@ -173,6 +183,8 @@ function WorkspaceAuthoringSession({
   workspace,
   workspaceTitles,
   workspaceParents,
+  canvasWorkspaceIds,
+  cardsByWorkspace,
   focusNoteId,
   focusBlockId,
   focusSectionId,
@@ -181,6 +193,8 @@ function WorkspaceAuthoringSession({
   workspace: Workspace;
   workspaceTitles?: Record<string, string>;
   workspaceParents?: Record<string, string | null>;
+  canvasWorkspaceIds?: readonly string[];
+  cardsByWorkspace?: ReadonlyMap<string, readonly WorkspaceCardRef[]>;
   focusNoteId?: string;
   focusBlockId?: string;
   focusSectionId?: string;
@@ -218,15 +232,41 @@ function WorkspaceAuthoringSession({
     }
     return next;
   }, [createdWorkspaces, workspaceParents]);
+  const childIds = useMemo(
+    () => [...parentMap].flatMap(([id, parentId]) => (parentId === workspace.id ? [id] : [])),
+    [parentMap, workspace.id],
+  );
+  // Sub-board tiles show what is inside each child whiteboard, in the shared list/preview view.
+  const workspaceTileDetails = useMemo(() => {
+    const details = new Map<string, WorkspaceShortcutTileDetail>();
+    if (childIds.length === 0) return details;
+    const canvasIds = new Set(canvasWorkspaceIds);
+    const subWorkspaces = new Map<string, Array<{ id: string; title: string }>>();
+    for (const [id, parentId] of parentMap) {
+      if (!parentId) continue;
+      const list = subWorkspaces.get(parentId) ?? [];
+      list.push({ id, title: titleMap.get(id) ?? "Untitled whiteboard" });
+      subWorkspaces.set(parentId, list);
+    }
+    for (const id of childIds) {
+      const subs = subWorkspaces.get(id) ?? [];
+      details.set(id, {
+        workspace: { id, title: titleMap.get(id) ?? "Untitled whiteboard", childCount: subs.length, hasCanvas: canvasIds.has(id) },
+        subWorkspaces: subs,
+        notes: cardsByWorkspace?.get(id) ?? [],
+      });
+    }
+    return details;
+  }, [canvasWorkspaceIds, cardsByWorkspace, childIds, parentMap, titleMap]);
   const handleWorkspaceCreated = useCallback((created: { id: string; title: string; parentId: string | null }) => {
     setCreatedWorkspaces((current) => [...current, created]);
   }, []);
   const handleRegisterNotePlacer = useCallback((placer: Parameters<typeof registerActiveCanvasNotePlacer>[0]) => {
     const cleanup = registerActiveCanvasNotePlacer(placer);
-    const pendingNoteId = consumePendingPlaceNote(workspace.id);
-    if (pendingNoteId) {
+    const pendingNoteIds = consumePendingPlaceNotes(workspace.id);
+    if (pendingNoteIds.length > 0) {
       window.setTimeout(() => {
-        requestPlaceNoteOnActiveCanvas(pendingNoteId);
+        void placeNotesOnActiveCanvas(pendingNoteIds);
       }, 60);
     }
     return cleanup;
@@ -259,6 +299,7 @@ function WorkspaceAuthoringSession({
     workspace,
     workspaceTitles: titleMap,
     workspaceParents: parentMap,
+    workspaceTileDetails,
     onWorkspaceCreated: handleWorkspaceCreated,
     focusNoteId,
     focusBlockId,

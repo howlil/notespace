@@ -201,10 +201,16 @@ function createInitialRightDockState(): RightDockState {
 
 export const rightDockStore = createStore<RightDockState>(createInitialRightDockState());
 
+/** The panel Heptabase's Cmd/Ctrl+3 returns to: the last one used other than the Card Library. */
+let recentNonLibraryMode: RightDockMode = rightDockStore.getSnapshot().mode === "library"
+  ? "sidecards"
+  : rightDockStore.getSnapshot().mode;
+
 function commitRightDockState(updater: (current: RightDockState) => RightDockState) {
   rightDockStore.setState((current) => {
     const next = updater(current);
     if (Object.is(next, current)) return current;
+    if (next.mode !== "library") recentNonLibraryMode = next.mode;
     if (persistedFieldsChanged(current, next)) {
       writePersistedState(next);
     }
@@ -214,6 +220,7 @@ function commitRightDockState(updater: (current: RightDockState) => RightDockSta
 
 export function hydrateRightDockStoreFromStorage() {
   const persisted = readPersistedFields();
+  if (persisted.mode !== "library") recentNonLibraryMode = persisted.mode;
   rightDockStore.setState((current) => ({
     ...current,
     open: persisted.open,
@@ -232,6 +239,11 @@ export function toggleRightDockMode(mode: RightDockMode) {
     }
     return { ...current, open: true, mode };
   });
+}
+
+/** Heptabase Cmd/Ctrl+3: show or hide the most recently used right panel other than the Card Library. */
+export function toggleRecentRightDockPanel() {
+  toggleRightDockMode(recentNonLibraryMode);
 }
 
 export function openRightDockMode(mode: RightDockMode) {

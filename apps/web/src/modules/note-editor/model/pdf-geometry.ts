@@ -31,6 +31,10 @@ export type NoteHighlight = {
   quote?: string;
   annotation?: string;
   cropAssetSrc?: string;
+  quotePrefix?: string;
+  quoteSuffix?: string;
+  /** Server-derived: "" legacy, "current", "changed" or "missing" against the pinned source revision. */
+  sourceRevision?: string;
   rects?: readonly NormalizedRect[];
   rect?: NormalizedRect;
 };
@@ -336,10 +340,15 @@ export function findSubstringRanges(text: string, query: string): SubstringRange
   return ranges;
 }
 
-type IndexedPageSpan = {
+export type IndexedPageSpan = {
   span: PageTextSpanGeometry;
   start: number;
   end: number;
+};
+
+export type IndexedPageText = {
+  fullText: string;
+  indexed: IndexedPageSpan[];
 };
 
 function needsInterSpanSpace(prev: PageTextSpanGeometry, next: PageTextSpanGeometry): boolean {
@@ -350,6 +359,59 @@ function needsInterSpanSpace(prev: PageTextSpanGeometry, next: PageTextSpanGeome
   const horizontalGap = next.rect.x - (prev.rect.x + prev.rect.width);
   const gapThreshold = Math.max(0.002, Math.min(prev.rect.height, next.rect.height) * 0.15);
   return horizontalGap > gapThreshold;
+}
+
+/** Joins a page's text spans into one string, remembering each span's character range. */
+export function indexPageSpans(spans: readonly PageTextSpanGeometry[]): IndexedPageText {
+  const indexed: IndexedPageSpan[] = [];
+  let fullText = "";
+  let prevSpan: PageTextSpanGeometry | null = null;
+
+  for (const span of spans) {
+    if (!span.text) continue;
+    if (prevSpan && needsInterSpanSpace(prevSpan, span)) {
+      fullText += " ";
+    }
+    const start = fullText.length;
+    fullText += span.text;
+    indexed.push({ span, start, end: fullText.length });
+    prevSpan = span;
+  }
+
+  return { fullText, indexed };
+}
+
+/** Normalized line rects covering the [range.start, range.end) characters of an indexed page text. */
+export function rectsForTextRange(indexed: readonly IndexedPageSpan[], range: SubstringRange): NormalizedRect[] {
+  const subRects: NormalizedRect[] = [];
+
+  for (const entry of indexed) {
+    if (entry.end <= range.start) continue;
+    if (entry.start >= range.end) break;
+
+    const overlapStart = Math.max(range.start, entry.start) - entry.start;
+    const overlapEnd = Math.min(range.end, entry.end) - entry.start;
+    const charCount = entry.span.text.length;
+    if (charCount <= 0 || overlapEnd <= overlapStart) continue;
+
+    const startFrac = clamp01(overlapStart / charCount);
+    const endFrac = clamp01(overlapEnd / charCount);
+    if (endFrac <= startFrac) continue;
+
+    const base = clampRect01(entry.span.rect);
+    if (base.width <= 0 || base.height <= 0) continue;
+
+    subRects.push(
+      clampRect01({
+        x: base.x + base.width * startFrac,
+        y: base.y,
+        width: base.width * (endFrac - startFrac),
+        height: base.height,
+      }),
+    );
+  }
+
+  return mergeLineRects(subRects);
 }
 
 /**
@@ -363,56 +425,11 @@ export function findTextMatchesInPageSpans(
   const trimmed = query.trim();
   if (!trimmed || spans.length === 0) return [];
 
-  const indexed: IndexedPageSpan[] = [];
-  let fullText = "";
-  let prevSpan: PageTextSpanGeometry | null = null;
-
-  for (const span of spans) {
-    if (!span.text) continue;
-    if (prevSpan && needsInterSpanSpace(prevSpan, span)) {
-      fullText += " ";
-    }
-    const start = fullText.length;
-    fullText += span.text;
-    const end = fullText.length;
-    indexed.push({ span, start, end });
-    prevSpan = span;
-  }
-
+  const { fullText, indexed } = indexPageSpans(spans);
   const ranges = findSubstringRanges(fullText, trimmed);
-  if (ranges.length === 0) return [];
-
   const matches: PageTextSearchMatch[] = [];
   for (const range of ranges) {
-    const subRects: NormalizedRect[] = [];
-
-    for (const entry of indexed) {
-      if (entry.end <= range.start) continue;
-      if (entry.start >= range.end) break;
-
-      const overlapStart = Math.max(range.start, entry.start) - entry.start;
-      const overlapEnd = Math.min(range.end, entry.end) - entry.start;
-      const charCount = entry.span.text.length;
-      if (charCount <= 0 || overlapEnd <= overlapStart) continue;
-
-      const startFrac = clamp01(overlapStart / charCount);
-      const endFrac = clamp01(overlapEnd / charCount);
-      if (endFrac <= startFrac) continue;
-
-      const base = clampRect01(entry.span.rect);
-      if (base.width <= 0 || base.height <= 0) continue;
-
-      subRects.push(
-        clampRect01({
-          x: base.x + base.width * startFrac,
-          y: base.y,
-          width: base.width * (endFrac - startFrac),
-          height: base.height,
-        }),
-      );
-    }
-
-    const mergedRects = mergeLineRects(subRects);
+    const mergedRects = rectsForTextRange(indexed, range);
     if (mergedRects.length > 0) {
       matches.push({
         matchIndex: matches.length,

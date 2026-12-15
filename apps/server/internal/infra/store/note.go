@@ -1365,6 +1365,24 @@ func listNotesTx(ctx context.Context, tx sqlite.DBTX, query domain.NoteListQuery
 		return domain.NoteListResult{}, err
 	}
 
+	if query.Filter != nil && len(query.Filter.Rules) > 0 && len(ranked) > 0 {
+		summaries := make([]domain.NoteSummary, len(ranked))
+		for i := range ranked {
+			summaries[i] = ranked[i].summary
+		}
+		keep, err := matchNoteFilterTx(ctx, tx, summaries, query.Filter)
+		if err != nil {
+			return domain.NoteListResult{}, err
+		}
+		filtered := ranked[:0]
+		for _, item := range ranked {
+			if keep[item.summary.ID] {
+				filtered = append(filtered, item)
+			}
+		}
+		ranked = filtered
+	}
+
 	if relatedMode {
 		sort.SliceStable(ranked, func(i, j int) bool {
 			if ranked[i].tier != ranked[j].tier {
@@ -1433,6 +1451,73 @@ func listNotesTx(ctx context.Context, tx sqlite.DBTX, query domain.NoteListQuery
 		}
 	}
 	return domain.NoteListResult{Notes: page, Total: total, HasMore: hasMore}, nil
+}
+
+// matchNoteFilterTx evaluates filter against each card with the Tag Database rule semantics and
+// returns the ids that match. Property values are loaded only for the properties the rules name.
+func matchNoteFilterTx(ctx context.Context, tx sqlite.DBTX, cards []domain.NoteSummary, filter *domain.TagFilterGroup) (map[string]bool, error) {
+	propIDs := []string{}
+	seenProp := map[string]bool{}
+	for _, rule := range filter.Rules {
+		switch rule.Field {
+		case "title", "created_at", "updated_at":
+			continue
+		}
+		if !seenProp[rule.Field] && domain.ValidID(rule.Field, domain.MaxIDLength) {
+			seenProp[rule.Field] = true
+			propIDs = append(propIDs, rule.Field)
+		}
+	}
+	props, err := listTagPropertiesByIDsTx(ctx, tx, propIDs)
+	if err != nil {
+		return nil, err
+	}
+	propsByID := make(map[string]domain.TagProperty, len(props))
+	hasRelation := false
+	for _, p := range props {
+		propsByID[p.ID] = p
+		hasRelation = hasRelation || p.Kind == "relation"
+	}
+	values, err := listCardPropertyValuesByPropertyIDsTx(ctx, tx, propIDs)
+	if err != nil {
+		return nil, err
+	}
+	valuesByCard := map[string]map[string]any{}
+	relationIDs := []string{}
+	seenRel := map[string]bool{}
+	for _, v := range values {
+		var parsed any
+		if err := json.Unmarshal(v.Value, &parsed); err != nil {
+			continue
+		}
+		if valuesByCard[v.NoteID] == nil {
+			valuesByCard[v.NoteID] = map[string]any{}
+		}
+		valuesByCard[v.NoteID][v.PropertyID] = parsed
+		if hasRelation && propsByID[v.PropertyID].Kind == "relation" {
+			if arr, ok := parsed.([]any); ok {
+				for _, item := range arr {
+					if id, ok := item.(string); ok && id != "" && !seenRel[id] {
+						seenRel[id] = true
+						relationIDs = append(relationIDs, id)
+					}
+				}
+			}
+		}
+	}
+	titles := map[string]string{}
+	if len(relationIDs) > 0 {
+		if titles, err = loadNoteLabelsByIDsTx(ctx, tx, relationIDs); err != nil {
+			return nil, err
+		}
+	}
+	keep := make(map[string]bool, len(cards))
+	for _, card := range cards {
+		if domain.EvaluateTagFilter(card, valuesByCard[card.ID], propsByID, filter, titles) {
+			keep[card.ID] = true
+		}
+	}
+	return keep, nil
 }
 
 func getNoteInfoTx(ctx context.Context, tx sqlite.DBTX, targetID string) (domain.NoteInfo, error) {
@@ -1590,7 +1675,7 @@ func (s *Store) ListNoteHighlights(ctx context.Context, sourceNoteID string) ([]
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.created_at, hn.document_state
+			SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.source_asset_id, nh.source_sha256, nh.quote_prefix, nh.quote_suffix, (SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=nh.source_asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), nh.created_at, hn.document_state
 			FROM note_highlights nh
 			INNER JOIN canvas_notes hn ON hn.id = nh.highlight_note_id
 			WHERE nh.source_note_id=? AND hn.deleted_at IS NULL
@@ -1619,10 +1704,12 @@ func (s *Store) ListNoteHighlights(ctx context.Context, sourceNoteID string) ([]
 func scanNoteHighlightRow(row sqlite.Scanner) (domain.NoteHighlight, error) {
 	var item domain.NoteHighlight
 	var rectsJSON, docState string
+	var currentSHA sql.NullString
 	if err := row.Scan(
 		&item.ID, &item.SourceNoteID, &item.HighlightNoteID,
 		&item.Kind, &item.Color, &item.Page, &rectsJSON,
 		&item.TimestampSeconds, &item.Quote, &item.CropAssetSrc,
+		&item.SourceAssetID, &item.SourceSHA256, &item.QuotePrefix, &item.QuoteSuffix, &currentSHA,
 		&item.CreatedAt, &docState,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1630,6 +1717,7 @@ func scanNoteHighlightRow(row sqlite.Scanner) (domain.NoteHighlight, error) {
 		}
 		return domain.NoteHighlight{}, err
 	}
+	item.SourceRevision = highlightSourceRevision(item.SourceAssetID, item.SourceSHA256, currentSHA)
 	item.Rects = []domain.NoteHighlightRect{}
 	if strings.TrimSpace(rectsJSON) != "" {
 		if err := json.Unmarshal([]byte(rectsJSON), &item.Rects); err != nil {
@@ -1643,6 +1731,21 @@ func scanNoteHighlightRow(row sqlite.Scanner) (domain.NoteHighlight, error) {
 	item.Label = summary.Label
 	item.Excerpt = summary.Excerpt
 	return item, nil
+}
+
+// highlightSourceRevision compares the pinned anchor revision with the asset's current bytes.
+// It only reports; stored geometry is never remapped.
+func highlightSourceRevision(assetID, pinnedSHA string, currentSHA sql.NullString) string {
+	switch {
+	case assetID == "" || pinnedSHA == "":
+		return ""
+	case !currentSHA.Valid:
+		return "missing"
+	case currentSHA.String == pinnedSHA:
+		return "current"
+	default:
+		return "changed"
+	}
 }
 
 func (s *Store) CreateNoteHighlight(ctx context.Context, sourceNoteID string, req domain.CreateNoteHighlightRequest) (domain.CreateNoteHighlightResult, error) {
@@ -1666,6 +1769,10 @@ func (s *Store) CreateNoteHighlight(ctx context.Context, sourceNoteID string, re
 	if !validNoteHighlightRects(req.Rects) {
 		return domain.CreateNoteHighlightResult{}, domain.ErrNoteInvalid
 	}
+	if !domain.ValidHighlightAnchorContext(req.QuotePrefix) || !domain.ValidHighlightAnchorContext(req.QuoteSuffix) ||
+		len(req.SourceAssetID) > domain.MaxAssetIDLength {
+		return domain.CreateNoteHighlightResult{}, domain.ErrNoteInvalid
+	}
 
 	rects := req.Rects
 	if rects == nil {
@@ -1684,6 +1791,22 @@ func (s *Store) CreateNoteHighlight(ctx context.Context, sourceNoteID string, re
 		}
 		if sourceNote.DeletedAt != "" {
 			return domain.ErrNoteTrashed
+		}
+
+		// Pin the source revision: the sha256 of the asset bytes the anchor was made on.
+		// An unknown asset id keeps the anchor revision-less rather than failing the highlight.
+		sourceAssetID, sourceSHA := "", ""
+		if id := strings.TrimSpace(req.SourceAssetID); id != "" {
+			var sha string
+			err := tx.QueryRowContext(ctx,
+				`SELECT blob_sha256 FROM workspace_assets WHERE id=? ORDER BY staged ASC, created_at ASC LIMIT 1`, id,
+			).Scan(&sha)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				sourceAssetID, sourceSHA = id, sha
+			}
 		}
 
 		highlightID := rand.Text()
@@ -1720,8 +1843,8 @@ func (s *Store) CreateNoteHighlight(ctx context.Context, sourceNoteID string, re
 		}
 
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO note_highlights(id,source_note_id,highlight_note_id,kind,color,page,rects_json,timestamp_seconds,quote,crop_asset_src,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-			highlightID, sourceNoteID, canonical.ID, kind, color, req.Page, string(rectsBytes), req.TimestampSeconds, req.Quote, req.CropAssetSrc, now,
+			`INSERT INTO note_highlights(id,source_note_id,highlight_note_id,kind,color,page,rects_json,timestamp_seconds,quote,crop_asset_src,source_asset_id,source_sha256,quote_prefix,quote_suffix,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			highlightID, sourceNoteID, canonical.ID, kind, color, req.Page, string(rectsBytes), req.TimestampSeconds, req.Quote, req.CropAssetSrc, sourceAssetID, sourceSHA, req.QuotePrefix, req.QuoteSuffix, now,
 		); err != nil {
 			return normalizeNoteWriteError(err)
 		}
@@ -1739,6 +1862,11 @@ func (s *Store) CreateNoteHighlight(ctx context.Context, sourceNoteID string, re
 				TimestampSeconds: req.TimestampSeconds,
 				Quote:            req.Quote,
 				CropAssetSrc:     req.CropAssetSrc,
+				SourceAssetID:    sourceAssetID,
+				SourceSHA256:     sourceSHA,
+				QuotePrefix:      req.QuotePrefix,
+				QuoteSuffix:      req.QuoteSuffix,
+				SourceRevision:   highlightSourceRevision(sourceAssetID, sourceSHA, sql.NullString{String: sourceSHA, Valid: sourceAssetID != ""}),
 				Label:            summary.Label,
 				Excerpt:          summary.Excerpt,
 				CreatedAt:        now,
@@ -1778,7 +1906,7 @@ func (s *Store) UpdateNoteHighlight(ctx context.Context, sourceNoteID, highlight
 			return domain.ErrNoteNotFound
 		}
 		item, err := scanNoteHighlightRow(tx.QueryRowContext(ctx, `
-			SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.created_at, hn.document_state
+			SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.source_asset_id, nh.source_sha256, nh.quote_prefix, nh.quote_suffix, (SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=nh.source_asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), nh.created_at, hn.document_state
 			FROM note_highlights nh
 			INNER JOIN canvas_notes hn ON hn.id = nh.highlight_note_id
 			WHERE nh.id=? AND nh.source_note_id=?

@@ -34,19 +34,38 @@ Close while dirty ─▶ flush pending Canvas/Note/asset saves or block close cl
 - Manipulation hides overlays without recreating them; `Esc` closes one open popup first, retaining selection.
 - Semantic Sections (`frame`), Mindmaps (`notespaceMindmap`), Labeled Connections (`notespaceConnection` / `notespaceConnectionLabel`), Workspace Shortcuts, and Code Blocks persist in Canvas JSON and feed Outline & Global Search.
 
-## Canvas Note Cards & 3 Canonical Surfaces
+## Canvas Note Cards & 4 Canonical Surfaces
 
 **J3:** Capture, link, tag, and organize Markdown knowledge across spatial Canvases and structured views without losing identity.
 
-- **Three Canonical Card Surfaces (zero Popup Modal):**
+- **Four Canonical Card Surfaces (Heptabase parity):**
   1. **Inline Canvas Card:** Single-click select, double-click/`Enter` edit in CodeMirror, auto/fixed height, Fold collapses to first line per instance, removing an instance keeps the Card in Library.
   2. **Right Side Panel (`Side Cards`):** Opened directly from Canvas selection or Dock `Cards` without leaving the current board.
   3. **Full-Page Card (`/cards/$noteId`):** Dedicated tab for focused writing, Source/PDF/media annotation, Transcripts, Version History, Properties, and Backlinks.
+  4. **Card Popup:** Edit one card over the current page (`Enter` on one selected Card Library card, `Ctrl/Cmd+N`, `+ Card`); `Ctrl/Cmd+Enter` → tab, `Alt+Enter` → Side Cards, `Ctrl/Cmd+Shift+Enter` → open whiteboard, `Esc` closes. Not URL-addressable.
+- **Card Library (`/cards`) keyboard:** `Shift`/`Ctrl/Cmd+Click` select; `Enter` popup; `Ctrl/Cmd+Enter` first card as tab + rest to Side Cards; `Alt+Enter` Side Cards; `Ctrl/Cmd+Backspace/Delete` confirmed Trash; `Ctrl/Cmd+M` whiteboard; `Ctrl/Cmd+T` tags; `Ctrl/Cmd+L` copy link; `Alt+Shift+I` info. Global: `Alt+Shift+4` Card Library, `Ctrl/Cmd+2` Card Library panel, `Ctrl/Cmd+3` last other right panel.
+- **Card editor (Heptabase parity):** the `/` menu is one flat list headed "Type to filter" (Text, Heading 1–3, Card, Whiteboard, Highlight, Date, Todo/Bullet/Number list first; label matches rank before keywords). `Cmd+Alt+0–9` (Mac) / `Ctrl+Shift+0–9` convert the block: 0 text, 1–3 headings, 4 to-do, 5 bullet, 6 numbered, 7 toggle, 8 code, 9 math. `Shift+Enter` leaves a code block.
+- **Card Library filters:** besides kind/placement/workspace/tags, rule filters (All/Any) on Title, Created, Last edited (viewer's calendar day) and Tag properties; properties offered are those of the filtered tags when a tag filter is set.
 - **Markdown Note Editor (`DEC5`):** Single CodeMirror Markdown authority with live inline syntax hiding, clickable read-view checkboxes/toggles, slash menu (blocks/templates/dates/highlights), selection formatting toolbar (7 highlight/text colors, math, turn-into, extract to new card), gutter block menu, live table toolbar, lazy Mermaid diagrams, and version history diff.
 - **Knowledge Workflows:**
   - `/highlights`: Library-wide text/area/PDF/timestamp (`MM:SS`) highlights with 7-color editing, inline annotation editing, workspace placement, and `ConfirmDialog`-guarded deletion.
   - `/tags`: Tag Database workspace with per-tag custom properties (`text`, `number`, `select`, `multi_select`, `date`, `checkbox`, `url`, `phone`, `email`, `relation`), debounced type-aware filters, multi-sort, CSV/TSV/XML export, paginated Table/Kanban views grouped by select/multi-select/checkbox with persisted manual order, nested tags, bulk tag/property/Trash actions, and inline Kanban column management.
   - `/cards` & `/journal`: Kind/placement/tag filtering, URL/file Source upload with auto-detected media type & orphan cleanup, `ConfirmDialog`-guarded empty delete/Trash (`Settings → Data & backup` owns restore & permanent purge), and daily Journal overview + open due todos.
+
+## Sections & spatial organization (agreed target, not yet implemented in full)
+
+**J4:** Organize growing boards without manual layout repair. Nesting, delete, tidy, space-out and ordering rules are Notespace decisions, not claimed parity.
+
+- **Delivery (one PR each):** M1 integrity (undo, hierarchy on delete/duplicate/paste, selection, E2E, 100/500/1000-object baseline) → M2 lifecycle → M3 membership/duplicate → M4 auto-grow/space-out → M5 tidy/align/snap → M6 outline/links → M7 sub-whiteboards.
+- **Limits:** no new dependency, engine, migration or archive change without approval; section operations never trash a Card.
+- **Membership:** `frameId` + `notespaceParentFrameId`; on drop, by center, smallest section wins. Draw/enlarge adopts fully enclosed free objects; shrink stops at content.
+- **Lifecycle:** `Ctrl/Cmd+G` creates around selection, `Ctrl/Cmd+Shift+G` ungroups (replaces the shortcut above at M2). Title editable on create (`Enter`/blur save, `Escape` cancel, empty "Untitled section"), readable at any zoom; click without drag creates nothing. `Delete` removes the boundary and lifts children; "delete with contents" is separate. One undo each.
+- **Arrows:** removing a Card from the board also removes the arrows bound to it.
+- **Duplicate:** new section ids for the subtree; internal connections copied, external not. Cards inside copy into new Notes, as `Ctrl+D` does today.
+- **Layout:** sections grow, never auto-shrink. A Card growing into one below pushes it down minimally and cascading, within the same section/board; prior overlaps stay; switchable, default on. Gesture effects share its undo; content growth adds none.
+- **Tidy Up:** keep rows and order, 16px gap, child section moves as a block, parent refits; one idempotent undo. Native guides/grid; no Shift-extended snap.
+- **Outline & links:** spatial reading order; "Copy section link"; missing target says so.
+- **Sub-whiteboards:** `W` creates one at the click. Section conversion moves the subtree in one server transaction (new endpoint), rebinds crossing arrows to the tile, keeps Card identity; dialog-confirmed, not undoable.
 
 ## Canvas Code Module (#199)
 

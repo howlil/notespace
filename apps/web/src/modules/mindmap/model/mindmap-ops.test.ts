@@ -11,6 +11,7 @@ import {
   createMindmapFromPdfHighlights,
   createMindmapHistory,
   deleteNodeSubtree,
+  removeNodeKeepChildren,
   findNextNodeByArrow,
   insertMarkdownBranches,
   linkNodeToCard,
@@ -61,6 +62,27 @@ describe("mindmap tree operations", () => {
     const delRoot = deleteNodeSubtree(del.mindmap, "r");
     assert.equal(delRoot.deletedIds.size, 0);
     assert.equal(delRoot.mindmap.nodes.length, 2);
+  });
+
+  it("removes one node and lets its children take its place without touching the root", () => {
+    let mm = createMindmap({ x: 0, y: 0, id: "mm-1", rootId: "r", layout: "balanced" });
+    mm = addChildNode(mm, "r", { text: "A", id: "a", side: "right" }).mindmap;
+    mm = addChildNode(mm, "r", { text: "B", id: "b", side: "left" }).mindmap;
+    mm = addChildNode(mm, "r", { text: "C", id: "c", side: "right" }).mindmap;
+    mm = addChildNode(mm, "b", { text: "D", id: "d" }).mindmap;
+    mm = addChildNode(mm, "b", { text: "E", id: "e" }).mindmap;
+    mm = addChildNode(mm, "e", { text: "F", id: "f" }).mindmap;
+
+    const removed = removeNodeKeepChildren(mm, "b");
+    const rootChildren = removed.mindmap.nodes.filter((n) => n.parentId === "r").sort((x, y) => x.order - y.order);
+    assert.deepEqual(rootChildren.map((n) => [n.id, n.order, n.side]), [["a", 0, "right"], ["d", 1, "left"], ["e", 2, "left"], ["c", 3, "right"]]);
+    assert.equal(removed.mindmap.nodes.find((n) => n.id === "f")?.parentId, "e");
+    assert.equal(removed.mindmap.nodes.some((n) => n.id === "b"), false);
+    assert.equal(removed.nextSelectedId, "d");
+
+    assert.equal(removeNodeKeepChildren(mm, "r").mindmap, mm);
+    assert.equal(removeNodeKeepChildren(mm, "missing").mindmap, mm);
+    assert.equal(removeNodeKeepChildren(mm, "f").nextSelectedId, "e");
   });
 
   it("reparents and reorders siblings while preventing cycles and root reparenting", () => {

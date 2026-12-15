@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useBlocker, useRouter } from "@tanstack/react-router";
 import { BookOpen, Check, ChevronRight, Copy, CopyPlus, Download, ExternalLink, History, MapPin, MoreHorizontal, MoveHorizontal, PanelRight, Plus, Trash2, Upload } from "lucide-react";
 import {
@@ -122,21 +122,6 @@ function sanitizeFilename(title: string): string {
   return cleaned || "card";
 }
 
-function clickedCharacterOffset(clientX: number, clientY: number): number | null {
-  if (typeof document === "undefined") return null;
-  const docWithCaret = document as Document & {
-    caretPositionFromPoint?: (x: number, y: number) => { offset: number } | null;
-    caretRangeFromPoint?: (x: number, y: number) => Range | null;
-  };
-  if (typeof docWithCaret.caretPositionFromPoint === "function") {
-    return docWithCaret.caretPositionFromPoint(clientX, clientY)?.offset ?? null;
-  }
-  if (typeof docWithCaret.caretRangeFromPoint === "function") {
-    return docWithCaret.caretRangeFromPoint(clientX, clientY)?.startOffset ?? null;
-  }
-  return null;
-}
-
 /**
  * Full-page Heptabase-inspired Card editor inside the main shell surface:
  * calm top utility bar, top tags above direct editable headline, flowing
@@ -180,9 +165,6 @@ export function CardDetailView({
   );
   const [headline, setHeadline] = useState<string>(initialSections.title);
   const [bodyDoc, setBodyDoc] = useState<NoteDocument>(initialSections.bodyDoc);
-  const [editingTitle, setEditingTitle] = useState<boolean>(
-    () => isEmptyNoteDocument(initialNote.document),
-  );
   const [highlightTone, setHighlightTone] = useState<NoteHighlightTone | undefined>(() => (
     initialNote.kind === "highlight" ? readCachedHighlightTone(initialNote.id) : undefined
   ));
@@ -224,7 +206,6 @@ export function CardDetailView({
   const primaryMediaRef = useRef<NoteMediaBlockNode | null>(initialStripped.primaryMedia);
   const cleanBodyDocRef = useRef<NoteDocument>(initialStripped.notesDoc);
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const titleHeadingRef = useRef<HTMLHeadingElement>(null);
   const editorRegionRef = useRef<HTMLDivElement>(null);
   const readViewRegionRef = useRef<HTMLDivElement>(null);
   const menuAnchorRef = useRef<HTMLButtonElement>(null);
@@ -307,7 +288,7 @@ export function CardDetailView({
         (detail.blockId && detail.blockId === titleBlockIdRef.current)
         || (detail.headingIndex === 0 && hasTopH1)
       ) {
-        const titleEl = titleHeadingRef.current ?? titleInputRef.current;
+        const titleEl = titleInputRef.current;
         titleEl?.scrollIntoView({ behavior: "smooth", block: "center" });
       }
     };
@@ -339,7 +320,6 @@ export function CardDetailView({
 
     setHeadline(sections.title);
     setBodyDoc(sections.bodyDoc);
-    setEditingTitle(isBlankCard);
     setEditorError(null);
 
     if (isBlankCard) {
@@ -441,20 +421,6 @@ export function CardDetailView({
   const focusEditor = useCallback(() => {
     const contentDom = editorRegionRef.current?.querySelector<HTMLElement>(".ProseMirror");
     contentDom?.focus();
-  }, []);
-
-  const beginTitleEdit = useCallback((event?: MouseEvent<HTMLHeadingElement>) => {
-    const offset = event ? clickedCharacterOffset(event.clientX, event.clientY) : null;
-    setEditingTitle(true);
-    requestAnimationFrame(() => {
-      const input = titleInputRef.current;
-      if (!input) return;
-      input.focus();
-      const targetPos = headlineRef.current
-        ? Math.min(headlineRef.current.length, Math.max(0, offset ?? headlineRef.current.length))
-        : 0;
-      input.setSelectionRange(targetPos, targetPos);
-    });
   }, []);
 
   const derivedTitle = headline.trim() || noteFirstLine(liveNote.document).trim() || "Untitled card";
@@ -818,49 +784,6 @@ export function CardDetailView({
     </div>
   );
 
-  const renderEditableTitle = () => (
-    editingTitle ? (
-      <input
-        ref={titleInputRef}
-        type="text"
-        value={headline}
-        aria-label="Card title"
-        placeholder="Untitled card"
-        onChange={(event) => handleHeadlineChange(event.target.value)}
-        onBlur={() => setEditingTitle(false)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === "ArrowDown") {
-            event.preventDefault();
-            setEditingTitle(false);
-            focusEditor();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            setEditingTitle(false);
-          }
-        }}
-        className="w-full border-0 bg-transparent p-0 text-title leading-tight font-semibold tracking-tight text-ink placeholder:text-muted/45 focus:outline-none"
-      />
-    ) : (
-      <h1
-        ref={titleHeadingRef}
-        tabIndex={0}
-        onClick={beginTitleEdit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            beginTitleEdit();
-          }
-        }}
-        className={cn(
-          "m-0 -mx-1.5 cursor-text rounded-md px-1.5 py-0.5 text-title leading-tight font-semibold tracking-tight transition-colors hover:bg-tint/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-          hasNamedTitle ? "text-ink" : "text-muted/50",
-        )}
-      >
-        {derivedTitle}
-      </h1>
-    )
-  );
-
   const renderActionsMenu = () => (
     <AnchoredPopover
       open={menuOpen}
@@ -1022,43 +945,14 @@ export function CardDetailView({
       <nav aria-label="Card breadcrumb" className="flex min-w-0 flex-1 items-center gap-0.5">
         {parentLink}
         {parentLink && <ChevronRight size={11} className="shrink-0 opacity-60" aria-hidden="true" />}
-        {editingTitle ? (
-          <input
-            ref={titleInputRef}
-            type="text"
-            value={headline}
-            aria-label="Card title"
-            placeholder="Untitled card"
-            onChange={(event) => handleHeadlineChange(event.target.value)}
-            onBlur={() => setEditingTitle(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === "Escape") {
-                event.preventDefault();
-                setEditingTitle(false);
-              }
-            }}
-            className="h-6 min-w-[120px] max-w-[280px] flex-1 rounded border border-accent/60 bg-canvas px-1.5 text-sm font-medium text-ink placeholder:text-muted/50 focus:border-accent focus:outline-none"
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setEditingTitle(true);
-              requestAnimationFrame(() => {
-                titleInputRef.current?.focus();
-                titleInputRef.current?.select();
-              });
-            }}
-            title="Click to rename"
-            aria-label={`Rename ${derivedTitle}`}
-            className={cn(
-              "min-w-0 truncate rounded px-1.5 py-0.5 text-left text-sm font-medium transition-colors hover:bg-tint/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-              hasNamedTitle ? "text-ink" : "text-muted/60",
-            )}
-          >
-            {derivedTitle}
-          </button>
-        )}
+        <span
+          className={cn(
+            "min-w-0 truncate px-1.5 py-0.5 text-sm font-medium",
+            hasNamedTitle ? "text-ink" : "text-muted/60",
+          )}
+        >
+          {derivedTitle}
+        </span>
       </nav>
     </div>
   ) : undefined;
@@ -1373,8 +1267,6 @@ export function CardDetailView({
                     />
                   </div>
 
-                  {renderEditableTitle()}
-
                   <CardTagPropertiesSection
                     noteId={liveNote.id}
                     tagIdsKey={tags.map((t) => t.id).join(",")}
@@ -1407,6 +1299,21 @@ export function CardDetailView({
                   ref={editorRegionRef}
                   className="mt-3.5 flex min-h-[340px] flex-1 flex-col text-base leading-[1.65]"
                 >
+                  <input
+                    ref={titleInputRef}
+                    type="text"
+                    value={headline}
+                    aria-label="Card title"
+                    placeholder="Untitled card"
+                    onChange={(event) => handleHeadlineChange(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === "ArrowDown") {
+                        event.preventDefault();
+                        focusEditor();
+                      }
+                    }}
+                    className="mb-1 w-full border-0 bg-transparent p-0 text-title leading-tight font-semibold tracking-tight text-ink placeholder:text-muted/45 focus:outline-none"
+                  />
                   <BlockNoteEditor
                     key={liveNote.id}
                     noteId={liveNote.id}

@@ -1,8 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { listPlacedNotesForMap } from "../platform/api/note-api";
 import { createFileRoute, useLocation } from "@tanstack/react-router";
 import { subscribeEntityEvents, subscribeLibraryChanges } from "../platform/api/library-invalidation";
+import type { WorkspaceSummary } from "../entities/workspace";
 import { fetchAllWorkspaces, getWorkspace } from "../platform/api/workspace-api";
 import { WorkspacePage } from "../app/pages/WorkspacePage";
+
+function liveWorkspaceMaps(allWorkspaces: WorkspaceSummary[]) {
+  return {
+    titles: Object.fromEntries(allWorkspaces.map((w) => [w.id, w.title])),
+    parents: Object.fromEntries(allWorkspaces.map((w) => [w.id, w.parentId ?? null])),
+    // Sub-board tiles say "Empty whiteboard" only when the target has no Canvas objects.
+    canvasIds: allWorkspaces.filter((w) => w.hasCanvas).map((w) => w.id),
+  };
+}
 
 type WorkspaceSearch = {
   noteId?: string;
@@ -31,9 +42,7 @@ export const Route = createFileRoute("/workspaces/$workspaceId")({
         getWorkspace(params.workspaceId),
         fetchAllWorkspaces().catch(() => []),
       ]);
-      const workspaceTitles = Object.fromEntries(allWorkspaces.map((w) => [w.id, w.title]));
-      const workspaceParents = Object.fromEntries(allWorkspaces.map((w) => [w.id, w.parentId ?? null]));
-      return { workspace, workspaceTitles, workspaceParents };
+      return { workspace, workspaces: liveWorkspaceMaps(allWorkspaces) };
     },
   },
   component: WorkspaceRoute,
@@ -44,20 +53,11 @@ function WorkspaceRoute() {
   const search = Route.useSearch();
   const location = useLocation();
   const focusNonce = location.state.__TSR_key ?? location.href;
-  const [liveWorkspaces, setLiveWorkspaces] = useState<{
-    titles: Record<string, string>;
-    parents: Record<string, string | null>;
-  }>(() => ({
-    titles: data.workspaceTitles,
-    parents: data.workspaceParents,
-  }));
+  const [liveWorkspaces, setLiveWorkspaces] = useState(data.workspaces);
 
   useEffect(() => {
-    setLiveWorkspaces({
-      titles: data.workspaceTitles,
-      parents: data.workspaceParents,
-    });
-  }, [data.workspaceParents, data.workspaceTitles]);
+    setLiveWorkspaces(data.workspaces);
+  }, [data.workspaces]);
 
   useEffect(() => {
     let active = true;
@@ -73,7 +73,7 @@ function WorkspaceRoute() {
           const nextParents = { ...prev.parents };
           delete nextTitles[event.workspaceId];
           delete nextParents[event.workspaceId];
-          return { titles: nextTitles, parents: nextParents };
+          return { ...prev, titles: nextTitles, parents: nextParents };
         });
       }
     });
@@ -81,10 +81,7 @@ function WorkspaceRoute() {
       void fetchAllWorkspaces()
         .then((allWorkspaces) => {
           if (!active) return;
-          setLiveWorkspaces({
-            titles: Object.fromEntries(allWorkspaces.map((w) => [w.id, w.title])),
-            parents: Object.fromEntries(allWorkspaces.map((w) => [w.id, w.parentId ?? null])),
-          });
+          setLiveWorkspaces(liveWorkspaceMaps(allWorkspaces));
         })
         .catch(() => {});
     });
@@ -95,11 +92,47 @@ function WorkspaceRoute() {
     };
   }, []);
 
+  // Sub-board tiles list the Cards inside each child whiteboard; skip the fetch when there is no child.
+  const workspaceId = data.workspace.id;
+  const hasSubBoards = useMemo(
+    () => Object.values(liveWorkspaces.parents).includes(workspaceId),
+    [liveWorkspaces.parents, workspaceId],
+  );
+  const [cardsByWorkspace, setCardsByWorkspace] = useState<Map<string, Array<{ id: string; label: string }>>>();
+  useEffect(() => {
+    if (!hasSubBoards) return;
+    let active = true;
+    const load = () => {
+      void listPlacedNotesForMap()
+        .then((notes) => {
+          if (!active) return;
+          const next = new Map<string, Array<{ id: string; label: string }>>();
+          for (const note of notes) {
+            for (const id of note.workspaceIds) {
+              const list = next.get(id) ?? [];
+              list.push({ id: note.id, label: note.label || "Untitled card" });
+              next.set(id, list);
+            }
+          }
+          setCardsByWorkspace(next);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const unsubscribe = subscribeLibraryChanges(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hasSubBoards, workspaceId]);
+
   return (
     <WorkspacePage
       workspace={data.workspace}
       workspaceTitles={liveWorkspaces.titles}
       workspaceParents={liveWorkspaces.parents}
+      canvasWorkspaceIds={liveWorkspaces.canvasIds}
+      cardsByWorkspace={hasSubBoards ? cardsByWorkspace : undefined}
       focusNoteId={search.noteId}
       focusBlockId={search.blockId}
       focusSectionId={search.sectionId}

@@ -122,11 +122,12 @@ func (s *Store) ListHighlightsOverview(ctx context.Context, sourceNoteIDFilter s
 		Sources:    []domain.HighlightSourceSummary{},
 		Highlights: []domain.NoteHighlight{},
 	}
+	trashedSources := map[string]bool{}
 	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
 		srcRows, err := tx.QueryContext(ctx, `
-			SELECT sn.id, sn.kind, sn.document_state, sn.updated_at, COUNT(nh.id) AS cnt
+			SELECT sn.id, sn.kind, sn.document_state, sn.updated_at, COUNT(nh.id) AS cnt, sn.deleted_at IS NOT NULL
 			FROM note_highlights nh
-			INNER JOIN canvas_notes sn ON sn.id = nh.source_note_id AND sn.deleted_at IS NULL
+			INNER JOIN canvas_notes sn ON sn.id = nh.source_note_id
 			INNER JOIN canvas_notes hn ON hn.id = nh.highlight_note_id AND hn.deleted_at IS NULL
 			GROUP BY sn.id
 			ORDER BY sn.updated_at DESC, sn.id ASC`)
@@ -137,8 +138,14 @@ func (s *Store) ListHighlightsOverview(ctx context.Context, sourceNoteIDFilter s
 		for srcRows.Next() {
 			var srcID, srcKind, docState, updatedAt string
 			var count int
-			if err := srcRows.Scan(&srcID, &srcKind, &docState, &updatedAt, &count); err != nil {
+			var trashed bool
+			if err := srcRows.Scan(&srcID, &srcKind, &docState, &updatedAt, &count, &trashed); err != nil {
 				return err
+			}
+			state := ""
+			if trashed {
+				state = "trashed"
+				trashedSources[srcID] = true
 			}
 			summary := domain.SummarizeDocument(json.RawMessage(docState))
 			label := strings.TrimSpace(summary.Label)
@@ -153,6 +160,7 @@ func (s *Store) ListHighlightsOverview(ctx context.Context, sourceNoteIDFilter s
 				MediaType:      mediaType,
 				HighlightCount: count,
 				UpdatedAt:      updatedAt,
+				State:          state,
 			})
 		}
 		if err := srcRows.Err(); err != nil {
@@ -163,9 +171,9 @@ func (s *Store) ListHighlightsOverview(ctx context.Context, sourceNoteIDFilter s
 		}
 
 		query := `
-			SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.created_at, hn.document_state
+			SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.source_asset_id, nh.source_sha256, nh.quote_prefix, nh.quote_suffix, (SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=nh.source_asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), nh.created_at, hn.document_state
 			FROM note_highlights nh
-			INNER JOIN canvas_notes sn ON sn.id = nh.source_note_id AND sn.deleted_at IS NULL
+			INNER JOIN canvas_notes sn ON sn.id = nh.source_note_id
 			INNER JOIN canvas_notes hn ON hn.id = nh.highlight_note_id AND hn.deleted_at IS NULL`
 		var args []any
 		if sourceNoteIDFilter != "" {
@@ -184,11 +192,77 @@ func (s *Store) ListHighlightsOverview(ctx context.Context, sourceNoteIDFilter s
 			if err != nil {
 				return err
 			}
+			if trashedSources[item.SourceNoteID] {
+				item.SourceState = "trashed"
+			}
 			out.Highlights = append(out.Highlights, item)
 		}
-		return hlRows.Err()
+		if err := hlRows.Err(); err != nil {
+			return err
+		}
+		if err := hlRows.Close(); err != nil {
+			return err
+		}
+		if sourceNoteIDFilter != "" {
+			return nil
+		}
+		return appendOrphanHighlightCards(ctx, tx, &out)
 	})
 	return out, err
+}
+
+// appendOrphanHighlightCards lists live highlight cards whose anchor row is gone because their
+// source was permanently deleted. They keep excerpt + annotation and stay placeable, but have no
+// source to open or recolor. Derived on read; nothing is stored.
+func appendOrphanHighlightCards(ctx context.Context, tx *sql.Tx, out *domain.HighlightsOverview) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT n.id, n.document_state, n.created_at
+		FROM canvas_notes n
+		WHERE n.kind = ? AND n.deleted_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM note_highlights nh WHERE nh.highlight_note_id = n.id)
+		ORDER BY n.created_at DESC, n.id ASC`, domain.NoteKindHighlight)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	count := 0
+	latest := ""
+	for rows.Next() {
+		var id, docState, createdAt string
+		if err := rows.Scan(&id, &docState, &createdAt); err != nil {
+			return err
+		}
+		summary := domain.SummarizeDocument(json.RawMessage(docState))
+		out.Highlights = append(out.Highlights, domain.NoteHighlight{
+			ID:              id,
+			HighlightNoteID: id,
+			Kind:            "text",
+			Color:           "yellow",
+			Rects:           []domain.NoteHighlightRect{},
+			Label:           summary.Label,
+			Excerpt:         summary.Excerpt,
+			CreatedAt:       createdAt,
+			SourceState:     "missing",
+		})
+		count++
+		if latest == "" {
+			latest = createdAt
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count > 0 {
+		out.Sources = append(out.Sources, domain.HighlightSourceSummary{
+			Label:          "Unavailable source",
+			SourceKind:     "",
+			MediaType:      "source",
+			HighlightCount: count,
+			UpdatedAt:      latest,
+			State:          "missing",
+		})
+	}
+	return nil
 }
 
 func inferSourceMediaTypeFromMarkdown(docState string) string {
@@ -209,7 +283,7 @@ func inferSourceMediaTypeFromMarkdown(docState string) string {
 
 func snapshotNoteHighlightsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.NoteHighlight, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.created_at, hn.document_state
+		SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page, nh.rects_json, nh.timestamp_seconds, nh.quote, nh.crop_asset_src, nh.source_asset_id, nh.source_sha256, nh.quote_prefix, nh.quote_suffix, (SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=nh.source_asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), nh.created_at, hn.document_state
 		FROM note_highlights nh
 		INNER JOIN canvas_notes hn ON hn.id = nh.highlight_note_id
 		ORDER BY nh.created_at ASC, nh.id ASC`)
@@ -239,8 +313,8 @@ func restoreNoteHighlightsTx(ctx context.Context, tx sqlite.DBTX, items []domain
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO note_highlights(id,source_note_id,highlight_note_id,kind,color,page,rects_json,timestamp_seconds,quote,crop_asset_src,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-			item.ID, item.SourceNoteID, item.HighlightNoteID, item.Kind, item.Color, item.Page, string(rectsBytes), item.TimestampSeconds, item.Quote, item.CropAssetSrc, item.CreatedAt,
+			`INSERT INTO note_highlights(id,source_note_id,highlight_note_id,kind,color,page,rects_json,timestamp_seconds,quote,crop_asset_src,source_asset_id,source_sha256,quote_prefix,quote_suffix,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			item.ID, item.SourceNoteID, item.HighlightNoteID, item.Kind, item.Color, item.Page, string(rectsBytes), item.TimestampSeconds, item.Quote, item.CropAssetSrc, item.SourceAssetID, item.SourceSHA256, item.QuotePrefix, item.QuoteSuffix, item.CreatedAt,
 		); err != nil {
 			return err
 		}

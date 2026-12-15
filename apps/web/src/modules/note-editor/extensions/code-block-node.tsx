@@ -241,6 +241,8 @@ export const CodeBlockNode = CodeBlockLowlight.extend({
         return true;
       },
 
+      // Heptabase leaves a code block with Shift+Enter; Mod+Enter stays as the older alias.
+      "Shift-Enter": () => exitCodeBlockToNewParagraph(),
       "Mod-Enter": () => exitCodeBlockToNewParagraph(),
 
       ArrowDown: () => {

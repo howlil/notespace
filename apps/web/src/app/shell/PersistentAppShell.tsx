@@ -1,10 +1,11 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useMatches, useNavigate } from "@tanstack/react-router";
-import { noteFirstLine } from "../../entities/note";
+import { emptyNoteDocument, noteFirstLine } from "../../entities/note";
 import type { Workspace } from "../../entities/workspace";
 import { subscribeEntityEvents } from "../../platform/api/library-invalidation";
 import { APIError } from "../../platform/api/client";
-import { getNote, type Note } from "../../platform/api/note-api";
+import { createNote, getNote, type Note } from "../../platform/api/note-api";
+import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { getWorkspace } from "../../platform/api/workspace-api";
 import { useStore } from "../../shared/lib/use-store";
 import {
@@ -69,7 +70,11 @@ import {
   pruneDeletedCard as pruneDeletedDockCard,
   rightDockStore,
   selectDockNote,
+  toggleRecentRightDockPanel,
+  toggleRightDockMode,
 } from "./right-dock-store";
+import { CardPopupHost } from "./CardPopupHost";
+import { openCardPopup, pruneCardPopup } from "./card-popup-store";
 
 type Props = {
   children: ReactNode;
@@ -92,6 +97,7 @@ function activeDestinationFromStore(): NavDestination | null {
 export function PersistentAppShell({ children }: Props) {
   const matches = useMatches();
   const navigate = useNavigate();
+  const { showToast } = useToast();
   const activeSession = useStore(activeWorkspaceStore, (state) => state.session);
   const browserNav = useStore(browserNavStore);
 
@@ -165,6 +171,7 @@ export function PersistentAppShell({ children }: Props) {
       if (event.kind === "card-deleted") {
         pruneDeletedCard(event.noteId);
         pruneDeletedDockCard(event.noteId);
+        pruneCardPopup(event.noteId);
         getSharedNoteStore().markDeleted(event.noteId);
       } else if (event.kind === "card-restored") {
         getSharedNoteStore().retry(event.noteId);
@@ -277,6 +284,17 @@ export function PersistentAppShell({ children }: Props) {
       if (event.defaultPrevented || event.isComposing || hasActiveOverlay() || blockedByInput) return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey) {
         const lower = event.key.toLowerCase();
+        if (lower === "n" && !event.shiftKey) {
+          // Heptabase Cmd/Ctrl+N: create a card and edit it in a popup without leaving the page.
+          event.preventDefault();
+          void createNote(emptyNoteDocument())
+            .then((created) => openCardPopup(created.id))
+            .catch((error: unknown) => showToast({
+              kind: "error",
+              message: error instanceof Error ? error.message : "Could not create card.",
+            }));
+          return;
+        }
         if (lower === "t" && event.shiftKey) {
           event.preventDefault();
           const tab = reopenClosedTab();
@@ -316,6 +334,18 @@ export function PersistentAppShell({ children }: Props) {
               ? Number(event.key)
               : (/^Digit([1-9])$/.test(event.code) ? Number(event.code.slice(5)) : null))
           : null;
+        // Heptabase: Cmd/Ctrl+2 shows/hides the Card Library panel, Cmd/Ctrl+3 the last other right
+        // panel. Cmd/Ctrl+1 (Chat in Heptabase) and 4-9 keep switching tabs.
+        if (digitNumber === 2) {
+          event.preventDefault();
+          toggleRightDockMode("library");
+          return;
+        }
+        if (digitNumber === 3) {
+          event.preventDefault();
+          toggleRecentRightDockPanel();
+          return;
+        }
         if (digitNumber !== null) {
           const orderedIds = getOrderedGroupTabIds(browserNav, browserNav.activeGroupId);
           const targetId = orderedIds[digitNumber - 1];
@@ -339,10 +369,21 @@ export function PersistentAppShell({ children }: Props) {
           if (dest) navigateToDestination(dest);
         }
       }
+      // Alt+Shift+3 opens the Map, Alt+Shift+4 the Card Library (Heptabase). Match the physical key so
+      // layouts that type "#", "£" or "$" still work.
+      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        if (event.code === "Digit3") {
+          event.preventDefault();
+          navigateToDestination({ kind: "map" });
+        } else if (event.code === "Digit4") {
+          event.preventDefault();
+          navigateToDestination({ kind: "cards" });
+        }
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [browserNav, navigateToDestination]);
+  }, [browserNav, navigateToDestination, showToast]);
 
   const tabItems = useMemo(() => (
     browserNav.tabs.map((tab) => ({
@@ -458,6 +499,7 @@ export function PersistentAppShell({ children }: Props) {
     >
       {children}
         </LibraryPageShell>
+        <CardPopupHost />
       </NoteSurfaceActionsProvider>
     </CanvasNoteStoreProvider>
   );

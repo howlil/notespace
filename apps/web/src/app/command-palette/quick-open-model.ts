@@ -16,6 +16,8 @@ export type QuickOpenDestination = {
   noteId?: string;
   elementId?: string;
   placementCount?: number;
+  /** Bounded text around the match, as the server windowed it; shown only when the match is not in the title. */
+  snippet?: string;
 };
 
 export type QuickOpenAction =
@@ -68,7 +70,8 @@ export function destinationFromSearchResult(result: QuickOpenSearchResult): Quic
     : `${result.type}-${result.workspaceId}`;
   return {
     key,
-    title: result.type === "note" ? noteTitleFromExcerpt(result.excerpt) : result.workspaceTitle,
+    title: result.type === "note" ? result.title?.trim() || noteTitleFromExcerpt(result.excerpt) : result.workspaceTitle,
+    snippet: result.type === "note" ? result.excerpt.replace(/\s+/g, " ").trim() || undefined : undefined,
     context: result.type === "note"
       ? result.workspaceTitle || "Unplaced Canvas Note"
       : result.parentTitle || "Root workspace",
@@ -173,6 +176,14 @@ export function filterLocalQuickOpenDestinations(
     const haystack = `${dest.title} ${dest.context}`.toLowerCase();
     return tokens.every((token) => haystack.includes(token));
   });
+}
+
+/** The body text to show under a result: only when the query matches it and the title alone would not explain the hit. */
+export function matchSnippet(destination: Pick<QuickOpenDestination, "title" | "snippet">, query: string): string | null {
+  const snippet = destination.snippet;
+  if (!snippet || !query.trim()) return null;
+  const hasMatch = (text: string) => splitHighlightSegments(text, query).some((segment) => segment.match);
+  return hasMatch(snippet) && !hasMatch(destination.title) ? snippet : null;
 }
 
 function escapeRegExp(value: string): string {

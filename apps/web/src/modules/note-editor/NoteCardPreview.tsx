@@ -32,6 +32,8 @@ export type NoteCardPreviewProps = {
   onPointerDown?: (event: PointerEvent<HTMLElement>, note: NoteSummary) => void;
   placeLabel?: string;
   hidePlacementBadge?: boolean;
+  /** Card Library selection: Shift+Click or Ctrl/Cmd+Click adds or removes this card (Heptabase). */
+  onToggleSelection?: (note: NoteSummary) => void;
 };
 
 function excerptText(note: NoteSummary): string {
@@ -60,6 +62,7 @@ export function NoteCardPreview({
   onPointerDown,
   placeLabel = "Place",
   hidePlacementBadge = false,
+  onToggleSelection,
 }: NoteCardPreviewProps) {
   const surfaceActions = useNoteSurfaceActions();
   const title = note.label.trim() || "Untitled card";
@@ -83,6 +86,12 @@ export function NoteCardPreview({
   };
 
   const handlePrimaryClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (onToggleSelection && (event.shiftKey || event.ctrlKey || event.metaKey) && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggleSelection(note);
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && canOpenInBackgroundTab) {
       event.preventDefault();
       event.stopPropagation();
@@ -93,6 +102,11 @@ export function NoteCardPreview({
   };
 
   const handlePrimaryMouseDown = (event: MouseEvent<HTMLButtonElement>) => {
+    // Shift+Click selects the card; keep the browser from also selecting page text.
+    if (event.button === 0 && event.shiftKey && onToggleSelection) {
+      event.preventDefault();
+      return;
+    }
     if (event.button === 1 && canOpenInBackgroundTab) {
       event.preventDefault();
     }

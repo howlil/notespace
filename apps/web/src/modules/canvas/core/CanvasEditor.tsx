@@ -31,6 +31,7 @@ import {
   type PendingNoteCopy,
 } from "../../../entities/note";
 import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
+import { arrowKeyDirection, nextTileInDirection } from "../objects/shortcut/shortcut-navigation";
 import {
   WorkspaceShortcutContextMenu,
   type WorkspaceShortcutTileDetail,
@@ -125,6 +126,7 @@ import {
   loadCanvasDisplayPrefs,
   saveCanvasDisplayPrefs,
   type CanvasDisplayPrefs,
+  type SubWhiteboardView,
 } from "../chrome/canvas-viewport-prefs";
 import { CanvasObjectContextMenu } from "../selection/CanvasObjectContextMenu";
 import { CanvasSelectionActions, type CanvasRuntimeActionName } from "../selection/CanvasSelectionActions";
@@ -245,8 +247,8 @@ type CanvasEditorProps = {
   workspaceParents?: ReadonlyMap<string, string | null>;
   onWorkspaceCreated?: (workspace: { id: string; title: string; parentId: string | null }) => void;
   workspaceTileDetails?: ReadonlyMap<string, WorkspaceShortcutTileDetail>;
-  subWhiteboardView?: "list" | "preview";
-  onSubWhiteboardViewChange?: (view: "list" | "preview") => void;
+  /** Map only: whiteboard-level commands for the selected Workspace tile (Heptabase Map keys). */
+  onMapTileCommand?: (workspaceId: string, command: "delete" | "move") => void;
   canvasVersion: number;
   getCanvasVersion?: () => number;
   onFlushCanvas?: () => Promise<boolean>;
@@ -379,7 +381,7 @@ function CanvasViewportChrome({
 
 export default function CanvasEditor({
   mode = "workspace", initial, onChange, focusNoteId, focusBlockId, focusSectionId, focusNonce, dark, palette = DEFAULT_THEME_PALETTE, workspaceId,
-  workspaceTitles, workspaceParents, onWorkspaceCreated, workspaceTileDetails, subWhiteboardView, onSubWhiteboardViewChange, canvasVersion, getCanvasVersion, onFlushCanvas, noteStore, fullMode = false, onToggleFullMode, rightPanelOpen = false, onToggleRightPanel, onRegisterNotePlacer, onRegisterMindmapFromHighlights, onRegisterFocusHandlers,
+  workspaceTitles, workspaceParents, onWorkspaceCreated, workspaceTileDetails, onMapTileCommand, canvasVersion, getCanvasVersion, onFlushCanvas, noteStore, fullMode = false, onToggleFullMode, rightPanelOpen = false, onToggleRightPanel, onRegisterNotePlacer, onRegisterMindmapFromHighlights, onRegisterFocusHandlers,
   onSelectNoteId, onOpenInSideCards, onOpenNoteInfo, onOpenWorkspaceShortcut, renderShortcutContextMenu, onOutlineChange, onCreateNote, onUpdateNote, onDeleteNoteInstance, onRegisterAuthoringFlush, onRegisterCanvasExport,
 }: CanvasEditorProps) {
   const router = useRouter({ warn: false });
@@ -411,15 +413,19 @@ export default function CanvasEditor({
     const savedAppState = initial.data.appState && typeof initial.data.appState === "object"
       ? (initial.data.appState as Record<string, unknown>)
       : {};
+    // Grid and snapping are shared across every whiteboard and the Map; a board's own saved
+    // value only applies until the shared preference has been set once.
+    const sharedPrefs = loadCanvasDisplayPrefs();
     return {
       excalidrawInitialData: {
         ...data,
         appState: {
           viewBackgroundColor: defaultCanvasBg,
           ...savedAppState,
-          objectsSnapModeEnabled: typeof savedAppState.objectsSnapModeEnabled === "boolean"
-            ? savedAppState.objectsSnapModeEnabled
-            : true,
+          gridModeEnabled: sharedPrefs.gridMode
+            ?? (typeof savedAppState.gridModeEnabled === "boolean" ? savedAppState.gridModeEnabled : false),
+          objectsSnapModeEnabled: sharedPrefs.objectsSnap
+            ?? (typeof savedAppState.objectsSnapModeEnabled === "boolean" ? savedAppState.objectsSnapModeEnabled : true),
         },
         files: {},
       } as ExcalidrawInitialDataState,
@@ -457,6 +463,10 @@ export default function CanvasEditor({
       return next;
     });
   }, []);
+  const subWhiteboardView = displayPrefs.subWhiteboardView;
+  const handleSubWhiteboardViewChange = useCallback((view: SubWhiteboardView) => {
+    updateDisplayPrefs({ subWhiteboardView: view });
+  }, [updateDisplayPrefs]);
   const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [subBoardDialogOpen, setSubBoardDialogOpen] = useState(false);
   const [shortcutPickerOpen, setShortcutPickerOpen] = useState(false);
@@ -1347,6 +1357,7 @@ export default function CanvasEditor({
   const runCanvasAction = useCallback((name: CanvasRuntimeActionName) => {
     const value = api.current;
     if (!value) return;
+    if (name === "deleteSelectedElements" && routeMapTileDeleteRef.current()) return;
     if (name === "deleteSelectedElements" && deleteSelectedNote()) return;
     if (name === "duplicateSelection" && duplicateSelectedNote()) return;
     if (name === "zoomToFit") {
@@ -2204,6 +2215,102 @@ export default function CanvasEditor({
     });
   }, [showToast, workspaceId]);
 
+  // Grid and object snapping are shared preferences: whatever this board now shows becomes the
+  // setting every whiteboard and the Map open with (Heptabase v1.117.0).
+  useEffect(() => {
+    const appState = canvasApi?.getAppState();
+    if (!appState) return;
+    const patch: Partial<CanvasDisplayPrefs> = {};
+    if (displayPrefs.gridMode !== appState.gridModeEnabled) patch.gridMode = appState.gridModeEnabled;
+    if (displayPrefs.objectsSnap !== appState.objectsSnapModeEnabled) patch.objectsSnap = appState.objectsSnapModeEnabled;
+    if (Object.keys(patch).length > 0) updateDisplayPrefs(patch);
+  }, [
+    canvasApi,
+    displayPrefs.gridMode,
+    displayPrefs.objectsSnap,
+    sceneState.gridModeEnabled,
+    sceneState.objectsSnapModeEnabled,
+    updateDisplayPrefs,
+  ]);
+
+  const selectedMapTiles = useCallback(() => {
+    const selectedIds = canvasApi?.getAppState().selectedElementIds ?? {};
+    const selected = sceneState.elements.filter((element) => selectedIds[element.id] && !element.isDeleted);
+    const tiles = selected.flatMap((element) => {
+      const reference = readCanvasWorkspaceShortcut(element);
+      return reference ? [{ element, workspaceId: reference.targetWorkspaceId }] : [];
+    });
+    return { selectedCount: selected.length, tiles };
+  }, [canvasApi, sceneState.elements]);
+
+  // Map Delete removes the whiteboard itself (after confirmation), never just its tile; a tile
+  // removed alone would come back on the next load. Returns true when the Map handled it.
+  const routeMapTileDelete = useCallback((): boolean => {
+    if (mode !== "map") return false;
+    const { selectedCount, tiles } = selectedMapTiles();
+    if (tiles.length === 0) return false;
+    if (selectedCount === 1 && onMapTileCommand) {
+      onMapTileCommand(tiles[0].workspaceId, "delete");
+    } else {
+      showToast({ kind: "info", message: "Select one whiteboard to delete it." });
+    }
+    return true;
+  }, [mode, onMapTileCommand, selectedMapTiles, showToast]);
+  const routeMapTileDeleteRef = useRef(routeMapTileDelete);
+  routeMapTileDeleteRef.current = routeMapTileDelete;
+
+  // Heptabase whiteboard map keys: arrows change the selected whiteboard, Ctrl/Cmd+M moves it,
+  // Delete/Backspace deletes it. Shapes keep Excalidraw's own arrow nudging.
+  useEffect(() => {
+    if (mode !== "map" || !canvasApi) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || hasActiveOverlay()) return;
+      if (isTextInputTarget(event.target) || !isFocusedInCanvasSurface(event.target)) return;
+      const appState = canvasApi.getAppState() as AppState & { editingLinearElement?: unknown };
+      if (appState.editingTextElement || appState.editingLinearElement || appState.openDialog || appState.viewModeEnabled) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const { selectedCount, tiles } = selectedMapTiles();
+      const consume = () => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+
+      const direction = !mod && !event.altKey && !event.shiftKey ? arrowKeyDirection(event.key) : null;
+      if (direction && (selectedCount === 0 || (selectedCount === 1 && tiles.length === 1))) {
+        const boxes = sceneState.elements
+          .filter((element) => !element.isDeleted && readCanvasWorkspaceShortcut(element))
+          .map((element) => ({ id: element.id, x: element.x, y: element.y, width: element.width, height: element.height }));
+        const nextId = nextTileInDirection(boxes, tiles[0]?.element.id ?? null, direction);
+        consume();
+        if (!nextId) return;
+        const next = sceneState.elements.find((element) => element.id === nextId);
+        controller.setSelection({ selectedElementCount: 1, selectedElementId: nextId });
+        canvasApi.updateScene({ appState: { selectedElementIds: { [nextId]: true } } });
+        if (next && isViewportEmptyOfElements(
+          [next],
+          { zoom: appState.zoom.value, scrollX: appState.scrollX, scrollY: appState.scrollY },
+          surfaceSize,
+        )) {
+          canvasApi.setViewport({ target: next, fit: "scale-down", animation: { duration: 250 } });
+        }
+        return;
+      }
+      if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "m") {
+        if (selectedCount === 1 && tiles.length === 1 && onMapTileCommand) {
+          consume();
+          onMapTileCommand(tiles[0].workspaceId, "move");
+        }
+        return;
+      }
+      if (!mod && !event.altKey && (event.key === "Delete" || event.key === "Backspace") && tiles.length > 0) {
+        consume();
+        routeMapTileDeleteRef.current();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [canvasApi, controller, mode, onMapTileCommand, sceneState.elements, selectedMapTiles, surfaceSize]);
+
   useEffect(() => {
     if (mode === "map" || focusedMindmapId !== null) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2607,20 +2714,6 @@ export default function CanvasEditor({
           onCommitSnapshot={commitOverlaySceneSnapshot}
           onRegisterNoteFlush={registerNoteFlush}
           onRegisterNoteDocuments={registerNoteDocuments}
-          getCardActions={(el, ref) => ({
-            onToggleFold: () => toggleFoldNote(el.id, ref),
-            onOpenSidePanel: onOpenInSideCards ? () => onOpenInSideCards(ref.noteId) : undefined,
-            onOpenFullPage: () => handleOpenNoteFullPage(ref.noteId),
-            onDrawConnection: () => canvasApi?.setActiveTool({ type: "arrow" }),
-            onOpenMoreMenu: (point) => {
-              controller.setSelection({ selectedElementCount: 1, selectedElementId: el.id });
-              canvasApi?.updateScene({
-                appState: { selectedElementIds: { [el.id]: true }, contextMenu: null },
-                captureUpdate: CaptureUpdateAction.NEVER,
-              });
-              controller.openContextMenu(point);
-            },
-          })}
           onUpdateNote={onUpdateNote ?? (async () => { throw new Error("Note editing is unavailable."); })}
           onAutoResizeNote={resizeNote}
           onMoveNote={moveNote}
@@ -2630,13 +2723,12 @@ export default function CanvasEditor({
         />
         <CanvasViewControls
           api={canvasApi}
-          mode={mode}
           gridModeEnabled={sceneState.gridModeEnabled}
           objectsSnapModeEnabled={sceneState.objectsSnapModeEnabled}
           prefs={displayPrefs}
           onUpdatePrefs={updateDisplayPrefs}
           subWhiteboardView={subWhiteboardView}
-          onSubWhiteboardViewChange={onSubWhiteboardViewChange}
+          onSubWhiteboardViewChange={handleSubWhiteboardViewChange}
           fullMode={fullMode}
           onToggleFullMode={toggleFullMode}
           onAction={runCanvasAction}

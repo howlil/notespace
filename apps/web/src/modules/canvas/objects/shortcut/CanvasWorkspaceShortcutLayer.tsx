@@ -12,7 +12,7 @@ export type WorkspaceShortcutTileDetail = {
   workspace: {
     id: string;
     title: string;
-    updatedAt: string;
+    updatedAt?: string;
     childCount: number;
     hasCanvas?: boolean;
   };
@@ -86,9 +86,14 @@ export function CanvasWorkspaceShortcutLayer({
         const isAvailable = typeof title === "string";
         const isSelected = selectedElementId === element.id;
         const style = shortcutFrameStyle(element, viewport);
+        const tileKind = classifyWorkspaceTileKind(reference.targetWorkspaceId, currentWorkspaceId, workspaceParents);
+        const isSubBoard = tileKind === "subboard";
+        // The Map has no current whiteboard; on a whiteboard the detailed tile is a sub-board.
+        const onWhiteboard = currentWorkspaceId !== undefined;
 
         if (detail) {
-          const compactTile = element.height < 120;
+          // Default sub-board tiles are 112px tall: header plus one row of items still fits.
+          const compactTile = element.height < 72;
           const maxItems = element.height >= 260 ? 12 : element.height >= 200 ? 8 : 5;
           const visibleSubs = detail.subWorkspaces.slice(0, maxItems);
           const remainingSlots = Math.max(0, maxItems - visibleSubs.length);
@@ -100,7 +105,9 @@ export function CanvasWorkspaceShortcutLayer({
               key={element.id}
               data-workspace-shortcut-element={element.id}
               data-target-workspace-id={reference.targetWorkspaceId}
-              data-map-workspace-tile={detail.workspace.id}
+              data-map-workspace-tile={onWhiteboard ? undefined : detail.workspace.id}
+              data-workspace-tile-kind={onWhiteboard ? tileKind : undefined}
+              aria-label={onWhiteboard ? `${isSubBoard ? "Sub-board" : "Shortcut"} ${detail.workspace.title}` : undefined}
               style={style}
               className={cn(
                 "pointer-events-none absolute flex select-none flex-col overflow-hidden rounded-lg border bg-sidebar/75 text-ink transition-colors",
@@ -141,24 +148,44 @@ export function CanvasWorkspaceShortcutLayer({
                   )}
                 </div>
                 {!detail.editing && (
-                  <Link
-                    to="/workspaces/$workspaceId"
-                    params={{ workspaceId: detail.workspace.id }}
-                    search={{ noteId: undefined }}
-                    aria-label={`Open ${detail.workspace.title}`}
-                    title={`Open ${detail.workspace.title}`}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (event.ctrlKey || event.metaKey || event.altKey) {
-                        event.preventDefault();
-                        onOpenWorkspace(detail.workspace.id, { background: true });
-                      }
-                    }}
-                    className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
-                  >
-                    <ArrowUpRight size={13} aria-hidden="true" />
-                  </Link>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Link
+                      to="/workspaces/$workspaceId"
+                      params={{ workspaceId: detail.workspace.id }}
+                      search={{ noteId: undefined }}
+                      aria-label={`Open ${detail.workspace.title}`}
+                      title={`Open ${detail.workspace.title}`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const background = event.ctrlKey || event.metaKey || event.altKey;
+                        // On a whiteboard, opening goes through the tab history like the plain sub-board tile.
+                        if (background || onWhiteboard) {
+                          event.preventDefault();
+                          onOpenWorkspace(detail.workspace.id, { background });
+                        }
+                      }}
+                      className="pointer-events-auto grid size-5 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      <ArrowUpRight size={13} aria-hidden="true" />
+                    </Link>
+                    {onOpenShortcutMenu && (
+                      <button
+                        type="button"
+                        aria-label={`More actions for ${detail.workspace.title}`}
+                        title="More actions"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          onOpenShortcutMenu(element.id, { x: rect.left, y: rect.bottom + 4 });
+                        }}
+                        className="pointer-events-auto grid size-5 place-items-center rounded-md text-muted transition-colors hover:bg-surface hover:text-accent"
+                      >
+                        <MoreHorizontal size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 )}
               </header>
 
@@ -246,9 +273,6 @@ export function CanvasWorkspaceShortcutLayer({
             </article>
           );
         }
-
-        const tileKind = classifyWorkspaceTileKind(reference.targetWorkspaceId, currentWorkspaceId, workspaceParents);
-        const isSubBoard = tileKind === "subboard";
 
         return (
           <div

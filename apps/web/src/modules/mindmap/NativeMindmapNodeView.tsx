@@ -33,6 +33,9 @@ import {
   type MindmapNodeSize,
 } from "./model/mindmap-types";
 
+/** What the keyboard asked for next when a node edit was committed. */
+export type MindmapEditFollowUp = "sibling" | "child" | "parent";
+
 export type NativeMindmapNodeViewProps = {
   mindmapId: string;
   layoutDirection: MindmapLayoutDirection;
@@ -50,7 +53,7 @@ export type NativeMindmapNodeViewProps = {
   onPointerDown: (event: PointerEvent<HTMLDivElement>) => void;
   onDoubleClick: (event: MouseEvent<HTMLDivElement>) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-  onCommitEdit: (text: string) => void;
+  onCommitEdit: (text: string, then?: MindmapEditFollowUp) => void;
   onCancelEdit: () => void;
   onPasteMarkdownOutline: (markdown: string) => void;
   onAddChild: () => void;
@@ -162,21 +165,33 @@ export function NativeMindmapNodeView({
     ta.style.height = `${ta.scrollHeight}px`;
   }, [isEditing, draft]);
 
-  const finishCommit = () => {
+  const finishCommit = (then?: MindmapEditFollowUp) => {
     if (committedRef.current) return;
     committedRef.current = true;
-    onCommitEdit(draft);
+    onCommitEdit(draft, then);
   };
 
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     event.stopPropagation();
+    // While an input method is composing, Enter, Tab and Escape belong to it.
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      finishCommit();
+      finishCommit(draft.trim() ? "sibling" : undefined);
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      finishCommit(event.shiftKey ? "parent" : "child");
       return;
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      // Leaving the editor keeps what was typed; an untouched blank node keeps its placeholder.
+      if (draft.trim()) {
+        finishCommit();
+        return;
+      }
       committedRef.current = true;
       onCancelEdit();
     }
@@ -373,7 +388,7 @@ export function NativeMindmapNodeView({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleTextareaKeyDown}
           onPaste={handleTextareaPaste}
-          onBlur={finishCommit}
+          onBlur={() => finishCommit()}
         />
       ) : isLinkedCard ? (
         <div className={cn("grid gap-1", highlightColors && "pl-1.5")}>

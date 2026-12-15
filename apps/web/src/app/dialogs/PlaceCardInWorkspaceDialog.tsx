@@ -2,25 +2,32 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, Skeleton } from "../../shared/ui";
-import { queuePlaceNoteOnWorkspace } from "../shell/active-workspace-store";
+import { queuePlaceNotesOnWorkspace } from "../shell/active-workspace-store";
+
+type PlacedCard = { id: string; title: string };
 
 type PlaceCardInWorkspaceDialogProps = {
-  note: { id: string; title: string } | null;
+  note?: PlacedCard | null;
+  /** Several selected cards placed together (Heptabase Cmd/Ctrl+M on a Card Library selection). */
+  notes?: readonly PlacedCard[];
   loadWorkspaces: () => Promise<WorkspaceSummary[]>;
   onClose: () => void;
 };
 
 export function PlaceCardInWorkspaceDialog({
   note,
+  notes,
   loadWorkspaces,
   onClose,
 }: PlaceCardInWorkspaceDialogProps) {
   const navigate = useNavigate();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const targets = notes && notes.length > 0 ? notes : note ? [note] : [];
+  const open = targets.length > 0;
 
   useEffect(() => {
-    if (!note) return undefined;
+    if (!open) return undefined;
     let mounted = true;
     setWorkspacesLoading(true);
     void loadWorkspaces()
@@ -36,17 +43,21 @@ export function PlaceCardInWorkspaceDialog({
     return () => {
       mounted = false;
     };
-  }, [loadWorkspaces, note]);
+  }, [loadWorkspaces, open]);
 
   return (
-    <Dialog open={Boolean(note)} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent size="sm" padded={false}>
         <DialogDescription className="sr-only">
-          Choose a Workspace Canvas to place this linked card on.
+          {targets.length > 1
+            ? `Choose a Workspace Canvas to place these ${targets.length} linked cards on.`
+            : "Choose a Workspace Canvas to place this linked card on."}
         </DialogDescription>
         <DialogHeader
-          title="Place card in workspace"
-          subtitle={note?.title.trim() || "Untitled card"}
+          title={targets.length > 1 ? `Place ${targets.length} cards in workspace` : "Place card in workspace"}
+          subtitle={targets.length > 1
+            ? targets.slice(0, 3).map((item) => item.title.trim() || "Untitled card").join(", ") + (targets.length > 3 ? "…" : "")
+            : targets[0]?.title.trim() || "Untitled card"}
           closeLabel="Cancel placement"
           onClose={onClose}
         />
@@ -66,10 +77,10 @@ export function PlaceCardInWorkspaceDialog({
                   type="button"
                   className="flex w-full items-center justify-between rounded-md border border-line bg-surface px-3 py-2 text-left text-sm font-medium text-ink hover:border-accent hover:bg-tint/40"
                   onClick={() => {
-                    if (!note) return;
-                    const noteId = note.id;
+                    if (!open) return;
+                    const noteIds = targets.map((item) => item.id);
                     onClose();
-                    queuePlaceNoteOnWorkspace(ws.id, noteId);
+                    queuePlaceNotesOnWorkspace(ws.id, noteIds);
                     void navigate({
                       to: "/workspaces/$workspaceId",
                       params: { workspaceId: ws.id },

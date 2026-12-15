@@ -842,6 +842,9 @@ export function NoteSourcePanel({
         quote: item.quote,
         annotation: extractAnnotationFromHighlightSummary(item),
         cropAssetSrc: item.cropAssetSrc || undefined,
+        quotePrefix: item.quotePrefix || undefined,
+        quoteSuffix: item.quoteSuffix || undefined,
+        sourceRevision: item.sourceRevision || undefined,
         rects: item.kind === "text" ? item.rects : undefined,
         rect: item.kind === "area" ? item.rects[0] : undefined,
       }));
@@ -973,6 +976,9 @@ export function NoteSourcePanel({
     color: NoteHighlightTone;
     annotation?: string;
     placeOnCanvas?: boolean;
+    sourceAssetId?: string;
+    quotePrefix?: string;
+    quoteSuffix?: string;
   }) => {
     setError(null);
     try {
@@ -983,6 +989,9 @@ export function NoteSourcePanel({
         rects: input.rects,
         color: input.color,
         annotation: input.annotation,
+        sourceAssetId: input.sourceAssetId,
+        quotePrefix: input.quotePrefix,
+        quoteSuffix: input.quoteSuffix,
       });
       store.seed(result.note);
       lastOwnCreatedAtRef.current = Date.now();
@@ -1015,6 +1024,7 @@ export function NoteSourcePanel({
     color: NoteHighlightTone;
     annotation?: string;
     placeOnCanvas?: boolean;
+    sourceAssetId?: string;
   }) => {
     setError(null);
     try {
@@ -1027,6 +1037,7 @@ export function NoteSourcePanel({
         color: input.color,
         cropAssetSrc: uploaded.src,
         annotation: input.annotation,
+        sourceAssetId: input.sourceAssetId,
       });
       store.seed(result.note);
       lastOwnCreatedAtRef.current = Date.now();

@@ -98,6 +98,48 @@ func TestValidateCardPropertyValueAllTenKinds(t *testing.T) {
 	}
 }
 
+func TestTagFilterComparesDatesByViewerDayAndMultiSelectByOption(t *testing.T) {
+	props := map[string]TagProperty{
+		"p-due":    {ID: "p-due", Kind: "date"},
+		"p-labels": {ID: "p-labels", Kind: "multi_select", Options: []TagPropertyOption{{ID: "o-a", Label: "Alpha"}, {ID: "o-b", Label: "Beta"}}},
+	}
+	// 23:30 UTC on Jan 1 is already Jan 2 for a viewer at UTC+7.
+	card := NoteSummary{ID: "c", CreatedAt: "2026-01-01T23:30:00.5Z", UpdatedAt: "2026-01-01T23:30:00Z"}
+	vals := map[string]any{"p-due": "2026-03-10", "p-labels": []any{"o-b"}}
+	match := func(raw string, offset int) bool {
+		t.Helper()
+		group, err := ParseTagFilterGroup(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		group.UTCOffsetMinutes = offset
+		return EvaluateTagFilter(card, vals, props, group, nil)
+	}
+	cases := []struct {
+		name   string
+		raw    string
+		offset int
+		want   bool
+	}{
+		{"created is UTC day", `{"rules":[{"field":"created_at","operator":"is","value":"2026-01-01"}]}`, 0, true},
+		{"created is viewer day", `{"rules":[{"field":"created_at","operator":"is","value":"2026-01-02"}]}`, 7 * 60, true},
+		{"created after same day is false", `{"rules":[{"field":"created_at","operator":"gt","value":"2026-01-01"}]}`, 0, false},
+		{"created before next day", `{"rules":[{"field":"created_at","operator":"lt","value":"2026-01-02"}]}`, 0, true},
+		{"date property is", `{"rules":[{"field":"p-due","operator":"is","value":"2026-03-10"}]}`, 0, true},
+		{"date property after", `{"rules":[{"field":"p-due","operator":"gt","value":"2026-03-11"}]}`, 0, false},
+		{"multi-select has option", `{"rules":[{"field":"p-labels","operator":"is","value":"o-b"}]}`, 0, true},
+		{"multi-select lacks option", `{"rules":[{"field":"p-labels","operator":"is_not","value":"o-a"}]}`, 0, true},
+		{"multi-select contains label", `{"rules":[{"field":"p-labels","operator":"contains","value":"bet"}]}`, 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := match(tc.raw, tc.offset); got != tc.want {
+				t.Fatalf("match = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTagDatabaseFilterAndMultiRuleSort(t *testing.T) {
 	props := map[string]TagProperty{
 		"p-score": {ID: "p-score", Kind: "number"},

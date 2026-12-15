@@ -31,6 +31,7 @@ import {
   dedupeQuickOpenSearchResults,
   filterLocalQuickOpenDestinations,
   filterQuickOpenDestinations,
+  matchSnippet,
   resolveQuickOpenAction,
   splitHighlightSegments,
   type QuickOpenDestination,
@@ -460,7 +461,9 @@ export function QuickOpen() {
           <span className="inline-flex items-center gap-1"><Kbd tone="surface">⌘↵</Kbd> Background tab</span>
         </div>
       )}
-      renderItem={(destination, { selected: isSelected, index }) => (
+      renderItem={(destination, { selected: isSelected, index }) => {
+        const snippet = searching ? matchSnippet(destination, trimmedQuery) : null;
+        return (
         <div
           key={destination.key}
           className={cn("flex items-center gap-1 rounded-lg transition-colors", isSelected && "bg-tint")}
@@ -482,11 +485,20 @@ export function QuickOpen() {
             ) : (
               <WorkspaceEntityIcon size={14} className={cn("shrink-0", isSelected ? "text-accent" : "text-muted")} />
             )}
-            <span className={cn("min-w-0 truncate text-nav font-medium", isSelected ? "text-accent" : "text-ink")}>
-              <HighlightedText text={destination.title} query={trimmedQuery} selected={isSelected} />
-            </span>
-            <span className="min-w-0 flex-1 truncate text-xs text-muted">
-              <HighlightedText text={destination.context} query={trimmedQuery} selected={isSelected} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="flex min-w-0 items-center gap-2">
+                <span className={cn("min-w-0 truncate text-nav font-medium", isSelected ? "text-accent" : "text-ink")}>
+                  <HighlightedText text={destination.title} query={trimmedQuery} selected={isSelected} />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs text-muted">
+                  <HighlightedText text={destination.context} query={trimmedQuery} selected={isSelected} />
+                </span>
+              </span>
+              {snippet && (
+                <span className="min-w-0 truncate text-xs text-muted" data-search-snippet>
+                  <HighlightedText text={snippet} query={trimmedQuery} selected={isSelected} />
+                </span>
+              )}
             </span>
             {destination.kind === "note" && (destination.placementCount ?? 0) > 1 && (
               <span className="shrink-0 rounded-full border border-line bg-surface px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
@@ -508,7 +520,8 @@ export function QuickOpen() {
             </Button>
           )}
         </div>
-      )}
+        );
+      }}
     />
   );
 }

@@ -59,6 +59,91 @@ func TestArchiveEncodeDecodeAndValidateRoundTrip(t *testing.T) {
 	}
 }
 
+func TestArchiveCarriesSourceTextsOutsideTheManifest(t *testing.T) {
+	b := sampleBackup()
+	b.NoteSourceTexts = []domain.NoteSourceText{{
+		NoteID: "note-1", AssetID: "pdf-1", SourceSHA256: archiveHash([]byte("pdf")), PageCount: 4,
+		Text: "page text", UpdatedAt: "2026-11-25T00:00:00Z",
+	}}
+	raw, err := Encode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range reader.File {
+		if file.Name == ManifestPath {
+			rc, err := file.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(rc)
+			_ = rc.Close()
+			if bytes.Contains(buf.Bytes(), []byte("page text")) {
+				t.Fatal("source text leaked into the size-limited manifest")
+			}
+		}
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.NoteSourceTexts) != 1 || decoded.NoteSourceTexts[0] != b.NoteSourceTexts[0] {
+		t.Fatalf("source texts = %+v, want %+v", decoded.NoteSourceTexts, b.NoteSourceTexts)
+	}
+
+	// Archives written before the entry existed still decode, with no source texts.
+	plain, err := Encode(sampleBackup())
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err = Decode(plain)
+	if err != nil || decoded.NoteSourceTexts != nil {
+		t.Fatalf("plain decode = %+v err=%v", decoded.NoteSourceTexts, err)
+	}
+}
+
+func TestArchiveDecodeRejectsMalformedSourceTexts(t *testing.T) {
+	plain, err := Encode(sampleBackup())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(plain), int64(len(plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, file := range reader.File {
+		if err := w.Copy(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := w.Create(SourceTextsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write([]byte("{not json"))
+	_ = w.Close()
+
+	if _, err := Decode(buf.Bytes()); !errors.Is(err, domain.ErrBackupInvalid) {
+		t.Fatalf("error = %v, want ErrBackupInvalid", err)
+	}
+}
+
+func TestValidateLibraryBackupRejectsSourceTextForUnknownNote(t *testing.T) {
+	b := sampleBackup()
+	b.NoteSourceTexts = []domain.NoteSourceText{{
+		NoteID: "missing-note", AssetID: "pdf-1", SourceSHA256: archiveHash([]byte("pdf")), Text: "x", UpdatedAt: "2026-11-25T00:00:00Z",
+	}}
+	if err := domain.ValidateLibraryBackup(b); !errors.Is(err, domain.ErrBackupInvalid) {
+		t.Fatalf("error = %v, want ErrBackupInvalid", err)
+	}
+}
+
 func TestArchiveDecodeRejectsUnsafeEntryPaths(t *testing.T) {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)

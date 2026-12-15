@@ -787,6 +787,90 @@ func getTagPropertyByIDTx(ctx context.Context, tx sqlite.DBTX, propID string) (d
 	))
 }
 
+// ListAllTagProperties returns every property of every Tag, ordered by Tag then position.
+func (s *Store) ListAllTagProperties(ctx context.Context) ([]domain.TagProperty, error) {
+	rows, err := s.db.ReadPool().QueryContext(ctx,
+		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties ORDER BY tag_id ASC, sort_order ASC, created_at ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []domain.TagProperty{}
+	for rows.Next() {
+		item, err := scanTagPropertyRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// listTagPropertiesByIDsTx returns the properties with the given ids that still exist.
+func listTagPropertiesByIDsTx(ctx context.Context, tx sqlite.DBTX, propIDs []string) ([]domain.TagProperty, error) {
+	if len(propIDs) == 0 {
+		return []domain.TagProperty{}, nil
+	}
+	placeholders := strings.Repeat("?,", len(propIDs)-1) + "?"
+	args := make([]any, len(propIDs))
+	for i, id := range propIDs {
+		args[i] = id
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties WHERE id IN (`+placeholders+`)`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []domain.TagProperty{}
+	for rows.Next() {
+		item, err := scanTagPropertyRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// listCardPropertyValuesByPropertyIDsTx returns values of the given properties, counting a value
+// only while its Card still carries the property's Tag (a removed Tag hides its values).
+func listCardPropertyValuesByPropertyIDsTx(ctx context.Context, tx sqlite.DBTX, propIDs []string) ([]domain.CardPropertyValue, error) {
+	if len(propIDs) == 0 {
+		return []domain.CardPropertyValue{}, nil
+	}
+	placeholders := strings.Repeat("?,", len(propIDs)-1) + "?"
+	args := make([]any, len(propIDs))
+	for i, id := range propIDs {
+		args[i] = id
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT cpv.note_id, cpv.property_id, cpv.value_json, cpv.updated_at
+		FROM card_property_values cpv
+		INNER JOIN tag_properties tp ON tp.id = cpv.property_id
+		INNER JOIN note_tags nt ON nt.note_id = cpv.note_id AND nt.tag_id = tp.tag_id
+		WHERE cpv.property_id IN (`+placeholders+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []domain.CardPropertyValue{}
+	for rows.Next() {
+		var v domain.CardPropertyValue
+		var valStr string
+		if err := rows.Scan(&v.NoteID, &v.PropertyID, &valStr, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		v.Value = json.RawMessage(valStr)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 func listTagPropertiesForTagsTx(ctx context.Context, tx sqlite.DBTX, tagIDs []string) ([]domain.TagProperty, error) {
 	if len(tagIDs) == 0 {
 		return []domain.TagProperty{}, nil

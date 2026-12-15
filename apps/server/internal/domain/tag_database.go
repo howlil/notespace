@@ -532,12 +532,46 @@ func asFiniteFloat(raw any) (float64, bool) {
 	}
 }
 
+// filterDay returns the calendar day (YYYY-MM-DD) a date field falls on, or "" when
+// it has none. Created/updated timestamps are shifted into the viewer's offset.
+func filterDay(resolved resolvedTagField, utcOffsetMinutes int) string {
+	text := strings.TrimSpace(resolved.text)
+	if text == "" {
+		return ""
+	}
+	if resolved.kind == "system_date" {
+		if t, err := time.Parse(time.RFC3339Nano, text); err == nil {
+			return t.In(time.FixedZone("", utcOffsetMinutes*60)).Format(time.DateOnly)
+		}
+	}
+	if len(text) >= len(time.DateOnly) {
+		if _, err := time.Parse(time.DateOnly, text[:len(time.DateOnly)]); err == nil {
+			return text[:len(time.DateOnly)]
+		}
+	}
+	return text
+}
+
+func multiSelectHasOption(raw any, optionID string) bool {
+	arr, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range arr {
+		if fmt.Sprint(item) == optionID {
+			return true
+		}
+	}
+	return false
+}
+
 func evaluateTagFilterRule(
 	card NoteSummary,
 	rule TagFilterRule,
 	valuesByPropID map[string]any,
 	propertiesByID map[string]TagProperty,
 	cardTitleByID map[string]string,
+	utcOffsetMinutes int,
 ) bool {
 	resolved := resolveTagFieldRaw(card, rule.Field, valuesByPropID, propertiesByID, cardTitleByID)
 	needle := strings.ToLower(strings.TrimSpace(rule.Value))
@@ -547,6 +581,32 @@ func evaluateTagFilterRule(
 		arrEmpty = true
 	}
 	isEmpty := resolved.raw == nil || hay == "" || arrEmpty
+
+	if resolved.kind == "system_date" || resolved.kind == "date" {
+		day := filterDay(resolved, utcOffsetMinutes)
+		want := strings.TrimSpace(rule.Value)
+		if len(want) > len(time.DateOnly) {
+			want = want[:len(time.DateOnly)]
+		}
+		switch rule.Operator {
+		case "is":
+			return day != "" && day == want
+		case "is_not":
+			return day != want
+		case "gt":
+			return day != "" && day > want
+		case "lt":
+			return day != "" && day < want
+		}
+	}
+	if resolved.kind == "multi_select" {
+		switch rule.Operator {
+		case "is":
+			return multiSelectHasOption(resolved.raw, rule.Value)
+		case "is_not":
+			return !multiSelectHasOption(resolved.raw, rule.Value)
+		}
+	}
 
 	switch rule.Operator {
 	case "is_empty":
@@ -625,16 +685,17 @@ func EvaluateTagFilter(
 	if filterGroup == nil || len(filterGroup.Rules) == 0 {
 		return true
 	}
+	offset := filterGroup.UTCOffsetMinutes
 	if filterGroup.Conjunction == "or" {
 		for _, rule := range filterGroup.Rules {
-			if evaluateTagFilterRule(card, rule, valuesByPropID, propertiesByID, cardTitleByID) {
+			if evaluateTagFilterRule(card, rule, valuesByPropID, propertiesByID, cardTitleByID, offset) {
 				return true
 			}
 		}
 		return false
 	}
 	for _, rule := range filterGroup.Rules {
-		if !evaluateTagFilterRule(card, rule, valuesByPropID, propertiesByID, cardTitleByID) {
+		if !evaluateTagFilterRule(card, rule, valuesByPropID, propertiesByID, cardTitleByID, offset) {
 			return false
 		}
 	}

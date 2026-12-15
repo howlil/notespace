@@ -76,7 +76,28 @@ test("loadCanvasDisplayPrefs falls back safely on corrupt JSON or invalid fields
         dottedGrid: false,
         showTagsAndProperties: true,
         largeTextAtSmallZoom: false,
+        subWhiteboardView: "list",
+        gridMode: null,
+        objectsSnap: null,
       });
+    },
+  );
+});
+
+test("sub-whiteboard view falls back to the old Map-only setting until the shared one is saved", () => {
+  withMockStorage({ "notespace:map-sub-whiteboard-view": "preview" }, () => {
+    assert.equal(loadCanvasDisplayPrefs().subWhiteboardView, "preview");
+  });
+  withMockStorage(
+    {
+      "notespace:map-sub-whiteboard-view": "preview",
+      "notespace-canvas-display-prefs-v1": JSON.stringify({ subWhiteboardView: "list", gridMode: true, objectsSnap: false }),
+    },
+    () => {
+      const prefs = loadCanvasDisplayPrefs();
+      assert.equal(prefs.subWhiteboardView, "list");
+      assert.equal(prefs.gridMode, true);
+      assert.equal(prefs.objectsSnap, false);
     },
   );
 });
@@ -90,6 +111,9 @@ test("saveCanvasDisplayPrefs persists and round-trips via loadCanvasDisplayPrefs
       dottedGrid: true,
       showTagsAndProperties: false,
       largeTextAtSmallZoom: true,
+      subWhiteboardView: "preview",
+      gridMode: true,
+      objectsSnap: false,
     };
     saveCanvasDisplayPrefs(prefs);
     assert.deepEqual(loadCanvasDisplayPrefs(), prefs);

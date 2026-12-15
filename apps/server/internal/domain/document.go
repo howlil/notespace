@@ -18,6 +18,7 @@ const (
 	MaxInstanceIDLength = 128
 	DefaultNoteLimit    = 50
 	MaxNoteLimit        = 100
+	MaxNoteFilterRules  = 20
 	MaxLabelRunes       = 120
 	MaxExcerptRunes     = 240
 

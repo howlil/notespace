@@ -81,6 +81,16 @@ func ParseWorkspaceQuery(r *http.Request) (domain.WorkspaceQuery, error) {
 	})
 }
 
+// ParseUTCOffsetMinutes reads the viewer's UTC offset (minutes east of UTC) used to
+// place timestamps on a calendar day. Absent means UTC.
+func ParseUTCOffsetMinutes(r *http.Request) (int, error) {
+	offset, err := parseIntQuery(r, "utcOffset", 0)
+	if err != nil || offset < -14*60 || offset > 14*60 {
+		return 0, apperr.ErrInvalid
+	}
+	return offset, nil
+}
+
 func ParseNoteListQuery(r *http.Request) (domain.NoteListQuery, error) {
 	unplaced, err := parseBoolQuery(r, "unplaced")
 	if err != nil {
@@ -144,7 +154,19 @@ func ParseNoteListQuery(r *http.Request) (domain.NoteListQuery, error) {
 	if kind != "" && kind != "all" && !domain.ValidNoteKind(kind) {
 		return domain.NoteListQuery{}, domain.ErrNoteInvalid
 	}
+	filter, err := domain.ParseTagFilterGroup(r.URL.Query().Get("filterJson"))
+	if err != nil || (filter != nil && len(filter.Rules) > domain.MaxNoteFilterRules) {
+		return domain.NoteListQuery{}, domain.ErrNoteInvalid
+	}
+	utcOffset, err := ParseUTCOffsetMinutes(r)
+	if err != nil {
+		return domain.NoteListQuery{}, domain.ErrNoteInvalid
+	}
+	if filter != nil {
+		filter.UTCOffsetMinutes = utcOffset
+	}
 	return domain.NoteListQuery{
+		Filter:         filter,
 		Query:          strings.TrimSpace(r.URL.Query().Get("q")),
 		Kind:           kind,
 		Placed:         placed,

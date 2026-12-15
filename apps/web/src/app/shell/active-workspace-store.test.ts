@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   activeWorkspaceStore,
   canPlaceNoteOnActiveCanvas,
+  consumePendingPlaceNotes,
+  placeNotesOnActiveCanvas,
   prepareActiveWorkspaceForDelete,
+  queuePlaceNotesOnWorkspace,
   registerActiveCanvasNotePlacer,
   registerActiveWorkspaceSession,
   requestPlaceNoteOnActiveCanvas,
@@ -78,6 +81,34 @@ test("activeWorkspaceStore manages canvas note placer capability with identity-s
 
     cleanupSecond();
     assert.equal(canPlaceNoteOnActiveCanvas(), false);
+  } finally {
+    resetActiveWorkspaceStore();
+  }
+});
+
+test("several queued cards are placed one after another on the workspace that opens", async () => {
+  resetActiveWorkspaceStore();
+  const placed: string[] = [];
+  let inFlight = 0;
+
+  try {
+    queuePlaceNotesOnWorkspace("ws-1", ["note-1", "note-2", "note-3"]);
+    assert.deepEqual(consumePendingPlaceNotes("ws-other"), []);
+    const pending = consumePendingPlaceNotes("ws-1");
+    assert.deepEqual(pending, ["note-1", "note-2", "note-3"]);
+    assert.deepEqual(consumePendingPlaceNotes("ws-1"), []);
+
+    const cleanup = registerActiveCanvasNotePlacer(async (noteId) => {
+      inFlight += 1;
+      assert.equal(inFlight, 1, "the next card waits until the previous one is placed");
+      await Promise.resolve();
+      placed.push(noteId);
+      inFlight -= 1;
+    });
+    assert.equal(await placeNotesOnActiveCanvas(pending), true);
+    assert.deepEqual(placed, ["note-1", "note-2", "note-3"]);
+    cleanup();
+    assert.equal(await placeNotesOnActiveCanvas(["note-4"]), false);
   } finally {
     resetActiveWorkspaceStore();
   }

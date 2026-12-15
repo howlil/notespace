@@ -58,7 +58,6 @@ function ViewMenuAction({ api, name, label, active, onClick }: { api: Excalidraw
 
 function CanvasCommandMenu({
   api,
-  mode = "workspace",
   anchorRef,
   open,
   backgroundColor,
@@ -75,7 +74,6 @@ function CanvasCommandMenu({
   onClose,
 }: {
   api: ExcalidrawImperativeAPI | null;
-  mode?: "workspace" | "map";
   anchorRef: { current: HTMLDivElement | null };
   open: boolean;
   backgroundColor: string;
@@ -141,7 +139,7 @@ function CanvasCommandMenu({
           className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", prefs.largeTextAtSmallZoom && "bg-tint/65")}
           onClick={() => onUpdatePrefs({ largeTextAtSmallZoom: !prefs.largeTextAtSmallZoom })}
         />
-        {mode === "map" && onSubWhiteboardViewChange && (
+        {onSubWhiteboardViewChange && (
           <MenuItem
             role="button"
             icon={<LayoutGrid strokeWidth={1.5} aria-hidden="true" />}
@@ -218,7 +216,6 @@ function CanvasCommandMenu({
 }
 export function CanvasViewControls({
   api,
-  mode = "workspace",
   gridModeEnabled,
   objectsSnapModeEnabled,
   prefs,
@@ -236,7 +233,6 @@ export function CanvasViewControls({
   onToggleRightPanel,
 }: {
   api: ExcalidrawImperativeAPI | null;
-  mode?: "workspace" | "map";
   gridModeEnabled: boolean;
   objectsSnapModeEnabled: boolean;
   prefs: CanvasDisplayPrefs;
@@ -325,7 +321,6 @@ export function CanvasViewControls({
         <IconButton id="canvas-options-trigger" type="button" variant="ghost" className={cn("!size-7 rounded-md text-ink/70 hover:bg-ink/[0.06] hover:text-ink", commandMenuOpen && "!bg-tint !text-accent")} aria-label="More canvas actions" aria-haspopup="dialog" aria-expanded={commandMenuOpen} aria-controls="canvas-command-menu" title="Canvas options" onClick={() => { if (!commandMenuOpen) { onToolOverlayOpen(); onOverlayOpen?.(); } setCommandMenuOpen((open) => !open); }}><NativeDotsHorizontalIcon className="size-4" /></IconButton>
         <CanvasCommandMenu
           api={api}
-          mode={mode}
           anchorRef={commandMenuRef}
           open={commandMenuOpen}
           backgroundColor={backgroundColor}

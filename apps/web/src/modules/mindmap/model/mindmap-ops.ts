@@ -284,6 +284,38 @@ export function deleteNodeSubtree(
   };
 }
 
+/** Removes one non-root node; its children take its place among its former siblings. */
+export function removeNodeKeepChildren(
+  mindmap: NativeMindmap,
+  nodeId: string,
+  now = Date.now(),
+): { mindmap: NativeMindmap; nextSelectedId: string | null } {
+  const target = mindmap.nodes.find((n) => n.id === nodeId);
+  if (!target?.parentId) return { mindmap, nextSelectedId: null };
+
+  const parentId = target.parentId;
+  const siblings = sortedChildren(mindmap.nodes, parentId);
+  const children = sortedChildren(mindmap.nodes, nodeId);
+  const index = siblings.findIndex((s) => s.id === nodeId);
+  const order = [...siblings.slice(0, index), ...children, ...siblings.slice(index + 1)].map((n) => n.id);
+  const orderById = new Map(order.map((id, position) => [id, position]));
+
+  const nodes = mindmap.nodes
+    .filter((n) => n.id !== nodeId)
+    .map((n) => {
+      const nextOrder = orderById.get(n.id);
+      if (nextOrder === undefined) return n;
+      if (n.parentId !== nodeId) return { ...n, order: nextOrder };
+      // A promoted node stays on the side of the map its removed parent was on.
+      return { ...n, parentId, order: nextOrder, ...(target.side ? { side: target.side } : {}) };
+    });
+
+  return {
+    mindmap: { ...mindmap, nodes, updatedAt: now },
+    nextSelectedId: order[index] ?? order[index - 1] ?? parentId,
+  };
+}
+
 export function reparentNode(
   mindmap: NativeMindmap,
   nodeId: string,

@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   Copy,
   FilePlus2,
+  FileText,
   IndentDecrease,
   IndentIncrease,
   LayoutTemplate,
@@ -489,7 +490,7 @@ export function NoteBlockGutterMenu({
         id: "copyMarkdown",
         section: "Copy",
         label: "Copy as Markdown",
-        icon: <Copy size={13} className="text-muted" aria-hidden="true" />,
+        icon: <FileText size={13} className="text-muted" aria-hidden="true" />,
         shortcut: "Ctrl+Shift+C",
         onSelect: () => {
           onCopyMarkdown();
@@ -672,7 +673,7 @@ export function NoteBlockGutterMenu({
           }}
           placeholder="Search actions…"
           aria-label="Search block actions"
-          className="h-7 w-full rounded-md border border-line bg-canvas px-2 text-xs text-ink placeholder:text-muted focus:border-accent focus:outline-none"
+          className="h-7 w-full rounded-md bg-tint/60 px-2 text-xs text-ink placeholder:text-muted focus:bg-tint focus:outline-none"
         />
 
         {submenu !== "main" && (

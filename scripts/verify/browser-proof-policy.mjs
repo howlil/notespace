@@ -5,6 +5,8 @@ const suite = (risk, property, overrides = [], smoke = null) => ({ risk, propert
 const override = (match, risk, property) => ({ match, risk, property });
 
 export const browserProofPolicy = {
+  "canvas/canvas-connection.e2e.mjs": suite("P1", "Bound connections stay attached, labelled and durable through Card geometry changes"),
+  "canvas/canvas-mindmap.e2e.mjs": suite("P1", "Mind Map keyboard authoring, folding, reparenting and node removal on the durable tree"),
   "canvas/canvas-note.e2e.mjs": suite("P0", "Canvas-native Note creation, focus, persistence, undo, conflict recovery, and geometry"),
   "canvas/canvas-peer-sync.e2e.mjs": suite("P1", "Same-browser peer delivery and durable scene readback"),
   "canvas/canvas-pinch-zoom.e2e.mjs": suite("P1", "Canvas gesture ownership across native and HTML surfaces"),
@@ -26,6 +28,8 @@ export const browserProofPolicy = {
   "library/library-workflow.e2e.mjs": suite("P1", "Root/child create/rename, pending dedupe, parent delete guard, and recoverable retries"),
   "library/navigation.e2e.mjs": suite("P1", "Home roots/all views, hierarchy navigation, Canvas breadcrumb, and reload safety", [], /direct navigation/),
   "library/search.e2e.mjs": suite("P1", "Global search opens the selected Workspace Canvas and handles pending/error retries", [], /global search/),
+  "library/source-pdf.e2e.mjs": suite("P1", "PDF Source card keeps one managed asset, S highlight pins the source revision, body text is searchable, and a changed or deleted source never remaps or loses the highlight"),
+  "library/tag-database.e2e.mjs": suite("P1", "Tag Database cell and row selection, keyboard navigation, clearing and cancelling on durable values"),
   "library/unified-shell.e2e.mjs": suite("P1", "Persistent shell, mounted drafts, native fallback and recoverable load failure", [
     override(/compact viewport|contextual Explorer|Quick Open can open Settings|inline workspace rename/, "P2", "Drawer/focus/utility/tree interaction and contextual Explorer routing"),
   ]),

@@ -56,7 +56,7 @@ export interface ActiveWorkspaceState {
   elementFocusHandler: ((elementId: string) => void) | null;
   outlineItems: ActiveCanvasOutlineItem[];
   outlineTree: ActiveCanvasOutlineTree;
-  pendingPlaceNote: { workspaceId: string; noteId: string } | null;
+  pendingPlaceNotes: { workspaceId: string; noteIds: readonly string[] } | null;
 }
 
 const initialActiveWorkspaceState: ActiveWorkspaceState = {
@@ -67,7 +67,7 @@ const initialActiveWorkspaceState: ActiveWorkspaceState = {
   elementFocusHandler: null,
   outlineItems: [],
   outlineTree: { sections: [], ungrouped: [] },
-  pendingPlaceNote: null,
+  pendingPlaceNotes: null,
 };
 
 export const activeWorkspaceStore = createStore<ActiveWorkspaceState>(initialActiveWorkspaceState);
@@ -115,6 +115,16 @@ export function requestPlaceNoteOnActiveCanvas(noteId: string, options?: CanvasN
   const placer = activeWorkspaceStore.getSnapshot().notePlacer;
   if (!placer) return false;
   void placer(noteId, options);
+  return true;
+}
+
+/** Places Notes one after another so each new card sees the previous one and takes the next free spot. */
+export async function placeNotesOnActiveCanvas(noteIds: readonly string[]): Promise<boolean> {
+  for (const noteId of noteIds) {
+    const placer = activeWorkspaceStore.getSnapshot().notePlacer;
+    if (!placer) return false;
+    await placer(noteId);
+  }
   return true;
 }
 
@@ -186,20 +196,20 @@ export function requestFocusElementOnActiveCanvas(elementId: string): boolean {
   return true;
 }
 
-export function queuePlaceNoteOnWorkspace(workspaceId: string, noteId: string) {
+export function queuePlaceNotesOnWorkspace(workspaceId: string, noteIds: readonly string[]) {
   activeWorkspaceStore.setState((current) => ({
     ...current,
-    pendingPlaceNote: { workspaceId, noteId },
+    pendingPlaceNotes: noteIds.length > 0 ? { workspaceId, noteIds: [...noteIds] } : null,
   }));
 }
 
-export function consumePendingPlaceNote(workspaceId: string): string | null {
-  const pending = activeWorkspaceStore.getSnapshot().pendingPlaceNote;
-  if (!pending || pending.workspaceId !== workspaceId) return null;
+export function consumePendingPlaceNotes(workspaceId: string): readonly string[] {
+  const pending = activeWorkspaceStore.getSnapshot().pendingPlaceNotes;
+  if (!pending || pending.workspaceId !== workspaceId) return [];
   activeWorkspaceStore.setState((current) => (
-    current.pendingPlaceNote === pending ? { ...current, pendingPlaceNote: null } : current
+    current.pendingPlaceNotes === pending ? { ...current, pendingPlaceNotes: null } : current
   ));
-  return pending.noteId;
+  return pending.noteIds;
 }
 
 export function prepareActiveWorkspaceForDelete(workspaceId: string): Promise<boolean | number> {

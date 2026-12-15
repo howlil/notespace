@@ -95,6 +95,9 @@ test("isSafeGlobalShellShortcut allows safe shell shortcuts and rejects text-edi
   assert.equal(isSafeGlobalShellShortcut({ key: "1", altKey: true }), true);
   assert.equal(isSafeGlobalShellShortcut({ key: "4", altKey: true }), true);
   assert.equal(isSafeGlobalShellShortcut({ key: "¡", code: "Digit1", altKey: true }), true);
+  // Cmd/Ctrl+N creates a card even while typing in a card (Heptabase); Shift+N stays with the editor.
+  assert.equal(isSafeGlobalShellShortcut({ key: "n", metaKey: true }), true);
+  assert.equal(isSafeGlobalShellShortcut({ key: "N", ctrlKey: true, shiftKey: true }), false);
 
   // Disallowed / text-editing / IME shortcuts
   assert.equal(isSafeGlobalShellShortcut({ key: "t", ctrlKey: true, isComposing: true }), false);

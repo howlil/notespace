@@ -36,6 +36,7 @@ type LibraryBackup struct {
 	NoteTags           []NoteTag           `json:"noteTags,omitempty"`
 	NoteHighlights     []NoteHighlight     `json:"noteHighlights,omitempty"`
 	NoteTranscripts    []NoteTranscript    `json:"noteTranscripts,omitempty"`
+	NoteSourceTexts    []NoteSourceText    `json:"noteSourceTexts,omitempty"`
 	TagProperties      []TagProperty       `json:"tagProperties,omitempty"`
 	CardPropertyValues []CardPropertyValue `json:"cardPropertyValues,omitempty"`
 	TagViews           []TagView           `json:"tagViews,omitempty"`
@@ -160,6 +161,13 @@ func ValidateLibraryBackup(value LibraryBackup) error {
 			return ErrBackupInvalid
 		}
 		seenTranscripts[nt.NoteID] = true
+	}
+	seenSourceTexts := map[string]bool{}
+	for _, st := range value.NoteSourceTexts {
+		if !noteIDs[st.NoteID] || seenSourceTexts[st.NoteID] || !ValidNoteSourceText(st) {
+			return ErrBackupInvalid
+		}
+		seenSourceTexts[st.NoteID] = true
 	}
 	propIDs := map[string]bool{}
 	for _, prop := range value.TagProperties {

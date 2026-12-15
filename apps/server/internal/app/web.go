@@ -43,7 +43,8 @@ func newDevelopmentWebProxy(rawTarget string) (http.Handler, error) {
 }
 
 func isClientNavigationRoute(clean string) bool {
-	if clean == "/" || clean == "/map" || clean == "/cards" || clean == "/journal" {
+	if clean == "/" || clean == "/map" || clean == "/cards" || clean == "/journal" ||
+		clean == "/tags" || clean == "/highlights" {
 		return true
 	}
 	if strings.HasPrefix(clean, "/cards/") {

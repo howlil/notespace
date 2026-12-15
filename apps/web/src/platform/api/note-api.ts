@@ -2,7 +2,7 @@ import { noteFirstLine, normalizeNoteKind, type NoteDocument, type NoteKind } fr
 import type { Snapshot } from "../../entities/workspace";
 import { fetchTransport, json, request, type HttpTransport } from "./client";
 import { notifyEntityEvent, notifyLibraryChanged } from "./library-invalidation";
-import type { Tag } from "./tag-api";
+import { viewerUtcOffsetMinutes, type Tag, type TagFilterGroup } from "./tag-api";
 
 export type { NoteKind } from "../../entities/note";
 
@@ -89,6 +89,8 @@ export type ListNotesParams = {
   tagIds?: string[];
   scope?: NoteCollectionScope;
   selectedNoteId?: string;
+  /** Title, created/edited day and Tag property rules (Tag Database semantics). */
+  filter?: TagFilterGroup;
   offset?: number;
   limit?: number;
 };
@@ -185,6 +187,10 @@ function buildListNotesQuery(params?: ListNotesParams): string {
   }
   if (params?.scope && params.scope !== "all") search.set("scope", params.scope);
   if (params?.selectedNoteId) search.set("selectedNoteId", params.selectedNoteId);
+  if (params?.filter && params.filter.rules.length > 0) {
+    search.set("filterJson", JSON.stringify(params.filter));
+    search.set("utcOffset", String(viewerUtcOffsetMinutes()));
+  }
   if (typeof params?.offset === "number" && Number.isFinite(params.offset) && params.offset > 0) {
     search.set("offset", String(Math.floor(params.offset)));
   }

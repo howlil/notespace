@@ -11,7 +11,7 @@ import {
   type NoteActivationPoint,
   type NoteSaveStatus,
 } from "../../../note-editor";
-import { CanvasNoteCard, type CanvasNoteCardFloatingActions, type CanvasViewport } from "./CanvasNoteCard";
+import { CanvasNoteCard, type CanvasViewport } from "./CanvasNoteCard";
 import { useCanvasNoteProperties, useCanvasNoteTags } from "./use-canvas-note-tags";
 
 export type { NoteActivationPoint };
@@ -32,7 +32,6 @@ type CanvasNoteCardLayerProps = {
   activationPoint?: NoteActivationPoint | null;
   highlightNoteId?: string | null;
   highlightBlockId?: string | null;
-  getCardActions?: (element: OrderedExcalidrawElement, reference: ReturnType<typeof readCanvasNoteReference> & object) => CanvasNoteCardFloatingActions | undefined;
   onEditingChange: (elementId: string | null) => void;
   onHistoryNoteChange?: (noteId: string | null) => void;
   onTrashNoteChange?: (noteId: string | null) => void;
@@ -76,7 +75,6 @@ function CanvasNoteCardLayerInner({
   activationPoint,
   highlightNoteId = null,
   highlightBlockId = null,
-  getCardActions,
   onEditingChange,
   onHistoryNoteChange,
   onTrashNoteChange,
@@ -142,7 +140,6 @@ function CanvasNoteCardLayerInner({
             highlightBlockId={highlightNoteId === reference.noteId ? highlightBlockId : null}
             tags={showTagsAndProperties ? tagsByNoteId.get(reference.noteId) : undefined}
             properties={showTagsAndProperties ? propertiesByNoteId.get(reference.noteId) : undefined}
-            cardActions={selectedElementId === element.id ? getCardActions?.(element, reference) : undefined}
             onEditingChange={onEditingChange}
             onDocumentChange={store.queue}
             readDocument={store.readDocument}

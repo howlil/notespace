@@ -754,6 +754,22 @@ export async function clickAt(x, y, { button = 0, clicks = 1 } = {}) {
   await browser.releaseActions();
 }
 
+/** Real pointer click at viewport coordinates while Shift is held. */
+export async function shiftClickAt(x, y) {
+  const { browser } = current();
+  const shift = MODIFIER_KEYS.Shift;
+  await browser.performActions([
+    { type: "key", id: "keyboard", actions: [{ type: "keyDown", value: shift }, { type: "pause", duration: 0 }, { type: "pause", duration: 0 }, { type: "keyUp", value: shift }] },
+    { type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [
+      { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+      { type: "pointerDown", button: 0 },
+      { type: "pointerUp", button: 0 },
+      { type: "pause", duration: 0 },
+    ] },
+  ]);
+  await browser.releaseActions();
+}
+
 export async function drag(from, to, steps = 8) {
   const { browser } = current();
   await browser.performActions([{

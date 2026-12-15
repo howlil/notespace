@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // --- merged from assets_search_test.go ---
@@ -1027,4 +1028,48 @@ func TestIndexedSearchDeduplicatesMultiWhiteboardNoteWithPlacementCount(t *testi
 	assertSearchHasWorkspace(t, wsHits, ws1.ID, true)
 	assertSearchHasWorkspace(t, wsHits, ws2.ID, true)
 	assertSearchHasWorkspace(t, wsHits, ws3.ID, true)
+}
+
+func TestSearchResultCarriesTitleAndBoundedSnippetAroundTheMatch(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "search-snippet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	workspace, err := store.CreateWorkspace(ctx, "Snippet board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "# Opening heading\n\n" + strings.Repeat("filler sentence that says nothing useful. ", 80) + "The zeppelin appears only here. " + strings.Repeat("closing filler words go on. ", 80)
+	canvasData := json.RawMessage(`{"elements":[{"id":"note-element","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-long","instanceId":"instance-long"}}}],"appState":{},"files":{}}`)
+	created, err := store.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
+		ClientRequestID: "request-long", ClientNoteID: "note-long", ClientInstanceID: "instance-long", ElementID: "note-element",
+		ExpectedCanvasVersion: workspace.CanvasVersion, Document: mdDoc(body),
+		Canvas: domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: canvasData},
+		X:      0, Y: 0, Width: 320, Height: 180,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, err := store.Search(ctx, "zeppelin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range results {
+		if result.Type != "note" || result.NoteID != created.Note.ID {
+			continue
+		}
+		if result.Title != "Opening heading" {
+			t.Fatalf("Title = %q, want the Card title", result.Title)
+		}
+		if n := utf8.RuneCountInString(result.Excerpt); n > domain.MaxExcerptRunes+2 {
+			t.Fatalf("Excerpt is %d runes: a result must carry a bounded snippet, not the whole Card", n)
+		}
+		if !strings.Contains(result.Excerpt, "zeppelin") {
+			t.Fatalf("Excerpt = %q, want the window around the match", result.Excerpt)
+		}
+		return
+	}
+	t.Fatalf("expected the long Card among %#v", results)
 }

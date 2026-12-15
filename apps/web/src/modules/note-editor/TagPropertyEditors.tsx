@@ -350,6 +350,8 @@ export function TagPropertyValueCell({
   onUpdatePropertyOptions?: (nextOptions: TagPropertyOption[]) => Promise<void> | void;
 }) {
   const [textDraft, setTextDraft] = useState<string>(value === null || value === undefined ? "" : String(value));
+  // Escape abandons the typed draft: the blur it causes must not commit it.
+  const cancelledRef = useRef(false);
 
   useEffect(() => {
     if (property.kind !== "select" && property.kind !== "multi_select" && property.kind !== "checkbox" && property.kind !== "relation") {
@@ -465,6 +467,10 @@ export function TagPropertyValueCell({
             : "text";
 
   const commitDraft = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     const trimmed = textDraft.trim();
     if (!trimmed) {
       if (value !== null && value !== undefined && value !== "") {
@@ -507,6 +513,10 @@ export function TagPropertyValueCell({
         onBlur={commitDraft}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
+            e.currentTarget.blur();
+          } else if (e.key === "Escape") {
+            cancelledRef.current = true;
+            setTextDraft(value === null || value === undefined ? "" : String(value));
             e.currentTarget.blur();
           }
         }}

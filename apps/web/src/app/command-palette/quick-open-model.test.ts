@@ -5,6 +5,7 @@ import {
   destinationFromSearchResult,
   filterLocalQuickOpenDestinations,
   filterQuickOpenDestinations,
+  matchSnippet,
   resolveQuickOpenAction,
   searchResultHref,
   splitHighlightSegments,
@@ -186,4 +187,19 @@ test("splitHighlightSegments splits case-insensitive matches safely including re
     { text: " (core) ", match: false },
     { text: "[v2]", match: true },
   ]);
+});
+
+test("a Note result is titled by the server title and explains a body-only match with its snippet", () => {
+  const note = result({
+    type: "note", noteId: "note-1", workspaceId: "ws-1", workspaceTitle: "Reading",
+    title: "Opening heading", excerpt: "…says nothing.\nThe zeppelin appears only here…",
+  });
+  const destination = destinationFromSearchResult(note);
+  assert.equal(destination.title, "Opening heading");
+  assert.equal(matchSnippet(destination, "zeppelin"), "…says nothing. The zeppelin appears only here…");
+  // The title already explains the hit, and an unrelated query has nothing to show.
+  assert.equal(matchSnippet(destination, "heading"), null);
+  assert.equal(matchSnippet(destination, "unrelated"), null);
+  assert.equal(matchSnippet(destination, "  "), null);
+  assert.equal(matchSnippet(destinationFromSearchResult(result()), "raft"), null);
 });

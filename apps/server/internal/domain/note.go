@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"math"
+	"unicode/utf8"
 )
 
 const (
@@ -115,8 +116,11 @@ type NoteListQuery struct {
 	Scope          string
 	SelectedNoteID string
 	Sort           string
-	Offset         int
-	Limit          int
+	// Filter narrows the list by created/updated day, title and tag properties,
+	// with the Tag Database rule semantics. Nil means no rule filter.
+	Filter *TagFilterGroup
+	Offset int
+	Limit  int
 }
 
 type NoteSummary struct {
@@ -203,9 +207,20 @@ type NoteHighlight struct {
 	TimestampSeconds float64             `json:"timestampSeconds"`
 	Quote            string              `json:"quote"`
 	CropAssetSrc     string              `json:"cropAssetSrc"`
-	Label            string              `json:"label"`
-	Excerpt          string              `json:"excerpt"`
-	CreatedAt        string              `json:"createdAt"`
+	SourceAssetID    string              `json:"sourceAssetId,omitempty"`
+	SourceSHA256     string              `json:"sourceSha256,omitempty"`
+	QuotePrefix      string              `json:"quotePrefix,omitempty"`
+	QuoteSuffix      string              `json:"quoteSuffix,omitempty"`
+	// SourceRevision is derived on read, never stored: "" (legacy, no revision pinned),
+	// "current", "changed" (asset bytes differ from the pinned sha256) or "missing".
+	SourceRevision string `json:"sourceRevision,omitempty"`
+	// SourceState is derived on read in the Highlights overview: "" (available),
+	// "trashed" (source card in Trash, restorable) or "missing" (source permanently
+	// deleted; only the highlight card with its excerpt and annotation remains).
+	SourceState string `json:"sourceState,omitempty"`
+	Label       string `json:"label"`
+	Excerpt     string `json:"excerpt"`
+	CreatedAt   string `json:"createdAt"`
 }
 
 type CreateNoteHighlightRequest struct {
@@ -217,7 +232,13 @@ type CreateNoteHighlightRequest struct {
 	Quote            string              `json:"quote,omitempty"`
 	Annotation       string              `json:"annotation,omitempty"`
 	CropAssetSrc     string              `json:"cropAssetSrc,omitempty"`
-	Document         json.RawMessage     `json:"document,omitempty"`
+	// SourceAssetID names the managed asset the anchor was made on; the server
+	// pins its current sha256 as the source revision. QuotePrefix/QuoteSuffix are
+	// bounded page-text context around Quote.
+	SourceAssetID string          `json:"sourceAssetId,omitempty"`
+	QuotePrefix   string          `json:"quotePrefix,omitempty"`
+	QuoteSuffix   string          `json:"quoteSuffix,omitempty"`
+	Document      json.RawMessage `json:"document,omitempty"`
 }
 
 type CreateNoteHighlightResult struct {
@@ -236,11 +257,21 @@ type HighlightSourceSummary struct {
 	MediaType      string `json:"mediaType"`
 	HighlightCount int    `json:"highlightCount"`
 	UpdatedAt      string `json:"updatedAt"`
+	// State is "" (available), "trashed" or "missing" (see NoteHighlight.SourceState).
+	State string `json:"state,omitempty"`
 }
 
 type HighlightsOverview struct {
 	Sources    []HighlightSourceSummary `json:"sources"`
 	Highlights []NoteHighlight          `json:"highlights"`
+}
+
+// MaxHighlightAnchorContextRunes bounds quote prefix/suffix stored with an anchor.
+const MaxHighlightAnchorContextRunes = 160
+
+// ValidHighlightAnchorContext reports whether value fits the bounded anchor context.
+func ValidHighlightAnchorContext(value string) bool {
+	return utf8.RuneCountInString(value) <= MaxHighlightAnchorContextRunes
 }
 
 func ValidNoteHighlightKind(kind string) bool {

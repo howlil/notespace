@@ -166,12 +166,6 @@ export const OrderedListStyle = Node.create<OrderedListStyleOptions>({
     };
   },
 
-  addKeyboardShortcuts() {
-    return {
-      "Mod-Shift-7": () => this.editor.commands.toggleOrderedList(),
-    };
-  },
-
   addInputRules() {
     return [
       wrappingInputRule({

@@ -18,6 +18,7 @@ import (
 const noteSearchMetaStampSQL = `(
 	n.updated_at
 	|| char(30) || COALESCE((SELECT tr.status || ':' || tr.updated_at || ':' || length(tr.segments_json) || ':' || substr(tr.segments_json, 1, 128) FROM note_transcripts tr WHERE tr.note_id=n.id), '')
+	|| char(30) || COALESCE((SELECT st.source_sha256 || ':' || st.updated_at || ':' || length(st.text) || ':' || (st.source_sha256 = COALESCE((SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=st.asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), '')) FROM note_source_texts st WHERE st.note_id=n.id), '')
 	|| char(30) || COALESCE((SELECT group_concat(t.id || ':' || t.updated_at || ':' || t.name, char(31) ORDER BY t.id ASC) FROM note_tags nt INNER JOIN tags t ON t.id=nt.tag_id WHERE nt.note_id=n.id), '')
 	|| char(30) || COALESCE((SELECT group_concat(cpv.property_id || ':' || tp.updated_at || ':' || cpv.updated_at || ':' || substr(cpv.value_json, 1, 128) || ':' || length(cpv.value_json), char(31) ORDER BY cpv.property_id ASC) FROM card_property_values cpv INNER JOIN tag_properties tp ON tp.id=cpv.property_id INNER JOIN note_tags nt ON nt.note_id=cpv.note_id AND nt.tag_id=tp.tag_id WHERE cpv.note_id=n.id), '')
 )`
@@ -141,7 +142,8 @@ WHERE workspace_search MATCH ? ORDER BY bm25(workspace_search) LIMIT 100`, match
 		}
 		if kind == "note" {
 			result.InstanceID = blockID
-			result.Excerpt = content
+			result.Title = noteTitle
+			result.Excerpt = searchSnippet(content, query, domain.MaxExcerptRunes)
 			if result.Excerpt == "" {
 				result.Excerpt = noteTitle
 			}
@@ -278,6 +280,10 @@ ORDER BY n.updated_at DESC, n.id ASC, CASE WHEN p.id IS NULL THEN 1 ELSE 0 END A
 
 	transcriptTextByNote, err := loadTranscriptSearchTextByNoteIDsTx(ctx, tx, staleNoteIDs)
 	if err != nil {
+		return err
+	}
+	// Extracted source (PDF) text searches like transcript text while it matches the asset bytes.
+	if err := mergeSourceSearchTextTx(ctx, tx, staleNoteIDs, transcriptTextByNote); err != nil {
 		return err
 	}
 	tagsByNote, err := loadTagsByNoteIDsTx(ctx, tx, staleNoteIDs)
@@ -621,10 +627,52 @@ WHERE m.workspace_id IS NULL OR m.version<>p.version OR m.parent_id<>COALESCE(p.
 	return syncCanvasNotesSearchTx(ctx, tx)
 }
 
-func safeFTSQuery(query string) string {
-	terms := strings.FieldsFunc(strings.TrimSpace(query), func(r rune) bool {
+func searchTerms(query string) []string {
+	return strings.FieldsFunc(strings.TrimSpace(query), func(r rune) bool {
 		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
+}
+
+// searchSnippet keeps a result payload bounded: short content is returned whole, longer content is cut to a
+// window of at most limit runes that starts shortly before the earliest query term (or at the start when no
+// term is found literally, e.g. a diacritic-folded match), with an ellipsis on every cut side.
+func searchSnippet(content, query string, limit int) string {
+	runes := []rune(content)
+	if len(runes) <= limit {
+		return content
+	}
+	folded := make([]rune, len(runes))
+	for i, r := range runes {
+		folded[i] = unicode.ToLower(r)
+	}
+	at := -1
+	for _, term := range searchTerms(query) {
+		needle := []rune(strings.ToLower(term))
+		for i := 0; i+len(needle) <= len(folded) && (at < 0 || i < at); i++ {
+			if string(folded[i:i+len(needle)]) == string(needle) {
+				at = i
+				break
+			}
+		}
+	}
+	begin := 0
+	if at > 0 {
+		begin = max(0, at-limit/4)
+	}
+	end := min(len(runes), begin+limit)
+	begin = max(0, end-limit)
+	out := strings.TrimSpace(string(runes[begin:end]))
+	if begin > 0 {
+		out = "…" + out
+	}
+	if end < len(runes) {
+		out += "…"
+	}
+	return out
+}
+
+func safeFTSQuery(query string) string {
+	terms := searchTerms(query)
 	parts := make([]string, 0, len(terms))
 	for _, term := range terms {
 		if term != "" {

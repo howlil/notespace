@@ -1,5 +1,4 @@
-import { ArrowUpRight, BookOpen, ChevronsDownUp, ChevronsUpDown, ExternalLink, MapPin, MoreHorizontal } from "lucide-react";
-import { IconButton } from "../../../../shared/ui";
+import { MapPin } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { notifyEntityEvent } from "../../../../platform/api/library-invalidation";
@@ -169,14 +168,6 @@ function NoteLabel({ document, zoom, lines }: { document: NoteDocument; zoom: nu
   return <p className={"m-0 px-3.5 py-2.5 font-semibold leading-tight text-ink " + clampClass} style={{ fontSize: noteCardLabelFontSize(zoom, lines === 1) }} data-note-label="">{label}</p>;
 }
 
-export type CanvasNoteCardFloatingActions = {
-  onToggleFold: () => void;
-  onOpenSidePanel?: () => void;
-  onOpenFullPage: () => void;
-  onDrawConnection: () => void;
-  onOpenMoreMenu: (point: { x: number; y: number }) => void;
-};
-
 export type CanvasNoteCardProps = {
   element: OrderedExcalidrawElement;
   reference: CanvasNoteReference;
@@ -191,7 +182,6 @@ export type CanvasNoteCardProps = {
   highlightBlockId?: string | null;
   tags?: readonly Tag[];
   properties?: readonly NotePropertyDisplay[];
-  cardActions?: CanvasNoteCardFloatingActions;
   onEditingChange: (elementId: string | null) => void;
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   readDocument: (noteId: string) => NoteDocument | undefined;
@@ -525,6 +515,9 @@ function CanvasInlinePdfReader({
       quote: item.quote,
       annotation: extractAnnotationFromHighlightSummary(item),
       cropAssetSrc: item.cropAssetSrc || undefined,
+      quotePrefix: item.quotePrefix || undefined,
+      quoteSuffix: item.quoteSuffix || undefined,
+      sourceRevision: item.sourceRevision || undefined,
       rects: item.kind === "text" ? item.rects : undefined,
       rect: item.kind === "area" ? item.rects[0] : undefined,
     })), [highlights]);
@@ -617,6 +610,9 @@ function CanvasInlinePdfReader({
               rects: input.rects,
               color: input.color,
               annotation: input.annotation,
+              sourceAssetId: input.sourceAssetId,
+              quotePrefix: input.quotePrefix,
+              quoteSuffix: input.quoteSuffix,
             });
             store.seed(created.note);
             lastOwnCreatedAtRef.current = Date.now();
@@ -651,6 +647,7 @@ function CanvasInlinePdfReader({
               color: input.color,
               cropAssetSrc: uploaded.src,
               annotation: input.annotation,
+              sourceAssetId: input.sourceAssetId,
             });
             store.seed(created.note);
             lastOwnCreatedAtRef.current = Date.now();
@@ -781,7 +778,6 @@ export function CanvasNoteCard({
   highlightBlockId,
   tags,
   properties,
-  cardActions,
   onEditingChange,
   onDocumentChange,
   readDocument,
@@ -954,65 +950,6 @@ export function CanvasNoteCard({
           aria-hidden="true"
         />
       )}
-      {selected && !editable && cardActions && (
-        <div
-          className="pointer-events-auto absolute -top-9 left-0 z-[var(--z-popover)] flex items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5 shadow-[var(--shadow-float)]"
-          style={{
-            transform: `scale(${1 / Math.max(0.5, viewport.zoom)})`,
-            transformOrigin: "bottom left",
-          }}
-          role="toolbar"
-          aria-label="Selected card actions"
-          onPointerDown={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <IconButton
-            size="sm"
-            aria-label={folded ? "Unfold card" : "Fold card"}
-            title={folded ? "Unfold (Ctrl+Alt+Enter)" : "Fold (Ctrl+Alt+Enter)"}
-            onClick={cardActions.onToggleFold}
-          >
-            {folded ? <ChevronsUpDown className="size-3.5" aria-hidden="true" /> : <ChevronsDownUp className="size-3.5" aria-hidden="true" />}
-          </IconButton>
-          {cardActions.onOpenSidePanel && (
-            <IconButton
-              size="sm"
-              aria-label="Add to side panel"
-              title="Open in Side Panel (Alt+Enter)"
-              onClick={cardActions.onOpenSidePanel}
-            >
-              <BookOpen className="size-3.5" aria-hidden="true" />
-            </IconButton>
-          )}
-          <IconButton
-            size="sm"
-            aria-label="Open in new tab"
-            title="Open full page (Ctrl+Shift+Enter)"
-            onClick={cardActions.onOpenFullPage}
-          >
-            <ExternalLink className="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton
-            size="sm"
-            aria-label="Draw connection"
-            title="Draw connection (C)"
-            onClick={cardActions.onDrawConnection}
-          >
-            <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </IconButton>
-          <IconButton
-            size="sm"
-            aria-label="More card actions"
-            title="More actions"
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              cardActions.onOpenMoreMenu({ x: rect.left, y: rect.bottom + 4 });
-            }}
-          >
-            <MoreHorizontal className="size-3.5" aria-hidden="true" />
-          </IconButton>
-        </div>
-      )}
       {saveState === "conflict" && (
         <div
           className="pointer-events-auto px-2 pt-2"
@@ -1062,7 +999,7 @@ export function CanvasNoteCard({
           }
           return (
             <div
-              className="no-scrollbar overflow-y-auto overscroll-contain [&_[data-notespace-block-editor]]:overscroll-contain"
+              className="no-scrollbar overflow-y-auto overscroll-contain px-3.5 py-2.5 [&_[data-notespace-block-editor]]:overscroll-contain"
               style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
               onWheel={(event) => event.stopPropagation()}
             >
@@ -1075,7 +1012,8 @@ export function CanvasNoteCard({
                 bodyMaxHeight={bodyMaxHeight}
                 onDocumentChange={(document) => onDocumentChange(note.id, document)}
                 readDocument={readDocument}
-                onResize={(height) => onAutoResize(element.id, height)}
+                // +20 = the wrapper's py-2.5, so the text keeps its breathing room instead of scrolling.
+                onResize={(height) => onAutoResize(element.id, height + 20)}
                 onError={onError}
                 onEscape={() => onEditingChange(null)}
               />

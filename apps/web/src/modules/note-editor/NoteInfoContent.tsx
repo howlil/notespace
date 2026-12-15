@@ -444,7 +444,7 @@ export function NoteInfoContent({
             </div>
 
             {state.info.placements.length === 0 ? (
-              <EmptyState compact message="Not placed in any workspace yet." />
+              <p className="m-0 px-1 text-xs text-muted">Not placed in any workspace yet.</p>
             ) : (
               <div className="grid gap-1">
                 {state.info.placements.map((placement) => {
@@ -493,7 +493,7 @@ export function NoteInfoContent({
             </div>
 
             {rawBacklinks.length === 0 ? (
-              <EmptyState compact message="No incoming backlinks yet" />
+              <p className="m-0 px-1 text-xs text-muted">No incoming backlinks yet</p>
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5">
@@ -641,7 +641,7 @@ export function NoteInfoContent({
             </div>
 
             {(state.info.outgoing ?? []).length === 0 ? (
-              <EmptyState compact message="No outgoing links yet" />
+              <p className="m-0 px-1 text-xs text-muted">No outgoing links yet</p>
             ) : (
               <div className="grid gap-1">
                 {(state.info.outgoing ?? []).map((ref, idx) => {

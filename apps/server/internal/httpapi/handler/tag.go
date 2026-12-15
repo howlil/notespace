@@ -123,6 +123,14 @@ func (h *Handler) GetTagDatabase(w http.ResponseWriter, r *http.Request) {
 		transport.Fail(w, err)
 		return
 	}
+	utcOffset, err := transport.ParseUTCOffsetMinutes(r)
+	if err != nil {
+		transport.Fail(w, domain.ErrTagInvalid)
+		return
+	}
+	if filterGroup != nil {
+		filterGroup.UTCOffsetMinutes = utcOffset
+	}
 	sortRules, err := domain.ParseTagSortRules(r.URL.Query().Get("sortJson"))
 	if err != nil {
 		transport.Fail(w, err)
@@ -140,6 +148,16 @@ func (h *Handler) GetTagDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	transport.SendJSON(w, http.StatusOK, db)
+}
+
+// ListTagProperties returns every Tag property, so the Card Library can offer property filters.
+func (h *Handler) ListTagProperties(w http.ResponseWriter, r *http.Request) {
+	props, err := h.deps.Library.ListAllTagProperties(r.Context())
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, map[string]any{"properties": props})
 }
 
 func (h *Handler) BatchPutCardPropertyValues(w http.ResponseWriter, r *http.Request) {

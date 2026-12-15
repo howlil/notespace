@@ -1,11 +1,124 @@
 import type {
   Tag,
   TagFilterGroup,
+  TagFilterOperator,
   TagFilterRule,
   TagProperty,
   TagPropertyKind,
   TagSortRule,
 } from "../../../platform/api/tag-api.ts";
+
+// ---------------------------------------------------------------------------
+// Filter rule vocabulary (shared by the Tag Database and the Card Library)
+// ---------------------------------------------------------------------------
+
+export type FilterOperatorOption = { value: TagFilterOperator; label: string };
+
+const NUMBER_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "=" },
+  { value: "is_not", label: "≠" },
+  { value: "gt", label: ">" },
+  { value: "lt", label: "<" },
+  { value: "is_empty", label: "Is empty" },
+  { value: "is_not_empty", label: "Is not empty" },
+];
+
+const CHECKBOX_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is_checked", label: "Is checked" },
+  { value: "is_unchecked", label: "Is unchecked" },
+];
+
+const SYSTEM_DATE_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "Is" },
+  { value: "lt", label: "Is before" },
+  { value: "gt", label: "Is after" },
+];
+
+const DATE_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  ...SYSTEM_DATE_OPERATORS,
+  { value: "is_empty", label: "Is empty" },
+  { value: "is_not_empty", label: "Is not empty" },
+];
+
+const SELECT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "Is" },
+  { value: "is_not", label: "Is not" },
+  { value: "is_empty", label: "Is empty" },
+  { value: "is_not_empty", label: "Is not empty" },
+];
+
+const MULTI_SELECT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "is", label: "Has" },
+  { value: "is_not", label: "Does not have" },
+  { value: "is_empty", label: "Is empty" },
+  { value: "is_not_empty", label: "Is not empty" },
+];
+
+const TEXT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
+  { value: "contains", label: "Contains" },
+  { value: "does_not_contain", label: "Does not contain" },
+  { value: "is", label: "Is" },
+  { value: "is_empty", label: "Is empty" },
+  { value: "is_not_empty", label: "Is not empty" },
+];
+
+/** Built-in fields every card has, besides Tag properties. */
+export const SYSTEM_FILTER_FIELDS: ReadonlyArray<{ field: string; label: string }> = [
+  { field: "title", label: "Title" },
+  { field: "created_at", label: "Created" },
+  { field: "updated_at", label: "Last edited" },
+];
+
+export function operatorsForField(
+  field: string,
+  propertiesById: ReadonlyMap<string, Pick<TagProperty, "kind">>,
+): ReadonlyArray<FilterOperatorOption> {
+  if (field === "title") return TEXT_OPERATORS;
+  if (field === "created_at" || field === "updated_at") return SYSTEM_DATE_OPERATORS;
+  switch (propertiesById.get(field)?.kind) {
+    case "number":
+      return NUMBER_OPERATORS;
+    case "checkbox":
+      return CHECKBOX_OPERATORS;
+    case "date":
+      return DATE_OPERATORS;
+    case "select":
+      return SELECT_OPERATORS;
+    case "multi_select":
+      return MULTI_SELECT_OPERATORS;
+    default:
+      return TEXT_OPERATORS;
+  }
+}
+
+export function operatorNeedsValue(operator: TagFilterOperator): boolean {
+  return (
+    operator !== "is_empty"
+    && operator !== "is_not_empty"
+    && operator !== "is_checked"
+    && operator !== "is_unchecked"
+  );
+}
+
+/** A rule counts once it can be evaluated: value-less operators always, others once a value is set. */
+export function isCompleteFilterRule(rule: TagFilterRule): boolean {
+  return !operatorNeedsValue(rule.operator) || (rule.value ?? "").trim() !== "";
+}
+
+function localDay(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Calendar day a date field falls on; created/updated timestamps use the viewer's local day. */
+function filterDay(text: string, kind: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (kind === "system_date") return localDay(trimmed);
+  return /^\d{4}-\d{2}-\d{2}/.test(trimmed) ? trimmed.slice(0, 10) : trimmed;
+}
 
 export const TAG_PROPERTY_KINDS: ReadonlyArray<{ kind: TagPropertyKind; label: string }> = [
   { kind: "text", label: "Text" },
@@ -107,6 +220,27 @@ function evaluateRule(
   const hay = text.trim().toLowerCase();
   const isEmpty = raw === null || raw === undefined || hay === "" || (Array.isArray(raw) && raw.length === 0);
 
+  if (kind === "system_date" || kind === "date") {
+    const day = filterDay(text, kind);
+    const want = (rule.value ?? "").trim().slice(0, 10);
+    switch (rule.operator) {
+      case "is":
+        return day !== "" && day === want;
+      case "is_not":
+        return day !== want;
+      case "gt":
+        return day !== "" && day > want;
+      case "lt":
+        return day !== "" && day < want;
+      default:
+        break;
+    }
+  }
+  if (kind === "multi_select" && (rule.operator === "is" || rule.operator === "is_not")) {
+    const has = Array.isArray(raw) && raw.some((item) => String(item) === (rule.value ?? ""));
+    return rule.operator === "is" ? has : !has;
+  }
+
   switch (rule.operator) {
     case "is_empty":
       return isEmpty;
@@ -205,7 +339,10 @@ export function serializeTagTableTsv(headers: readonly string[], rows: readonly 
 }
 
 export function serializeTagTableCsv(headers: readonly string[], rows: readonly (readonly string[])[]): string {
-  const escapeCsv = (v: string) => {
+  // A text cell that a spreadsheet would read as a formula is prefixed so it stays text; plain numbers are left alone.
+  const neutralize = (v: string) => (/^[=+\-@\t\r]/.test(v) && !Number.isFinite(Number(v)) ? `'${v}` : v);
+  const escapeCsv = (raw: string) => {
+    const v = neutralize(raw);
     if (/[",\r\n]/.test(v)) {
       return `"${v.replace(/"/g, '""')}"`;
     }

@@ -461,6 +461,16 @@ export function HighlightsPage({
                         />
                       )}
                       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        {item.sourceState === "missing" ? (
+                          <span
+                            data-testid="highlight-source-unavailable"
+                            title="The source was deleted. The excerpt and annotation are kept."
+                            className="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-muted"
+                          >
+                            <MapPin className="size-3 shrink-0" aria-hidden="true" />
+                            <span className="truncate">Source unavailable</span>
+                          </span>
+                        ) : (
                         <button
                           type="button"
                           onClick={() => {
@@ -478,6 +488,7 @@ export function HighlightsPage({
                         >
                           <MapPin className="size-3 shrink-0" aria-hidden="true" />
                           <span className="truncate">{sourceLabel}</span>
+                          {item.sourceState === "trashed" && <span className="shrink-0 text-warning">· in Trash</span>}
                           {item.page > 0 && <span className="shrink-0 text-muted">· p. {item.page}</span>}
                           {item.kind === "timestamp" && (
                             <span className="shrink-0 tabular-nums text-muted">
@@ -485,9 +496,10 @@ export function HighlightsPage({
                             </span>
                           )}
                         </button>
+                        )}
 
                         <div className="flex shrink-0 items-center gap-1">
-                          {updateHighlight && (
+                          {updateHighlight && item.sourceState !== "missing" && (
                             <div className="mr-1 flex items-center gap-1" role="group" aria-label="Highlight color">
                               {NOTE_HIGHLIGHT_TONES.map((tone) => {
                                 const toneSwatch = PDF_HIGHLIGHT_SWATCHES[tone];
@@ -543,7 +555,7 @@ export function HighlightsPage({
                             <ExternalLink className="size-3" aria-hidden="true" />
                             <span>Open</span>
                           </Button>
-                          {deleteHighlight && (
+                          {deleteHighlight && item.sourceState !== "missing" && (
                             <IconButton
                               type="button"
                               size="xs"

@@ -1,5 +1,12 @@
 export type CanvasNavMode = "trackpad" | "mouse";
+export type SubWhiteboardView = "list" | "preview";
 
+/**
+ * Display settings shared by every whiteboard and the Map (Heptabase v1.117.0: dotted grid,
+ * snap to grid and sub-whiteboard view apply to all whiteboards and the Map).
+ * `gridMode` / `objectsSnap` stay null until first chosen, so a board keeps its own saved
+ * setting once and then adopts the shared one.
+ */
 export type CanvasDisplayPrefs = {
   navMode: CanvasNavMode;
   minimapOpen: boolean;
@@ -7,6 +14,9 @@ export type CanvasDisplayPrefs = {
   dottedGrid: boolean;
   showTagsAndProperties: boolean;
   largeTextAtSmallZoom: boolean;
+  subWhiteboardView: SubWhiteboardView;
+  gridMode: boolean | null;
+  objectsSnap: boolean | null;
 };
 
 export const DEFAULT_CANVAS_DISPLAY_PREFS: CanvasDisplayPrefs = {
@@ -16,9 +26,26 @@ export const DEFAULT_CANVAS_DISPLAY_PREFS: CanvasDisplayPrefs = {
   dottedGrid: false,
   showTagsAndProperties: true,
   largeTextAtSmallZoom: false,
+  subWhiteboardView: "list",
+  gridMode: null,
+  objectsSnap: null,
 };
 
 const CANVAS_DISPLAY_PREFS_KEY = "notespace-canvas-display-prefs-v1";
+/** Map-only key used before the setting became shared; read once as a fallback. */
+const LEGACY_MAP_SUB_WHITEBOARD_VIEW_KEY = "notespace:map-sub-whiteboard-view";
+
+function legacySubWhiteboardView(): SubWhiteboardView {
+  try {
+    return localStorage.getItem(LEGACY_MAP_SUB_WHITEBOARD_VIEW_KEY) === "preview" ? "preview" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+function optionalBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
 
 export type SceneBounds = {
   minX: number;
@@ -43,7 +70,7 @@ export function loadCanvasDisplayPrefs(): CanvasDisplayPrefs {
   }
   try {
     const raw = localStorage.getItem(CANVAS_DISPLAY_PREFS_KEY);
-    if (!raw) return { ...DEFAULT_CANVAS_DISPLAY_PREFS };
+    if (!raw) return { ...DEFAULT_CANVAS_DISPLAY_PREFS, subWhiteboardView: legacySubWhiteboardView() };
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object") {
       return { ...DEFAULT_CANVAS_DISPLAY_PREFS };
@@ -66,6 +93,11 @@ export function loadCanvasDisplayPrefs(): CanvasDisplayPrefs {
       largeTextAtSmallZoom: typeof record.largeTextAtSmallZoom === "boolean"
         ? record.largeTextAtSmallZoom
         : DEFAULT_CANVAS_DISPLAY_PREFS.largeTextAtSmallZoom,
+      subWhiteboardView: record.subWhiteboardView === "preview" || record.subWhiteboardView === "list"
+        ? record.subWhiteboardView
+        : legacySubWhiteboardView(),
+      gridMode: optionalBoolean(record.gridMode),
+      objectsSnap: optionalBoolean(record.objectsSnap),
     };
   } catch {
     return { ...DEFAULT_CANVAS_DISPLAY_PREFS };

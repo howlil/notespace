@@ -10,6 +10,7 @@ import { registerDesktopFlush } from "../../../platform/runtime/durability-barri
 import { CanvasConflictRecovery } from "./CanvasConflictRecovery";
 import { createNoteInstance, deleteNote, deleteNoteInstance, updateNote } from "../../../platform/api/note-api";
 import type { SaveStatus } from "../model/autosave";
+import type { WorkspaceShortcutTileDetail } from "../../canvas";
 import {
   useCanvasNoteSnapshot,
   useSharedNoteStore,
@@ -37,6 +38,7 @@ export function useWorkspaceAuthoring({
   workspace,
   workspaceTitles,
   workspaceParents,
+  workspaceTileDetails,
   onWorkspaceCreated,
   focusNoteId,
   focusBlockId,
@@ -58,6 +60,7 @@ export function useWorkspaceAuthoring({
   workspace: Workspace;
   workspaceTitles?: ReadonlyMap<string, string>;
   workspaceParents?: ReadonlyMap<string, string | null>;
+  workspaceTileDetails?: ReadonlyMap<string, WorkspaceShortcutTileDetail>;
   onWorkspaceCreated?: (workspace: { id: string; title: string; parentId: string | null }) => void;
   focusNoteId?: string;
   focusBlockId?: string;
@@ -299,6 +302,7 @@ export function useWorkspaceAuthoring({
           workspaceId={workspace.id}
           workspaceTitles={workspaceTitles}
           workspaceParents={workspaceParents}
+          workspaceTileDetails={workspaceTileDetails}
           onWorkspaceCreated={onWorkspaceCreated}
           focusNoteId={focusNoteId}
           focusBlockId={focusBlockId}

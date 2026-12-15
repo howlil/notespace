@@ -1,5 +1,6 @@
 import { ArrowLeft, CalendarDays, ChevronRight, Hash, Highlighter, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AnyNoteDocument } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import type { NoteSummary } from "../../platform/api/note-api";
 import {
@@ -12,6 +13,7 @@ import {
   cn,
   type FloatingAnchorRect,
 } from "../../shared/ui";
+import { NoteReadView } from "./NoteReadView";
 
 export type NoteMentionAnchorRect = FloatingAnchorRect;
 
@@ -41,6 +43,8 @@ export type NoteMentionPopoverProps = {
   blocksLoading?: boolean;
   onDrillIntoNote?: (note: NoteSummary) => void;
   onLoadNoteBlocks?: (note: NoteSummary) => Promise<readonly NoteBlockCandidate[]>;
+  /** Heptabase shows the highlighted card beside the list; omit to keep the list-only popover. */
+  onLoadNotePreview?: (note: NoteSummary) => Promise<AnyNoteDocument | null>;
   onExitBlockDrill?: () => void;
   onSelectBlock?: (note: NoteSummary, block: NoteBlockCandidate, mode: NoteMentionMode) => void;
   mode?: NoteMentionMode;
@@ -100,6 +104,63 @@ function formatBlockTypeLabel(blockType?: string): string | null {
   return map[blockType] ?? blockType;
 }
 
+function HighlightedText({ text, query }: { text: string; query: string }) {
+  const needle = query.trim().toLowerCase();
+  const at = needle ? text.toLowerCase().indexOf(needle) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark className="rounded-sm bg-accent/15 px-px text-accent">{text.slice(at, at + needle.length)}</mark>
+      {text.slice(at + needle.length)}
+    </>
+  );
+}
+
+const PREVIEW_DELAY_MS = 120;
+
+function MentionPreviewPane({
+  note,
+  load,
+}: {
+  note: NoteSummary | null;
+  load: (note: NoteSummary) => Promise<AnyNoteDocument | null>;
+}) {
+  const [loaded, setLoaded] = useState<{ id: string; document: AnyNoteDocument } | null>(null);
+  const noteId = note?.id ?? null;
+
+  useEffect(() => {
+    if (!note) return undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void load(note)
+        .then((document) => {
+          if (!cancelled && document) setLoaded({ id: note.id, document });
+        })
+        .catch(() => undefined);
+    }, PREVIEW_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // Keyed on the id: the same card re-listed after a keystroke must not refetch.
+  }, [noteId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const document = loaded && loaded.id === noteId ? loaded.document : null;
+  return (
+    <aside
+      aria-label="Card preview"
+      className="relative hidden min-h-[220px] w-[240px] shrink-0 self-stretch border-l border-line/70 bg-canvas/60 min-[640px]:block"
+    >
+      {document ? (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden p-3 text-xs">
+          <NoteReadView document={document} noteId={noteId ?? undefined} className="text-xs" />
+        </div>
+      ) : null}
+    </aside>
+  );
+}
+
 export function NoteMentionPopover({
   open,
   anchorRect,
@@ -118,6 +179,7 @@ export function NoteMentionPopover({
   blocksLoading = false,
   onDrillIntoNote,
   onLoadNoteBlocks,
+  onLoadNotePreview,
   onExitBlockDrill,
   onSelectBlock,
   mode = "link",
@@ -288,21 +350,28 @@ export function NoteMentionPopover({
   itemRefs.current.clear();
   blockRefs.current.clear();
 
+  const showPreview = Boolean(onLoadNotePreview) && !activeDrilledNote;
+  const previewNote = showPreview && selectedIndex >= 0 && selectedIndex < orderedNotes.length
+    ? orderedNotes[selectedIndex] ?? null
+    : null;
+
   const effectiveBlockIndex =
     activeBlocks.length > 0 ? Math.min(blockIndex, activeBlocks.length - 1) : -1;
 
   return (
     <FloatingRectPortal
       rect={anchorRect}
-      width={320}
+      width={showPreview ? 560 : 320}
       height={300}
       placement="below"
       role="listbox"
       ariaLabel={activeDrilledNote ? "Link to block" : "Link to Note, Highlight, Canvas, or Date"}
       onMouseDown={(event) => event.preventDefault()}
       dataAttr={{ "data-note-mention-popover": "" }}
-      className="w-[320px] max-h-[300px] overflow-y-auto overscroll-contain no-scrollbar"
+      className={cn("max-h-[300px] overflow-y-auto overscroll-contain no-scrollbar", showPreview ? "w-[560px]" : "w-[320px]")}
     >
+      <div className={showPreview ? "flex items-stretch" : undefined}>
+      <div className={showPreview ? "w-[320px] shrink-0" : undefined}>
       <div className="flex items-center justify-between gap-2 px-2 py-1 text-2xs font-medium text-muted">
         {activeDrilledNote ? (
           <button
@@ -314,9 +383,7 @@ export function NoteMentionPopover({
             <span className="truncate text-ink">{activeDrilledNote.label.trim() || "Untitled note"}</span>
           </button>
         ) : (
-          <span className="truncate">
-            {trimmedQuery ? `“${trimmedQuery}”` : triggerKind === "wikilink" ? "Link note or block" : "Mention or embed"}
-          </span>
+          <span />
         )}
         {onModeChange ? (
           <div
@@ -410,11 +477,9 @@ export function NoteMentionPopover({
       ) : (
         <div className="space-y-1">
           {cardNotes.length > 0 && (
-            <MenuSection label="Notes">
+            <MenuSection label="Cards">
               {cardNotes.map((note, index) => {
                 const title = note.label.trim() || "Untitled note";
-                const excerpt = note.excerpt?.trim() || "";
-                const showExcerpt = excerpt.length > 0 && excerpt !== title;
                 const isSelected = index === selectedIndex;
                 return (
                   <div
@@ -439,23 +504,13 @@ export function NoteMentionPopover({
                     >
                       <span className="flex min-w-0 flex-1 items-start gap-1.5">
                         <CardEntityIcon size={12} className="mt-0.5 shrink-0 text-muted" />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-medium">{title}</span>
-                          {showExcerpt && (
-                            <span className="block truncate text-2xs text-muted">{excerpt}</span>
-                          )}
+                        <span className="line-clamp-2 min-w-0 flex-1 text-xs" title={note.excerpt?.trim() || undefined}>
+                          <HighlightedText text={title} query={trimmedQuery} />
                         </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1">
-                        {note.tags && note.tags.length > 0 && (
-                          <Badge variant="neutral" className="max-w-[72px] truncate">
-                            #{note.tags[0].name}
-                          </Badge>
-                        )}
                       </span>
                     </button>
 
-                    {canDrillBlocks && (
+                    {canDrillBlocks && isSelected && (
                       <button
                         type="button"
                         aria-label={`Browse blocks in ${title}`}
@@ -600,7 +655,7 @@ export function NoteMentionPopover({
               >
                 <Plus size={12} className="shrink-0 text-accent" aria-hidden="true" />
                 <span className="truncate text-xs font-medium">
-                  {creating ? `Creating “${trimmedQuery}”…` : `Create new note “${trimmedQuery}”`}
+                  {creating ? `Creating “${trimmedQuery}”…` : `Create new card “${trimmedQuery}”`}
                 </span>
               </button>
             </div>
@@ -628,6 +683,11 @@ export function NoteMentionPopover({
           )}
         </div>
       )}
+      </div>
+      {showPreview && onLoadNotePreview ? (
+        <MentionPreviewPane note={previewNote} load={onLoadNotePreview} />
+      ) : null}
+      </div>
     </FloatingRectPortal>
   );
 }

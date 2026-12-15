@@ -10,6 +10,8 @@ import {
   computeUpdatedCardOrder,
   evaluateTagFilter,
   formatPropertyDisplayValue,
+  isCompleteFilterRule,
+  operatorsForField,
   groupCardsByKanbanColumn,
   isValidTagParent,
   kanbanColumnIdsForValue,
@@ -128,6 +130,14 @@ test("sortTagCards sorts numerically and multi-level cleanly", () => {
   assert.deepEqual(sorted.map((c) => c.id), ["n3", "n2", "n1"]);
 });
 
+test("CSV keeps formula-like text from being executed by a spreadsheet and leaves numbers alone", () => {
+  const csv = serializeTagTableCsv(["Title", "Pages"], [["=HYPERLINK(\"http://x\")", "-5"], ["+1 555 0100", "@SUM(A1)"], ["-note", "3.5"]]);
+  assert.equal(
+    csv,
+    "﻿Title,Pages\r\n\"'=HYPERLINK(\"\"http://x\"\")\",-5\r\n'+1 555 0100,'@SUM(A1)\r\n'-note,3.5",
+  );
+});
+
 test("formatPropertyDisplayValue and CSV/TSV/Excel XML serializers escape safely", () => {
   assert.equal(formatPropertyDisplayValue(PROPS[0], "todo"), "To Read");
   const csv = serializeTagTableCsv(["Title", "Notes"], [['Paper "A"', "Line 1, Line 2"]]);
@@ -229,4 +239,39 @@ test("card order helpers apply, update immutably and move", () => {
   assert.deepEqual(moveCardInOrder(["a", "b", "c"], "c", "a"), ["c", "a", "b"]);
   assert.deepEqual(moveCardInOrder(["a", "b", "c"], "a"), ["b", "c", "a"]);
   assert.deepEqual(moveCardInOrder(["a", "b"], "z", "b"), ["a", "z", "b"]);
+});
+
+test("date rules compare calendar days and multi-select rules compare option ids", () => {
+  const props = new Map<string, TagProperty>([
+    ["p-due", { id: "p-due", tagId: "t-1", name: "Due", kind: "date", options: [], sortOrder: 0, createdAt: "", updatedAt: "" }],
+    ["p-labels", {
+      id: "p-labels",
+      tagId: "t-1",
+      name: "Labels",
+      kind: "multi_select",
+      options: [{ id: "o-a", label: "Alpha", color: "blue" }, { id: "o-b", label: "Beta", color: "green" }],
+      sortOrder: 1,
+      createdAt: "",
+      updatedAt: "",
+    }],
+  ]);
+  // Midday local time stays on the same local calendar day in every timezone.
+  const created = new Date(2026, 0, 15, 12, 0, 0).toISOString();
+  const card = { id: "c", label: "Card", createdAt: created, updatedAt: created };
+  const vals = new Map<string, unknown>([["p-due", "2026-03-10"], ["p-labels", ["o-b"]]]);
+  const match = (field: string, operator: "is" | "is_not" | "gt" | "lt" | "contains", value: string) =>
+    evaluateTagFilter(card, vals, props, { conjunction: "and", rules: [{ id: "r", field, operator, value }] });
+
+  assert.equal(match("created_at", "is", "2026-01-15"), true);
+  assert.equal(match("created_at", "gt", "2026-01-15"), false);
+  assert.equal(match("created_at", "lt", "2026-01-16"), true);
+  assert.equal(match("p-due", "is", "2026-03-10"), true);
+  assert.equal(match("p-due", "gt", "2026-03-10"), false);
+  assert.equal(match("p-labels", "is", "o-b"), true);
+  assert.equal(match("p-labels", "is_not", "o-a"), true);
+  assert.equal(match("p-labels", "contains", "bet"), true);
+
+  assert.deepEqual(operatorsForField("created_at", props).map((op) => op.value), ["is", "lt", "gt"]);
+  assert.equal(isCompleteFilterRule({ id: "r", field: "created_at", operator: "is", value: "" }), false);
+  assert.equal(isCompleteFilterRule({ id: "r", field: "p-due", operator: "is_empty" }), true);
 });

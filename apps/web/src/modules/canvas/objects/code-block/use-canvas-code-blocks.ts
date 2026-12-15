@@ -17,6 +17,7 @@ import {
   codeBlockMinimumHeight,
 } from "./model/canvas-code-block-layout";
 import { useCodeRunner } from "./execution/use-code-runner";
+import { followConnections } from "../connection/follow-connections";
 import { canPreviewHtml } from "./preview/can-preview-html";
 import type { CanvasContextMenuCodeProps } from "./CodeBlockContextMenu";
 import type { CanvasRuntimeActionName } from "../../selection/CanvasSelectionActions";
@@ -109,9 +110,10 @@ export function useCanvasCodeBlocks({
     const block = current ? readCanvasCodeBlock(current) : null;
     if (!current || !block || block.heightMode !== "auto" || !codeBlockHeightChanged(current.height, targetHeight)) return;
     expectedAutoFitHeightRef.current.set(elementId, targetHeight);
-    const elements = value.getSceneElementsIncludingDeleted().map((element) => (
+    const before = value.getSceneElementsIncludingDeleted();
+    const elements = followConnections(before, before.map((element) => (
       element.id === elementId ? newElementWith(element, { height: targetHeight }) : element
-    )) as OrderedExcalidrawElement[];
+    )) as OrderedExcalidrawElement[]);
     value.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
   }, [apiRef, expectedAutoFitHeightRef]);
 

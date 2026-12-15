@@ -20,12 +20,13 @@ Notespace is a self-hosted, compact spatial knowledge workspace. Make finding a 
 - **Welcome, empty library:** only when the authoritative library has zero Workspaces, show a centered UIarc-inspired outline folder/Canvas illustration, “No workspaces yet”, brief next-step copy, one primary **Create Workspace** action and secondary **Restore backup**. Keep the illustration decorative, static and token-colored; no sample knowledge-map content or gallery tabs. Never treat loading, errors or an empty category as an empty library.
 - **Welcome, existing library:** show the Notespace paper-stack Workspace cards, compact continue/resume entry, library search and creation actions. No second dashboard, stats, activity feed or redundant navigation.
 - **Workspace & Canvas Chrome:** full-bleed Excalidraw Canvas with floating left tool rail, Diagram palette, and native Notespace SVG geometry. Single upper-right borderless ghost **More canvas actions (`⋯`)** (`Canvas options`) owns View/Display (`Grid`, `Dotted grid`, `Object snapping`, `Full title for folded cards`, `Minimap`, `Focus mode`), Navigation mode (`Trackpad`/`Mouse`), Background, File & export, and Reset. Bottom-right keeps only a compact flat Zoom Pill (`-`, `100%` reset, `+`, `Fit`). Explorer is optional and can be toggled without leaving the selected Workspace.
-- **Canonical Card Surfaces:** Notespace supports exactly **three canonical Card surfaces**:
+- **Canonical Card Surfaces:** Notespace supports exactly **four canonical Card surfaces** (Heptabase parity):
   1. **Inline Canvas Card** — edited directly on Canvas (single-click select, double-click edit, Markdown source with live styling, scene-owned geometry + shared Note identity; removing an instance does not delete its Note);
   2. **Right Side Panel (`Side Cards`)** — opened directly from Right Dock `Cards` or Canvas;
-  3. **Full-Page Card (`/cards/$noteId`)** — dedicated expanded Card editor tab.
-  Do not add Card Popup Modal (`?card=` removed), Focus Modal, Info Modal, Quick Preview modal, or Note Picker modal overlays.
-- **Removed from navigation:** Card Popup Modal (`?card=`), redundant Focus Modal, Info Modal, Quick Preview modal, Note Picker modal, Split View, Activity indicators/dock, and unconfirmed inline Trash/destructive delete in `/cards` or `/highlights`.
+  3. **Full-Page Card (`/cards/$noteId`)** — dedicated expanded Card editor tab;
+  4. **Card Popup** — one card edited over the current page, opened by `Enter` on a single Card Library selection, `Ctrl/Cmd+N` and `+ Card`. No URL carries it. `Esc`/scrim closes, `Ctrl/Cmd+Enter` opens it as a tab, `Alt+Enter` moves it to Side Cards, `Ctrl/Cmd+Shift+Enter` adds it to the open whiteboard. It layers on `--z-card-popup` (below popovers) so the card's own menus stay above it, with a flat `bg-black/30` scrim and `rounded-xl` panel.
+  Do not add Focus Modal, Info Modal, Quick Preview modal, or Note Picker modal overlays.
+- **Removed from navigation:** the old `?card=` popup URL, redundant Focus Modal, Info Modal, Quick Preview modal, Note Picker modal, Split View, Activity indicators/dock, and unconfirmed inline Trash/destructive delete in `/cards` or `/highlights`.
 - **Global utilities & Trash:** Quick Open (`Ctrl/Cmd+K` or `Ctrl/Cmd+O`), Settings, backup export/restore, confirmations, and Canvas conflict recovery remain reachable in all states. **Single Trash owner:** `Settings → Data & backup` owns Trash restore and permanent deletion; inline Trash/delete actions in `/cards`, `/highlights`, and `/tags` require explicit `ConfirmDialog` confirmation.
 - **Desktop:** frameless adaptive window controls overlay the single shell without a top bar (macOS stationary traffic lights top-left; Windows borderless `─ □ ×` top-right plus a 10px top drag strip). Avoid extra Workspace rail or duplicate branding; browser and Tauri share product behavior.
 - **Compatibility:** old links to a Workspace remain valid; legacy `?note=...` and `?block=...` query state is ignored. Existing local pane-layout preferences may be ignored, never treated as authored data or destructively migrated. Preserve historical Activity/Task/Milestone records while rejecting pre-Canvas-only Note backups.
@@ -222,6 +223,7 @@ Overlay z-index strata are semantic CSS variables in `globals.css` consumed via 
 --z-shell-overlay → 40
 --z-desktop-chrome → 55
 --z-canvas-chrome → 60
+--z-card-popup    → 65
 --z-popover       → 70
 --z-context-menu  → 80
 --z-dialog-overlay → 90

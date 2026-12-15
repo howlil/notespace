@@ -10,7 +10,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -145,6 +144,10 @@ export type BlockNoteEditorProps = {
   fullWidth?: boolean;
   autoFocus?: boolean;
   readOnly?: boolean;
+  /** Narrow surfaces (Side Cards): only the drag grip, hugging the left edge instead of the full "+ grip" gutter. */
+  compactGutter?: boolean;
+  /** Card editors: the first top-level paragraph is styled as the card title automatically. */
+  firstLineTitle?: boolean;
   placeholder?: string;
   activationPoint?: NoteActivationPoint | null;
   bodyMaxHeight?: number;
@@ -230,6 +233,8 @@ type TableToolbarState = {
 
 const HIGHLIGHT_TONE_SET: ReadonlySet<string> = new Set(NOTE_HIGHLIGHT_TONES);
 const TEXT_COLOR_TONE_SET: ReadonlySet<string> = new Set(NOTE_TEXT_COLOR_TONES);
+/** Matches `.notespace-block-gutter button` size in workspace-authoring.css. */
+const GUTTER_BUTTON_SIZE = 20;
 
 function isPresetHighlightTone(value: unknown): value is NoteHighlightTone {
   return typeof value === "string" && HIGHLIGHT_TONE_SET.has(value);
@@ -662,6 +667,8 @@ export function BlockNoteEditor({
   fullWidth = false,
   autoFocus = true,
   readOnly = false,
+  compactGutter = false,
+  firstLineTitle = false,
   placeholder,
   activationPoint = null,
   bodyMaxHeight,
@@ -690,6 +697,9 @@ export function BlockNoteEditor({
   const containerRef = useRef<HTMLDivElement>(null);
   const contentWrapperRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+  // Enter inside an open slash/mention popup must run before ProseMirror's keymap splits the block.
+  const popupEnterHandlerRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
+  const pmPopupHandledEventRef = useRef<Event | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
@@ -1098,6 +1108,10 @@ export function BlockNoteEditor({
       attributes: {
         class: "notespace-prose-editor outline-none",
       },
+      handleKeyDown: (view, event) => {
+        if (event.key !== "Enter" || view.composing || event.isComposing) return false;
+        return popupEnterHandlerRef.current?.(event) ?? false;
+      },
       handleClick: (view, _pos, event) => {
         const target = event.target as HTMLElement | null;
         const anchor = target?.closest("a.notespace-note-link") as HTMLAnchorElement | null;
@@ -1272,9 +1286,11 @@ export function BlockNoteEditor({
   useEffect(() => {
     if (!editor || readOnly || didInitialFocusRef.current) return;
     if (!autoFocus && !activationPoint) return;
-    didInitialFocusRef.current = true;
     const frame = requestAnimationFrame(() => {
       if (editor.isDestroyed) return;
+      // Mark done only when focus actually runs: a dependency change within the
+      // mount frame cancels this frame, and the re-run must schedule it again.
+      didInitialFocusRef.current = true;
       if (activationPoint) {
         const hit = editor.view.posAtCoords({
           left: activationPoint.clientX,
@@ -1945,13 +1961,24 @@ export function BlockNoteEditor({
   );
 
   const handleLoadNoteBlocks = useCallback(async (note: NoteSummary): Promise<readonly NoteBlockCandidate[]> => {
-    const cached = latestPropsRef.current.readDocument(note.id) ?? getSharedNoteStore().readDocument(note.id);
+    // Several surfaces' readDocument ignore the id and return their own card, so only trust it for this editor's note.
+    const own = note.id === latestPropsRef.current.noteId ? latestPropsRef.current.readDocument(note.id) : undefined;
+    const cached = own ?? getSharedNoteStore().readDocument(note.id);
     if (cached) {
       return collectBlockCandidatesFromDoc(ensureNoteDocument(cached));
     }
     const loaded = await getNote(note.id);
     getSharedNoteStore().seed(loaded);
     return collectBlockCandidatesFromDoc(ensureNoteDocument(loaded.document));
+  }, []);
+
+  const handleLoadNotePreview = useCallback(async (note: NoteSummary): Promise<AnyNoteDocument | null> => {
+    // Not props.readDocument: surfaces like CardDetailView return their own card whatever id is asked.
+    const cached = getSharedNoteStore().readDocument(note.id);
+    if (cached) return cached;
+    const loaded = await getNote(note.id);
+    getSharedNoteStore().seed(loaded);
+    return loaded.document;
   }, []);
 
   // Create Note from Selection (Domain G5 — atomic with rollback on failure)
@@ -2145,7 +2172,10 @@ export function BlockNoteEditor({
     if (!hit) return;
 
     const containerRect = container.getBoundingClientRect();
-    const top = Math.max(0, Math.round(hit.rect.top - containerRect.top));
+    // Center the 20px gutter buttons on the first line box, not the block's top edge
+    const blockStyle = window.getComputedStyle(hit.element);
+    const lineHeight = Number.parseFloat(blockStyle.lineHeight) || Number.parseFloat(blockStyle.fontSize) * 1.5 || 24;
+    const top = Math.max(0, Math.round(hit.rect.top - containerRect.top + (lineHeight - GUTTER_BUTTON_SIZE) / 2));
     setHoveredBlock((prev) =>
       prev && prev.blockId === hit.blockId && Math.abs(prev.top - top) <= 1
         ? prev
@@ -2427,7 +2457,7 @@ export function BlockNoteEditor({
 
   // Editor container keyboard shortcuts & Escape priority chain
   const handleContainerKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    (event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault" | "stopPropagation">) => {
       const ed = editorRef.current;
       if (!ed) return;
       if (ed.view.composing) return;
@@ -2699,6 +2729,16 @@ export function BlockNoteEditor({
     ],
   );
 
+  useEffect(() => {
+    popupEnterHandlerRef.current = (event) => {
+      if (!slashState && !mentionState) return false;
+      handleContainerKeyDown(event);
+      if (!event.defaultPrevented) return false;
+      pmPopupHandledEventRef.current = event;
+      return true;
+    };
+  });
+
   // Gutter menu derived state
   const gutterMenuMeta = useMemo(() => {
     if (!gutterMenu || !editor) {
@@ -2748,9 +2788,13 @@ export function BlockNoteEditor({
       data-note-id={noteId}
       onPointerMove={handleContainerPointerMove}
       onPointerLeave={handleContainerPointerLeave}
-      onKeyDown={handleContainerKeyDown}
+      onKeyDown={(event) => {
+        if (event.nativeEvent === pmPopupHandledEventRef.current) return;
+        handleContainerKeyDown(event);
+      }}
       className={cn(
         "notespace-block-editor relative w-full",
+        firstLineTitle && "notespace-first-line-title",
         fullWidth && "max-w-none",
         fillContainer && "flex flex-1 flex-col",
       )}
@@ -2824,8 +2868,9 @@ export function BlockNoteEditor({
           data-active="true"
           data-visible="true"
           className="notespace-block-gutter -left-10"
-          style={{ top: hoveredBlock.top }}
+          style={compactGutter ? { top: hoveredBlock.top, left: "-1.25rem" } : { top: hoveredBlock.top }}
         >
+          {!compactGutter && (
           <button
             type="button"
             aria-label="Add block below"
@@ -2839,6 +2884,7 @@ export function BlockNoteEditor({
           >
             <Plus size={13} aria-hidden="true" />
           </button>
+          )}
           <button
             type="button"
             aria-label="Drag to move or click for block menu"
@@ -2978,6 +3024,7 @@ export function BlockNoteEditor({
         onSelectWorkspace={handleSelectMentionWorkspace}
         onSelectDate={(dateStr) => handleSelectDate(dateStr, "mention")}
         onLoadNoteBlocks={handleLoadNoteBlocks}
+        onLoadNotePreview={handleLoadNotePreview}
         onDrillIntoNote={(note) => setMentionDrilledNote(note)}
         onExitBlockDrill={() => setMentionDrilledNote(null)}
         onSelectBlock={handleSelectMentionBlock}

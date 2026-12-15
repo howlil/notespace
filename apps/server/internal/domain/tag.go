@@ -128,6 +128,9 @@ type TagFilterRule struct {
 type TagFilterGroup struct {
 	Conjunction string          `json:"conjunction"`
 	Rules       []TagFilterRule `json:"rules"`
+	// UTCOffsetMinutes places created/updated timestamps on the viewer's calendar day
+	// for date comparisons. It comes from the request, never from a stored view.
+	UTCOffsetMinutes int `json:"-"`
 }
 
 type TagSortRule struct {

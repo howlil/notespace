@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Copy, LayoutGrid, List, Plus, Tag as T
 import { emptyNoteDocument, noteFirstLine, type NoteDocument, type NoteKind } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import {
+  CardFilterMenu,
   NoteCardPreview,
   ensureNoteDocument,
   formatSourceMediaMarkdown,
@@ -40,8 +41,10 @@ import {
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
 import { openAppSettings } from "../shell/app-shell-store";
+import { openCardPopup } from "../shell/card-popup-store";
 import { openBackgroundTab, pruneDeletedCard } from "../shell/browser-nav-store";
-import { pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
+import { openNoteInSideCards, pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
+import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
 const PLACED_OPTIONS: ReadonlyArray<{ value: NotePlacedFilter; label: string }> = [
@@ -130,7 +133,7 @@ export function CardsPage({
     pageSize: 40,
   });
   const [layout, setLayout] = useState<"grid" | "list">("grid");
-  const [placingNote, setPlacingNote] = useState<NoteSummary | null>(null);
+  const [placingNotes, setPlacingNotes] = useState<readonly NoteSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [availableTags, setAvailableTags] = useState<Tag[]>([]);
   const [creatingCard, setCreatingCard] = useState(false);
@@ -203,7 +206,9 @@ export function CardsPage({
     try {
       const created = await createCard(emptyNoteDocument());
       noteStore.seed(created);
-      void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
+      // Like Heptabase's new card: edit it in the popup and stay in the library.
+      openCardPopup(created.id);
+      collection.refresh();
     } catch (error) {
       showToast({
         kind: "error",
@@ -212,7 +217,7 @@ export function CardsPage({
     } finally {
       setCreatingCard(false);
     }
-  }, [createCard, creatingCard, navigate, noteStore, showToast]);
+  }, [collection, createCard, creatingCard, noteStore, showToast]);
 
   const handleImportMarkdownFiles = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -408,6 +413,82 @@ export function CardsPage({
     }
   }, [batchTrashCards, bulkBusy, collection, selectedNotes, showToast, trashCard]);
 
+  // Heptabase Card Library keyboard model: shortcuts act on the selected cards, in on-screen order.
+  const selectionKeysRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  selectionKeysRef.current = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || hasActiveOverlay() || isTextInputTarget(event.target)) return;
+    const selection = displayNotes.filter((note) => selectedIds.has(note.id));
+    if (selection.length === 0) return;
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.toLowerCase();
+    const consume = () => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const single = (action: string) => {
+      if (selection.length === 1) return selection[0]!;
+      showToast({ kind: "info", message: `Select one card to ${action}.` });
+      return null;
+    };
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      if (!mod && !event.altKey) {
+        consume();
+        const note = single("open it");
+        if (note) openCardPopup(note.id);
+      } else if (mod && !event.altKey) {
+        consume();
+        const [first, ...rest] = selection;
+        // The first card opens as the tab; the others wait in its side panel, first on top.
+        for (const note of [...rest].reverse()) openNoteInSideCards(note.id, { focusDock: true });
+        void navigate({ to: "/cards/$noteId", params: { noteId: first!.id } });
+      } else if (event.altKey && !mod) {
+        consume();
+        for (const note of [...selection].reverse()) openNoteInSideCards(note.id, { focusDock: true });
+      }
+      return;
+    }
+    if (mod && !event.altKey && !event.shiftKey && (event.key === "Backspace" || event.key === "Delete")) {
+      consume();
+      setConfirmBulkTrashOpen(true);
+      return;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === "m") {
+      consume();
+      setPlacingNotes(selection);
+      return;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === "t") {
+      consume();
+      if (!batchUpdateCardTags || availableTags.length === 0) {
+        showToast({ kind: "info", message: "No tags yet. Create one in Tags first." });
+      } else {
+        setTagMenuOpen(true);
+      }
+      return;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === "l") {
+      consume();
+      const note = single("copy its link");
+      if (!note) return;
+      void navigator.clipboard?.writeText(`${window.location.origin}/cards/${encodeURIComponent(note.id)}`)
+        .then(() => showToast({ kind: "success", message: "Card link copied." }))
+        .catch(() => showToast({ kind: "error", message: "Could not copy link." }));
+      return;
+    }
+    if (event.altKey && event.shiftKey && !mod && (key === "i" || event.code === "KeyI")) {
+      consume();
+      const note = single("show its info");
+      if (note) openNoteInSideCards(note.id, { focusDock: true, expandInfo: true });
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => selectionKeysRef.current(event);
+    // Capture phase so a card selection wins over the shell's Ctrl/Cmd+T (new tab) and Alt+Shift+I.
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
   const renderCard = (note: NoteSummary, cardLayout: "grid" | "list") => {
     const checked = selectedIds.has(note.id);
     return (
@@ -426,10 +507,11 @@ export function CardsPage({
             selected={checked}
             placeLabel="Place"
             onSelect={(item) => void navigate({ to: "/cards/$noteId", params: { noteId: item.id } })}
+            onToggleSelection={(item) => toggleSelected(item.id)}
             onOpenNewTab={handleOpenNewTab}
             onCopyMarkdown={(item) => void handleCopyMarkdown(item)}
             onDuplicate={duplicateCard ? (item) => void duplicateCards([item]) : undefined}
-            onPlace={(item) => setPlacingNote(item)}
+            onPlace={(item) => setPlacingNotes([item])}
             onTrash={(item) => setTrashingNote(item)}
           />
         </div>
@@ -552,6 +634,7 @@ export function CardsPage({
     || collection.placed !== "all"
     || collection.kind !== "all"
     || collection.tagIds.length > 0
+    || collection.activeRuleCount > 0
     || Boolean(selectedWorkspaceId);
 
   return (
@@ -709,6 +792,13 @@ export function CardsPage({
                     })}
                   </div>
                 )}
+                <CardFilterMenu
+                  value={collection.ruleFilter}
+                  onChange={collection.setRuleFilter}
+                  activeCount={collection.activeRuleCount}
+                  filteredTagIds={collection.tagIds}
+                  tags={availableTags}
+                />
                 {hasActiveFilters && (
                   <Button type="button" size="xs" variant="ghost" onClick={handleClearFilters}>
                     Reset
@@ -889,7 +979,7 @@ export function CardsPage({
                 title={hasActiveFilters ? "No cards match your filters" : "No cards yet"}
                 message={
                   hasActiveFilters
-                    ? "Try clearing your search or placement filter."
+                    ? "Try clearing your search or filters."
                     : "Create your first card using + Card above, or inside any workspace."
                 }
                 action={hasActiveFilters ? (
@@ -1065,9 +1155,9 @@ export function CardsPage({
       </Dialog>
 
       <PlaceCardInWorkspaceDialog
-        note={placingNote ? { id: placingNote.id, title: placingNote.label } : null}
+        notes={placingNotes.map((item) => ({ id: item.id, title: item.label }))}
         loadWorkspaces={loadWorkspaces}
-        onClose={() => setPlacingNote(null)}
+        onClose={() => setPlacingNotes([])}
       />
 
       <ConfirmDialog

@@ -98,6 +98,10 @@ func (s *Store) snapshotLibrary(ctx context.Context, hydrateAssets bool) (domain
 		if err != nil {
 			return err
 		}
+		noteSourceTexts, err := snapshotNoteSourceTextsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
 		tagProps, cardPropVals, tagViews, err := snapshotTagDatabaseTx(ctx, tx)
 		if err != nil {
 			return err
@@ -166,6 +170,7 @@ func (s *Store) snapshotLibrary(ctx context.Context, hydrateAssets bool) (domain
 			NoteTags:           noteTags,
 			NoteHighlights:     noteHighlights,
 			NoteTranscripts:    noteTranscripts,
+			NoteSourceTexts:    noteSourceTexts,
 			TagProperties:      tagProps,
 			CardPropertyValues: cardPropVals,
 			TagViews:           tagViews,
@@ -209,6 +214,7 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 			`DELETE FROM canvas_note_create_requests`,
 			`DELETE FROM canvas_note_instances`,
 			`DELETE FROM note_transcripts`,
+			`DELETE FROM note_source_texts`,
 			`DELETE FROM note_highlights`,
 			`DELETE FROM note_revisions`,
 			`DELETE FROM journal_entries`,
@@ -240,6 +246,9 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 			return err
 		}
 		if err := restoreNoteTranscriptsTx(ctx, tx, value.NoteTranscripts); err != nil {
+			return err
+		}
+		if err := restoreNoteSourceTextsTx(ctx, tx, value.NoteSourceTexts); err != nil {
 			return err
 		}
 		if err := restoreTagDatabaseTx(ctx, tx, value.TagProperties, value.CardPropertyValues, value.TagViews); err != nil {

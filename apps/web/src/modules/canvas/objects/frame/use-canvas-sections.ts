@@ -6,6 +6,7 @@ import { useCallback, type RefObject } from "react";
 import { notePlacement } from "../../../../entities/note";
 import { withCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
 import { codeOverlayElements } from "../../core/canvas-scene-state";
+import { followConnections } from "../connection/follow-connections";
 import { isFrameElement } from "./canvas-frame-style";
 import {
   computeAutoGrownSectionUpdates,
@@ -53,20 +54,21 @@ export function useCanvasSections({
     selectedElementIds?: Record<string, true>,
     options?: { captureUpdate?: CaptureUpdateAction },
   ) => {
+    const followed = followConnections(api.getSceneElementsIncludingDeleted(), elements);
     api.updateScene({
-      elements,
+      elements: followed,
       ...(selectedElementIds ? { appState: { selectedElementIds } } : {}),
       captureUpdate: options?.captureUpdate ?? CaptureUpdateAction.IMMEDIATELY,
     });
-    setSceneElements(elements);
-    setOverlayElements?.(codeOverlayElements(elements));
-    setHasElements?.(elements.some((element) => !element.isDeleted));
+    setSceneElements(followed);
+    setOverlayElements?.(codeOverlayElements(followed));
+    setHasElements?.(followed.some((element) => !element.isDeleted));
     if (selectedElementIds) {
       const ids = Object.keys(selectedElementIds);
       setSelectedElementCount?.(ids.length);
       setSelectedElementId?.(ids.length === 1 ? ids[0] : null);
     }
-    emitSnapshot?.(elements, api.getAppState());
+    emitSnapshot?.(followed, api.getAppState());
   }, [emitSnapshot, setHasElements, setOverlayElements, setSceneElements, setSelectedElementCount, setSelectedElementId]);
 
   const createSectionAroundSelection = useCallback((title?: string): string | null => {

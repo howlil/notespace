@@ -40,13 +40,30 @@ import {
   kanbanOrderGroupKey,
   kanbanValueAfterMove,
   moveCardInOrder,
+  operatorNeedsValue,
+  operatorsForField,
+  NO_SELECTION,
+  TITLE_FIELD,
+  enterSelection,
+  escapeSelection,
+  extendSelection,
+  extendSelectionTo,
+  moveSelection,
+  reconcileSelection,
+  selectCell,
+  selectRowRange,
+  selectedAddresses,
+  serializeSelectedCells,
   serializeTagTableCsv,
   serializeTagTableExcelXml,
   serializeTagTableTsv,
   type CardPropertyValue,
+  type CellAddress,
   type Note,
   type NoteSummary,
   type Tag,
+  type TableGrid,
+  type TableSelection,
   type TagDatabase,
   type TagFilterGroup,
   type TagFilterOperator,
@@ -138,77 +155,6 @@ type TagsPageProps = {
   loadWorkspaces: () => Promise<WorkspaceSummary[]>;
 };
 
-type FilterOperatorOption = { value: TagFilterOperator; label: string };
-
-const NUMBER_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
-  { value: "is", label: "=" },
-  { value: "is_not", label: "!=" },
-  { value: "gt", label: ">" },
-  { value: "lt", label: "<" },
-  { value: "is_empty", label: "Is empty" },
-  { value: "is_not_empty", label: "Is not empty" },
-];
-
-const CHECKBOX_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
-  { value: "is_checked", label: "Is checked" },
-  { value: "is_unchecked", label: "Is unchecked" },
-];
-
-const DATE_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
-  { value: "is", label: "=" },
-  { value: "lt", label: "Before" },
-  { value: "gt", label: "After" },
-  { value: "is_empty", label: "Is empty" },
-];
-
-const SELECT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
-  { value: "is", label: "Is" },
-  { value: "is_not", label: "Is not" },
-  { value: "is_empty", label: "Is empty" },
-];
-
-const TEXT_OPERATORS: ReadonlyArray<FilterOperatorOption> = [
-  { value: "contains", label: "Contains" },
-  { value: "does_not_contain", label: "Not contains" },
-  { value: "is", label: "=" },
-  { value: "is_empty", label: "Is empty" },
-];
-
-function operatorsForField(
-  field: string,
-  propertiesById: ReadonlyMap<string, TagProperty>,
-): ReadonlyArray<FilterOperatorOption> {
-  if (field === "title") return TEXT_OPERATORS;
-  if (field === "created_at" || field === "updated_at") return DATE_OPERATORS;
-  const kind = propertiesById.get(field)?.kind;
-  switch (kind) {
-    case "number":
-      return NUMBER_OPERATORS;
-    case "checkbox":
-      return CHECKBOX_OPERATORS;
-    case "date":
-      return DATE_OPERATORS;
-    case "select":
-    case "multi_select":
-      return SELECT_OPERATORS;
-    case "text":
-    case "url":
-    case "email":
-    case "phone":
-    default:
-      return TEXT_OPERATORS;
-  }
-}
-
-function operatorNeedsValue(operator: TagFilterOperator): boolean {
-  return (
-    operator !== "is_empty"
-    && operator !== "is_not_empty"
-    && operator !== "is_checked"
-    && operator !== "is_unchecked"
-  );
-}
-
 function optionColorClasses(colorId: string): string {
   const found = TAG_OPTION_COLORS.find((c) => c.id === colorId) ?? TAG_OPTION_COLORS[0];
   return `${found.bg} ${found.text} border-line`;
@@ -294,6 +240,9 @@ export function TagsPage({
   const [collapsedTagIds, setCollapsedTagIds] = useState<ReadonlySet<string>>(() => new Set());
   const [includeSubtags, setIncludeSubtags] = useState(false);
   const [selectedNoteIds, setSelectedNoteIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [cellSelection, setCellSelection] = useState<TableSelection>(NO_SELECTION);
+  const rowAnchorRef = useRef<{ anchorId: string; activeId: string } | null>(null);
+  const gridRef = useRef<HTMLTableElement | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [refetching, setRefetching] = useState(false);
   const [debouncedQuery, setDebouncedQuery] = useState<{
@@ -637,6 +586,34 @@ export function TagsPage({
 
   // The server already filtered and sorted the full set; the page renders it as-is.
   const displayedCards = useMemo(() => database?.cards ?? [], [database]);
+
+  // Cells and rows are addressed by card and property id; this order only resolves ranges.
+  const tableGrid = useMemo<TableGrid>(
+    () => ({
+      rowIds: displayedCards.map((card) => card.id),
+      fieldIds: [TITLE_FIELD, ...visibleProperties.map((prop) => prop.id)],
+    }),
+    [displayedCards, visibleProperties],
+  );
+
+  useEffect(() => {
+    setCellSelection((prev) => {
+      const next = reconcileSelection(tableGrid, prev);
+      return next === prev ? prev : next;
+    });
+  }, [tableGrid]);
+
+  const activeCell = cellSelection.kind === "cells" ? cellSelection.active : null;
+  useEffect(() => {
+    if (!activeCell) return;
+    const cells = gridRef.current?.querySelectorAll<HTMLElement>("[data-cell-row]") ?? [];
+    for (const cell of cells) {
+      if (cell.dataset.cellRow === activeCell.rowId && cell.dataset.cellField === activeCell.fieldId) {
+        cell.scrollIntoView({ block: "nearest", inline: "nearest" });
+        return;
+      }
+    }
+  }, [activeCell]);
 
   const hasActiveSort = (activeView?.sort?.length ?? 0) > 0;
 
@@ -1165,6 +1142,8 @@ export function TagsPage({
   };
 
   const toggleCardSelected = (noteId: string) => {
+    setCellSelection(NO_SELECTION);
+    rowAnchorRef.current = { anchorId: noteId, activeId: noteId };
     setSelectedNoteIds((prev) => {
       const next = new Set(prev);
       if (next.has(noteId)) next.delete(noteId);
@@ -1198,6 +1177,163 @@ export function TagsPage({
     }
     void navigate({ to: "/cards/$noteId", params: { noteId: card.id } });
   };
+
+  const currentTableSelection = (): TableSelection => {
+    if (cellSelection.kind === "cells") return cellSelection;
+    const rowIds = tableGrid.rowIds.filter((id) => selectedNoteIds.has(id));
+    if (rowIds.length === 0) return NO_SELECTION;
+    const anchor = rowAnchorRef.current;
+    return {
+      kind: "rows",
+      rowIds,
+      anchorId: anchor && selectedNoteIds.has(anchor.anchorId) ? anchor.anchorId : rowIds[0]!,
+      activeId: anchor && selectedNoteIds.has(anchor.activeId) ? anchor.activeId : rowIds[rowIds.length - 1]!,
+    };
+  };
+
+  const applyTableSelection = (next: TableSelection) => {
+    setCellSelection(next.kind === "cells" ? next : NO_SELECTION);
+    if (next.kind === "rows") {
+      rowAnchorRef.current = { anchorId: next.anchorId, activeId: next.activeId };
+      setSelectedNoteIds(new Set(next.rowIds));
+    } else {
+      rowAnchorRef.current = null;
+      setSelectedNoteIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+  };
+
+  const cellText = (address: CellAddress): string => {
+    if (address.fieldId === TITLE_FIELD) return cardTitleById.get(address.rowId) ?? "";
+    const prop = propertiesById.get(address.fieldId);
+    if (!prop) return "";
+    return formatPropertyDisplayValue(prop, valuesByCardId.get(address.rowId)?.get(address.fieldId) ?? null, cardTitleById);
+  };
+
+  const findCellElement = (address: CellAddress): HTMLElement | null => {
+    const cells = gridRef.current?.querySelectorAll<HTMLElement>("[data-cell-row]") ?? [];
+    for (const cell of cells) {
+      if (cell.dataset.cellRow === address.rowId && cell.dataset.cellField === address.fieldId) return cell;
+    }
+    return null;
+  };
+
+  const handleCellPointerDown = (event: React.MouseEvent<HTMLElement>, address: CellAddress) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey) return;
+    // The row checkbox is the row selection area; it owns its own clicks.
+    if (event.target instanceof Element && event.target.closest("[data-row-select]")) return;
+    const onControl =
+      event.target instanceof Element && event.target.closest("input,select,button,a,textarea,label") !== null;
+    if (event.shiftKey && cellSelection.kind === "cells") {
+      event.preventDefault();
+      applyTableSelection(extendSelectionTo(tableGrid, cellSelection, address));
+      gridRef.current?.focus();
+      return;
+    }
+    applyTableSelection(selectCell(tableGrid, address));
+    if (!onControl) {
+      event.preventDefault();
+      gridRef.current?.focus();
+    }
+  };
+
+  /** Clears only the selected property cells that hold a value; one atomic request per property. */
+  const clearSelectedCells = async () => {
+    if (!database || bulkBusy || cellSelection.kind !== "cells") return;
+    const byProperty = new Map<string, string[]>();
+    for (const address of selectedAddresses(tableGrid, cellSelection)) {
+      if (address.fieldId === TITLE_FIELD || !propertiesById.has(address.fieldId)) continue;
+      const current = valuesByCardId.get(address.rowId)?.get(address.fieldId);
+      if (current === null || current === undefined || current === "" || (Array.isArray(current) && current.length === 0)) continue;
+      byProperty.set(address.fieldId, [...(byProperty.get(address.fieldId) ?? []), address.rowId]);
+    }
+    if (byProperty.size === 0) return;
+    setBulkBusy(true);
+    const cleared = new Set<string>();
+    let failed = 0;
+    try {
+      for (const [propertyId, noteIds] of byProperty) {
+        try {
+          await batchUpdateTagPropertyValues(database.tag.id, { noteIds, propertyId, value: null });
+          for (const noteId of noteIds) cleared.add(`${noteId}\u0000${propertyId}`);
+        } catch {
+          failed += noteIds.length;
+        }
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+    setDatabase((prev) =>
+      prev ? { ...prev, values: prev.values.filter((v) => !cleared.has(`${v.noteId}\u0000${v.propertyId}`)) } : prev,
+    );
+    if (failed > 0) {
+      showToast({ kind: "error", message: `Cleared ${cleared.size} of ${cleared.size + failed} values; the rest were kept` });
+      void refreshDatabase(database.tag.id);
+    }
+  };
+
+  const handleGridKeyDown = (event: React.KeyboardEvent<HTMLTableElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.target !== event.currentTarget) {
+      // An open editor consumes Escape first; the cell stays selected and the grid takes the focus back.
+      if (event.key === "Escape" && event.target instanceof Element && event.target.closest("[data-cell-row]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        gridRef.current?.focus();
+      }
+      return;
+    }
+    const selection = currentTableSelection();
+    if (selection.kind === "none") return;
+    const modified = event.ctrlKey || event.metaKey || event.altKey;
+    const direction =
+      event.key === "ArrowUp" ? "up" : event.key === "ArrowDown" ? "down" : event.key === "ArrowLeft" ? "left" : event.key === "ArrowRight" ? "right" : null;
+    if (direction && !modified) {
+      event.preventDefault();
+      applyTableSelection(
+        event.shiftKey ? extendSelection(tableGrid, selection, direction) : moveSelection(tableGrid, selection, direction),
+      );
+      return;
+    }
+    if (modified) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const result = enterSelection(tableGrid, selection);
+      applyTableSelection(result.selection);
+      if (result.selection.kind !== "cells") return;
+      const address = result.selection.active;
+      if (result.action === "open") {
+        const card = displayedCards.find((candidate) => candidate.id === address.rowId);
+        if (card) void navigate({ to: "/cards/$noteId", params: { noteId: card.id } });
+      } else if (result.action === "edit") {
+        const control = findCellElement(address)?.querySelector<HTMLElement>("input,select,textarea,button");
+        if (control instanceof HTMLInputElement && control.type === "checkbox") control.click();
+        else control?.focus();
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      applyTableSelection(escapeSelection(selection));
+      return;
+    }
+    if ((event.key === "Delete" || event.key === "Backspace") && selection.kind === "cells") {
+      event.preventDefault();
+      void clearSelectedCells();
+    }
+  };
+
+  const handleGridCopy = (event: React.ClipboardEvent<HTMLTableElement>) => {
+    if (event.target !== event.currentTarget || cellSelection.kind !== "cells") return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", serializeSelectedCells(tableGrid, cellSelection, cellText));
+  };
+
+  const isCellSelected = (rowId: string, fieldId: string) =>
+    cellSelection.kind === "cells" && cellSelection.rowIds.includes(rowId) && cellSelection.fieldIds.includes(fieldId);
+  const isCellActive = (rowId: string, fieldId: string) =>
+    cellSelection.kind === "cells" && cellSelection.active.rowId === rowId && cellSelection.active.fieldId === fieldId;
+  const cellClass = (rowId: string, fieldId: string) =>
+    cn(isCellSelected(rowId, fieldId) && "bg-accent/10", isCellActive(rowId, fieldId) && "outline outline-2 -outline-offset-2 outline-accent");
 
   const buildExportGrid = () => {
     const headers = ["Title", ...visibleProperties.map((p) => p.name)];
@@ -1960,7 +2096,16 @@ export function TagsPage({
                 {activeView.kind === "table" ? (
                   <div className="min-h-0 flex-1 overflow-auto p-4">
                     <div className="inline-block min-w-full rounded-lg border border-line bg-surface">
-                      <table className="w-full border-collapse text-left text-xs">
+                      <table
+                        ref={gridRef}
+                        role="grid"
+                        aria-label="Cards"
+                        aria-multiselectable="true"
+                        tabIndex={0}
+                        onKeyDown={handleGridKeyDown}
+                        onCopy={handleGridCopy}
+                        className="w-full border-collapse text-left text-xs focus:outline-none"
+                      >
                         <thead>
                           <tr className="border-b border-line bg-canvas text-muted">
                             <th className="min-w-56 border-r border-line px-3 py-2 font-medium">
@@ -2082,15 +2227,34 @@ export function TagsPage({
                           {displayedCards.map((card) => (
                             <tr
                               key={card.id}
-                              className="border-b border-line transition-colors hover:bg-tint/40"
+                              aria-selected={selectedNoteIds.has(card.id) || undefined}
+                              className={cn(
+                                "border-b border-line transition-colors hover:bg-tint/40",
+                                selectedNoteIds.has(card.id) && "bg-accent/10",
+                              )}
                             >
-                              <td className="border-r border-line px-3 py-1.5">
+                              <td
+                                data-cell-row={card.id}
+                                data-cell-field={TITLE_FIELD}
+                                aria-selected={isCellSelected(card.id, TITLE_FIELD) || undefined}
+                                onMouseDownCapture={(e) => handleCellPointerDown(e, { rowId: card.id, fieldId: TITLE_FIELD })}
+                                className={cn("border-r border-line px-3 py-1.5", cellClass(card.id, TITLE_FIELD))}
+                              >
                                 <div className="flex items-center gap-2">
                                   <input
                                     type="checkbox"
                                     aria-label={`Select ${card.label || "Untitled"}`}
                                     checked={selectedNoteIds.has(card.id)}
-                                    onChange={() => toggleCardSelected(card.id)}
+                                    data-row-select=""
+                                    onChange={(e) => {
+                                      // Shift+Click selects the consecutive rows from the anchor; a plain click toggles one row.
+                                      const anchor = rowAnchorRef.current;
+                                      if ((e.nativeEvent as MouseEvent).shiftKey && anchor) {
+                                        applyTableSelection(selectRowRange(tableGrid, anchor.anchorId, card.id));
+                                        return;
+                                      }
+                                      toggleCardSelected(card.id);
+                                    }}
                                     className="size-3.5 shrink-0 accent-accent"
                                   />
                                   <button
@@ -2127,7 +2291,14 @@ export function TagsPage({
                                 </div>
                               </td>
                               {visibleProperties.map((prop) => (
-                                <td key={prop.id} className="border-r border-line px-2 py-1">
+                                <td
+                                  key={prop.id}
+                                  data-cell-row={card.id}
+                                  data-cell-field={prop.id}
+                                  aria-selected={isCellSelected(card.id, prop.id) || undefined}
+                                  onMouseDownCapture={(e) => handleCellPointerDown(e, { rowId: card.id, fieldId: prop.id })}
+                                  className={cn("border-r border-line px-2 py-1", cellClass(card.id, prop.id))}
+                                >
                                   <TagPropertyValueCell
                                     property={prop}
                                     value={valuesByCardId.get(card.id)?.get(prop.id) ?? null}

@@ -23,6 +23,7 @@ import { isFocusedInCanvasSurface } from "../../../../shared/browser/keyboard-gu
 import type { ToastInput } from "../../../../shared/ui/feedback/toast-provider";
 import { codeOverlayElements, persistedAppState, sceneSignature } from "../../core/canvas-scene-state";
 import { isFrameElement } from "../frame/canvas-frame-style";
+import { followConnections } from "../connection/follow-connections";
 import { computeAutoGrownSectionUpdates, findDeepestContainingFrame } from "../frame/section-model";
 import type { NoteActivationPoint } from "./CanvasNoteCardLayer";
 import { clampNoteAutoHeight, NOTE_CARD_FOLDED_HEIGHT, NOTE_CARD_MIN_HEIGHT, noteHeightChanged } from "./model/note-card-layout";
@@ -224,14 +225,15 @@ export function useCanvasNotes({
       if (target && reference?.compact) {
         const next = foldedTargetPatch(target, reference, false);
         expectedAutoFitHeightRef.current.set(elementId, next.height);
-        const elements = value.getSceneElementsIncludingDeleted().map((element) => (
+        const before = value.getSceneElementsIncludingDeleted();
+        const elements = followConnections(before, before.map((element) => (
           element.id === elementId
             ? newElementWith(element, {
               height: next.height,
               customData: withCanvasNoteReference(element.customData, next.reference),
             })
             : element
-        )) as OrderedExcalidrawElement[];
+        )) as OrderedExcalidrawElement[]);
         value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
         setSceneElements(elements);
         setOverlayElements(codeOverlayElements(elements));
@@ -855,10 +857,10 @@ export function useCanvasNotes({
     if (containingFrame) {
       const growthUpdates = computeAutoGrownSectionUpdates(elements, [noteElement.id], 28);
       if (growthUpdates.size > 0) {
-        elements = elements.map((el) => {
+        elements = followConnections(elements, elements.map((el) => {
           const nextBounds = growthUpdates.get(el.id);
           return nextBounds ? newElementWith(el, nextBounds) : el;
-        }) as OrderedExcalidrawElement[];
+        }) as OrderedExcalidrawElement[]);
       }
     }
     const data = {
@@ -949,6 +951,7 @@ export function useCanvasNotes({
         return nextBounds ? newElementWith(element, nextBounds) : element;
       }) as OrderedExcalidrawElement[];
     }
+    elements = followConnections(value.getSceneElementsIncludingDeleted(), elements);
     // Automatic height fitting (and section auto-grow) never adds an Undo step (B9b).
     value.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
     setSceneElements(elements);
@@ -960,11 +963,12 @@ export function useCanvasNotes({
   const moveNote = useCallback((elementId: string, x: number, y: number, commit: boolean) => {
     const value = apiRef.current;
     if (!value || !Number.isFinite(x) || !Number.isFinite(y)) return;
-    const elements = value.getSceneElementsIncludingDeleted().map((element) => (
+    const before = value.getSceneElementsIncludingDeleted();
+    const elements = followConnections(before, before.map((element) => (
       element.id === elementId && !element.isDeleted
         ? newElementWith(element, { x, y })
         : element
-    )) as OrderedExcalidrawElement[];
+    )) as OrderedExcalidrawElement[]);
     value.updateScene({
       elements,
       captureUpdate: commit ? CaptureUpdateAction.IMMEDIATELY : CaptureUpdateAction.NEVER,
@@ -993,7 +997,8 @@ export function useCanvasNotes({
     const value = apiRef.current;
     if (!value) return;
     const nextCompact = reference.compact !== true;
-    const elements = value.getSceneElementsIncludingDeleted().map((element) => {
+    const before = value.getSceneElementsIncludingDeleted();
+    const elements = followConnections(before, before.map((element) => {
       if (element.id !== elementId || element.isDeleted) return element;
       const next = foldedTargetPatch(element, reference, nextCompact);
       expectedAutoFitHeightRef.current.set(elementId, next.height);
@@ -1001,7 +1006,7 @@ export function useCanvasNotes({
         height: next.height,
         customData: withCanvasNoteReference(element.customData, next.reference),
       });
-    }) as OrderedExcalidrawElement[];
+    }) as OrderedExcalidrawElement[]);
     value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
     setSceneElements(elements);
     setOverlayElements(codeOverlayElements(elements));
@@ -1023,7 +1028,7 @@ export function useCanvasNotes({
     if (selectedNotes.length === 0) return false;
     const nextCompact = selectedNotes.some(({ reference }) => reference.compact !== true);
     if (editingNoteElementId && targetIdSet.has(editingNoteElementId)) finishNoteEditing(null);
-    const elements = allElements.map((element) => {
+    const elements = followConnections(allElements, allElements.map((element) => {
       if (!targetIdSet.has(element.id) || element.isDeleted) return element;
       const reference = readCanvasNoteReference(element);
       if (!reference) return element;
@@ -1033,7 +1038,7 @@ export function useCanvasNotes({
         height: next.height,
         customData: withCanvasNoteReference(element.customData, next.reference),
       });
-    }) as OrderedExcalidrawElement[];
+    }) as OrderedExcalidrawElement[]);
     value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
     setSceneElements(elements);
     setOverlayElements(codeOverlayElements(elements));
@@ -1046,7 +1051,8 @@ export function useCanvasNotes({
     if (!value) return;
     const idSet = new Set(elementIds);
     if (editingNoteElementId && idSet.has(editingNoteElementId)) finishNoteEditing(null);
-    const elements = value.getSceneElementsIncludingDeleted().map((element) => {
+    const before = value.getSceneElementsIncludingDeleted();
+    const elements = followConnections(before, before.map((element) => {
       if (!idSet.has(element.id) || element.isDeleted) return element;
       const reference = readCanvasNoteReference(element);
       if (!reference) return element;
@@ -1056,7 +1062,7 @@ export function useCanvasNotes({
         height: next.height,
         customData: withCanvasNoteReference(element.customData, next.reference),
       });
-    }) as OrderedExcalidrawElement[];
+    }) as OrderedExcalidrawElement[]);
     value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
     setSceneElements(elements);
     setOverlayElements(codeOverlayElements(elements));

@@ -52,6 +52,7 @@ export {
   createMindmapFromPdfHighlights,
   createMindmapHistory,
   deleteNodeSubtree,
+  removeNodeKeepChildren,
   findNextNodeByArrow,
   insertMarkdownBranches,
   linkNodeToCard,

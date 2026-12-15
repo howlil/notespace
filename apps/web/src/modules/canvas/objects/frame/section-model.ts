@@ -21,6 +21,8 @@ export type SectionElementLike = {
   name?: string | null;
   text?: string;
   customData?: unknown;
+  startBinding?: unknown;
+  endBinding?: unknown;
 };
 
 export type WorkspaceOutlineChild = {
@@ -409,12 +411,13 @@ export function computeFitSectionBounds(
 
 export function computeTidySectionLayout(
   frame: Pick<SectionElementLike, "x" | "y" | "width" | "height">,
-  members: ReadonlyArray<Pick<SectionElementLike, "id" | "x" | "y" | "width" | "height" | "isDeleted">>,
+  members: ReadonlyArray<Pick<SectionElementLike, "id" | "x" | "y" | "width" | "height" | "isDeleted" | "startBinding" | "endBinding">>,
   gap = 16,
   padding = 28,
 ): Array<{ id: string; x: number; y: number }> {
   const liveMembers = members
-    .filter((member) => !member.isDeleted)
+    // A bound connector is not a block to arrange: it follows the objects it connects.
+    .filter((member) => !member.isDeleted && !member.startBinding && !member.endBinding)
     .slice()
     .sort((a, b) => {
       const rowDelta = Math.round(a.y / 24) - Math.round(b.y / 24);

@@ -78,12 +78,18 @@ export {
   type SourceLocation,
 } from "./model/note-media";
 export { NoteCardPreview } from "./NoteCardPreview";
+export { CardFilterMenu, type CardFilterMenuProps } from "./CardFilterMenu";
 export { TagPickerChips, type TagPickerChipsProps } from "./TagPickerChips";
 export { CardTagPropertiesSection, TagPropertyValueCell } from "./TagPropertyEditors";
 export {
   TAG_OPTION_COLORS,
   TAG_PROPERTY_KINDS,
+  SYSTEM_FILTER_FIELDS,
   evaluateTagFilter,
+  isCompleteFilterRule,
+  operatorNeedsValue,
+  operatorsForField,
+  type FilterOperatorOption,
   formatPropertyDisplayValue,
   serializeTagTableCsv,
   serializeTagTableExcelXml,
@@ -108,6 +114,23 @@ export {
   type TagCardRecord,
   type TagTreeNode,
 } from "./model/tag-database";
+export {
+  NO_SELECTION,
+  TITLE_FIELD,
+  enterSelection,
+  escapeSelection,
+  extendSelection,
+  extendSelectionTo,
+  moveSelection,
+  reconcileSelection,
+  selectCell,
+  selectRowRange,
+  selectedAddresses,
+  serializeSelectedCells,
+  type CellAddress,
+  type TableGrid,
+  type TableSelection,
+} from "./model/table-selection";
 export { DockedCardLibraryView } from "./DockedCardLibraryView";
 export { DockedSideCardsView, type SideCardsLayout } from "./DockedSideCardsView";
 export { CardDetailView } from "./CardDetailView";

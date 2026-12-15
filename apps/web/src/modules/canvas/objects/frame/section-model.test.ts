@@ -83,6 +83,15 @@ test("computeTidySectionLayout arranges members deterministically in rows within
   ]);
 });
 
+test("computeTidySectionLayout leaves bound connectors to follow their endpoints", () => {
+  const layout = computeTidySectionLayout({ x: 0, y: 0, width: 300, height: 400 }, [
+    { id: "arrow", x: 0, y: 0, width: 60, height: 10, startBinding: { elementId: "a" }, endBinding: null },
+    { id: "a", x: 40, y: 25, width: 100, height: 80 },
+  ], 16, 28);
+
+  assert.deepEqual(layout, [{ id: "a", x: 28, y: 28 }]);
+});
+
 test("buildWorkspaceOutlineTree groups children under live frames and surfaces ungrouped notes and shortcuts", () => {
   const tree = buildWorkspaceOutlineTree(
     [

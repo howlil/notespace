@@ -63,6 +63,9 @@ import {
   type PdfRotation,
   type Point2D,
 } from "./model/pdf-geometry";
+import { anchorWarningMessage, assetIdFromSrc, captureQuoteContext, verifyTextAnchor } from "./model/pdf-anchor";
+import { usePdfSourceTextIndex } from "./use-pdf-source-text-index";
+import { resolvePendingHighlightShortcut } from "./model/pdf-highlight-shortcuts";
 
 export type PdfInteractiveReaderProps = {
   src: string;
@@ -89,6 +92,10 @@ export type PdfInteractiveReaderProps = {
     color: NoteHighlightTone;
     annotation?: string;
     placeOnCanvas?: boolean;
+    /** Anchor context captured from the page text at creation (never rewritten later). */
+    quotePrefix?: string;
+    quoteSuffix?: string;
+    sourceAssetId?: string;
   }) => Promise<void>;
   onCreateAreaHighlight: (input: {
     page: number;
@@ -97,6 +104,7 @@ export type PdfInteractiveReaderProps = {
     color: NoteHighlightTone;
     annotation?: string;
     placeOnCanvas?: boolean;
+    sourceAssetId?: string;
   }) => Promise<void>;
   onSelectHighlight?: (highlight: NoteHighlight) => void;
   onUpdateHighlightColor?: (highlightId: string, color: NoteHighlightTone) => Promise<void>;
@@ -1544,6 +1552,7 @@ export function PdfInteractiveReader({
   const pdfDoc = isCurrentDocLoaded ? loadedPdf.doc : null;
   const pdfjs = isCurrentDocLoaded ? loadedPdf.pdfjs : null;
   const numPages = isCurrentDocLoaded ? loadedPdf.numPages : 0;
+  usePdfSourceTextIndex({ pdfDoc, numPages, sourceNoteId, assetId: assetIdFromSrc(src) });
   const defaultAspectRatio = isCurrentDocLoaded
     ? loadedPdf.defaultAspectRatio
     : DEFAULT_ASPECT_RATIO;
@@ -2144,6 +2153,18 @@ export function PdfInteractiveReader({
         : null,
     [effectiveHighlights, locatedHighlightId],
   );
+  // A deep link / Locate that lands on a highlight made on other bytes must say so (revision only here;
+  // text-position drift is verified per page in the highlight popover).
+  const locatedAnchorWarning = useMemo(
+    () => (locatedHighlight
+      ? anchorWarningMessage(verifyTextAnchor({
+          quote: "",
+          rects: getHighlightRects(locatedHighlight),
+          sourceRevision: locatedHighlight.sourceRevision,
+        }, []))
+      : null),
+    [locatedHighlight],
+  );
 
   useEffect(() => {
     if (!locatedHighlightId || !isCurrentDocLoaded || numPages <= 0) return;
@@ -2590,6 +2611,19 @@ export function PdfInteractiveReader({
     [],
   );
 
+  const sourceAssetId = useMemo(() => assetIdFromSrc(src), [src]);
+  const textAnchorExtras = useCallback(
+    (page: number, quote: string, rects: readonly NormalizedRect[]) => {
+      const context = captureQuoteContext(pageTextCacheRef.current.get(page) ?? [], quote, rects);
+      return {
+        quotePrefix: context.prefix || undefined,
+        quoteSuffix: context.suffix || undefined,
+        sourceAssetId: sourceAssetId || undefined,
+      };
+    },
+    [sourceAssetId],
+  );
+
   const handleTextSelected = useCallback(
     (input: { page: number; quote: string; rects: NormalizedRect[] }) => {
       setActiveHighlightId(null);
@@ -2607,6 +2641,7 @@ export function PdfInteractiveReader({
           quote: input.quote,
           rects: input.rects,
           color: tone,
+          ...textAnchorExtras(input.page, input.quote, input.rects),
         })
           .then(() => {
             emitHighlightSyncEvent({
@@ -2632,7 +2667,7 @@ export function PdfInteractiveReader({
         bottomAnchor: input.rects[input.rects.length - 1],
       });
     },
-    [brushMode, onCreateTextHighlight, selectedColor, sourceNoteId],
+    [brushMode, onCreateTextHighlight, selectedColor, sourceNoteId, textAnchorExtras],
   );
 
   const handleAreaCropped = useCallback(
@@ -2695,6 +2730,7 @@ export function PdfInteractiveReader({
             rects: pendingHighlight.rects,
             color: tone,
             annotation: trimmedAnnotation,
+            ...textAnchorExtras(pendingHighlight.page, pendingHighlight.quote, pendingHighlight.rects),
             ...(placeOnCanvas ? { placeOnCanvas: true } : {}),
           });
           if (typeof window !== "undefined") {
@@ -2707,6 +2743,7 @@ export function PdfInteractiveReader({
             cropBlob: pendingHighlight.cropBlob,
             color: tone,
             annotation: trimmedAnnotation,
+            sourceAssetId: sourceAssetId || undefined,
             ...(placeOnCanvas ? { placeOnCanvas: true } : {}),
           });
           setAreaCropMode(false);
@@ -2735,46 +2772,28 @@ export function PdfInteractiveReader({
       pendingHighlight,
       savingHighlight,
       selectedColor,
+      sourceAssetId,
       sourceNoteId,
+      textAnchorExtras,
     ],
   );
 
-  // Fast keyboard shortcuts on open selection popover (1-7 color, Enter save, N note, D -> Canvas)
+  // Selection-toolbar shortcuts (S highlight, A annotate, D place, 1-7 tone, Enter save); map lives in pdf-highlight-shortcuts.ts
   useEffect(() => {
     if (!pendingHighlight || savingHighlight) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableElement(event.target)) return;
-
-      if (event.key >= "1" && event.key <= "7") {
-        const tone = NOTE_HIGHLIGHT_TONES[Number(event.key) - 1];
-        if (tone) {
-          event.preventDefault();
-          void savePendingHighlight(tone, false);
-        }
-        return;
-      }
-
-      if (event.key === "Enter") {
-        event.preventDefault();
-        void savePendingHighlight(selectedColor, false);
-        return;
-      }
-
-      const lower = event.key.toLowerCase();
-      if (lower === "n") {
-        event.preventDefault();
+      const action = resolvePendingHighlightShortcut(event, { canPlaceOnCanvas });
+      if (!action) return;
+      event.preventDefault();
+      if (action.type === "annotate") {
         if (pendingHighlight.kind === "text") {
           setPendingShowNote(true);
         }
         requestAnimationFrame(() => pendingNoteInputRef.current?.focus());
         return;
       }
-
-      if (lower === "d" && canPlaceOnCanvas) {
-        event.preventDefault();
-        void savePendingHighlight(selectedColor, true);
-      }
+      void savePendingHighlight(action.tone ?? selectedColor, action.placeOnCanvas);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -2954,7 +2973,7 @@ export function PdfInteractiveReader({
                   type="button"
                   aria-label="Add note"
                   aria-pressed={pendingShowNote}
-                  title="Add note (N)"
+                  title="Add note (A)"
                   onClick={() => {
                     setPendingShowNote((prev) => {
                       const next = !prev;
@@ -3097,6 +3116,18 @@ export function PdfInteractiveReader({
         pageHeightPx,
         popoverWidth,
       );
+      // Verify only; the saved geometry is never relocated, a mismatch is surfaced instead.
+      const anchorVerdict = verifyTextAnchor(
+        {
+          quote: activeHighlight.kind === "text" ? (activeHighlight.quote ?? "") : "",
+          prefix: activeHighlight.quotePrefix,
+          suffix: activeHighlight.quoteSuffix,
+          rects: rawRects,
+          sourceRevision: activeHighlight.sourceRevision,
+        },
+        pageTextCacheRef.current.get(activeHighlight.page) ?? [],
+      );
+      const anchorWarning = anchorWarningMessage(anchorVerdict);
       const dragLabel =
         activeHighlight.quote ||
         activeHighlight.annotation ||
@@ -3117,6 +3148,11 @@ export function PdfInteractiveReader({
             width: `${Math.min(popoverWidth, Math.max(200, pageWidth - 16))}px`,
           }}
         >
+          {anchorWarning && (
+            <p role="status" data-testid="pdf-anchor-warning" className="mb-1.5 text-xs leading-snug text-warning">
+              {anchorWarning}
+            </p>
+          )}
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1" role="group" aria-label="Change highlight color">
               {NOTE_HIGHLIGHT_TONES.map((tone) => {
@@ -3729,6 +3765,16 @@ export function PdfInteractiveReader({
             <X size={13} aria-hidden="true" />
           </Button>
         </div>
+      )}
+
+      {locatedAnchorWarning && (
+        <p
+          role="status"
+          data-testid="pdf-anchor-warning"
+          className="m-0 shrink-0 border-b border-line bg-tint px-3 py-1.5 text-xs leading-snug text-warning"
+        >
+          {locatedAnchorWarning}
+        </p>
       )}
 
       {/* Main Reader Body: Optional Left Sidebar + Continuous Scrollable Stage */}

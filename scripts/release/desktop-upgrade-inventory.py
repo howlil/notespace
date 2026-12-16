@@ -42,8 +42,11 @@ def note_key(note_id):
 
 
 # Migration 0033 rewrites a rich Note as Markdown and advances its revision, keeping
-# the original document in canvas_note_legacy_documents. Those two fields may change
-# only when the original is preserved there unchanged and the Note is now Markdown.
+# the original document in canvas_note_legacy_documents. Migration 0045 upgrades a
+# Markdown (or legacy) Note to Canonical Block Document JSON v2 and advances its
+# revision, keeping the pre-0045 document in canvas_note_markdown_legacy_documents.
+# Those two fields may change only when the original is preserved unchanged and the
+# Note carries the expected target document format.
 CONVERTED_NOTE_FIELDS = ("document_state", "revision")
 
 
@@ -103,19 +106,39 @@ def snapshot(database):
             row[0] for row in con.execute("SELECT name FROM schema_migrations")
         ) if "schema_migrations" in available else []
         legacy_notes = {}
+        markdown_legacy_notes = {}
         markdown_notes = []
+        doc_v2_notes = []
         if "canvas_note_legacy_documents" in available:
             for note_id, document in con.execute("SELECT note_id,document_state FROM canvas_note_legacy_documents"):
                 legacy_notes[note_key(note_id)] = field_digest(document)
+        if "canvas_note_markdown_legacy_documents" in available:
+            for note_id, document in con.execute(
+                "SELECT note_id,document_state FROM canvas_note_markdown_legacy_documents"
+            ):
+                markdown_legacy_notes[note_key(note_id)] = field_digest(document)
         if "canvas_notes" in available:
             for note_id, document in con.execute("SELECT id,document_state FROM canvas_notes"):
                 try:
-                    if json.loads(document).get("type") == "markdown":
+                    parsed = json.loads(document)
+                    if not isinstance(parsed, dict):
+                        continue
+                    if parsed.get("type") == "markdown":
                         markdown_notes.append(note_key(note_id))
+                    elif parsed.get("type") == "doc" and parsed.get("version") == 2:
+                        doc_v2_notes.append(note_key(note_id))
                 except (ValueError, AttributeError):
                     pass
-        return {"identities": results, "field_sha256": fields, "asset_sha256": assets, "schema_migrations": schema_history,
-                "legacy_note_sha256": legacy_notes, "markdown_notes": sorted(markdown_notes)}
+        return {
+            "identities": results,
+            "field_sha256": fields,
+            "asset_sha256": assets,
+            "schema_migrations": schema_history,
+            "legacy_note_sha256": legacy_notes,
+            "markdown_legacy_note_sha256": markdown_legacy_notes,
+            "markdown_notes": sorted(markdown_notes),
+            "doc_v2_notes": sorted(doc_v2_notes),
+        }
     finally:
         con.close()
 
@@ -138,11 +161,21 @@ def verify(before, after, database):
         for identity, previous_fields in rows.items():
             if identity not in current:
                 raise AssertionError(f"User data missing in {table}: {identity}")
-            converted = (
+            previous_doc_digest = previous_fields.get("document_state")
+            converted_to_markdown = (
                 table == "canvas_notes"
-                and after.get("legacy_note_sha256", {}).get(identity) == previous_fields.get("document_state")
+                and after.get("legacy_note_sha256", {}).get(identity) == previous_doc_digest
                 and identity in after.get("markdown_notes", [])
             )
+            converted_to_doc_v2 = (
+                table == "canvas_notes"
+                and identity in after.get("doc_v2_notes", [])
+                and (
+                    after.get("markdown_legacy_note_sha256", {}).get(identity) == previous_doc_digest
+                    or after.get("legacy_note_sha256", {}).get(identity) == previous_doc_digest
+                )
+            )
+            converted = converted_to_markdown or converted_to_doc_v2
             for column, digest in previous_fields.items():
                 if upgraded_to_hierarchy and column == "category_id" and table in ("projects", "workspace_trash"):
                     continue

@@ -878,14 +878,7 @@ func TestUpgradePreservationThroughStoreOpenAndReadback(t *testing.T) {
 				t.Fatal("workspace_assets binary digest changed after store.Open + readback")
 			}
 
-			beforeHas0045 := false
-			for _, m := range before.SchemaMigrations {
-				if m == migrations.BlockDocumentV2Migration {
-					beforeHas0045 = true
-					break
-				}
-			}
-			if hasPython && beforeHas0045 {
+			if hasPython {
 				verifyCmd := exec.Command(pythonBin, scriptPath, "verify", dbPath, invPath)
 				if out, err := verifyCmd.CombinedOutput(); err != nil {
 					t.Fatalf("python desktop-upgrade-inventory.py verify failed: %v\n%s", err, out)

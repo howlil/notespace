@@ -88,6 +88,7 @@ class InventoryContractTest(unittest.TestCase):
 
 RICH = '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"kept"}]}]}'
 MARKDOWN = '{"type":"markdown","text":"kept"}'
+DOC_V2 = '{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"b1"},"content":[{"type":"text","text":"kept"}]}]}'
 
 
 class NoteConversionContractTest(unittest.TestCase):
@@ -136,6 +137,61 @@ class NoteConversionContractTest(unittest.TestCase):
             inventory.verify(self.before, inventory.snapshot(self.path), self.path)
 
     def test_conversion_cannot_touch_other_fields(self):
+        self.convert()
+        db = sqlite3.connect(self.path)
+        db.execute("UPDATE canvas_notes SET updated_at='changed' WHERE id='n1'")
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(AssertionError, "canvas_notes field updated_at"):
+            inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+
+class DocV2ConversionContractTest(unittest.TestCase):
+    """Migration 0045 may rewrite a Markdown Note to Block Document JSON v2 only while archiving its original."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "notespace.db"
+        db = sqlite3.connect(self.path)
+        db.executescript(f"""
+            CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+            CREATE TABLE workspace_canvas (workspace_id TEXT PRIMARY KEY, canvas_state TEXT NOT NULL);
+            CREATE TABLE canvas_notes (id TEXT PRIMARY KEY, document_state TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE schema_migrations(name TEXT PRIMARY KEY);
+            INSERT INTO projects VALUES ('w1','W');
+            INSERT INTO workspace_canvas VALUES ('w1','{{}}');
+            INSERT INTO canvas_notes VALUES ('n1','{MARKDOWN}',3,'u');
+        """)
+        db.close()
+        self.before = inventory.snapshot(self.path)
+
+    def convert(self, original=MARKDOWN, converted=DOC_V2):
+        db = sqlite3.connect(self.path)
+        db.executescript("CREATE TABLE canvas_note_markdown_legacy_documents (note_id TEXT PRIMARY KEY, document_state TEXT NOT NULL, migrated_at TEXT NOT NULL);")
+        db.execute("INSERT INTO canvas_note_markdown_legacy_documents VALUES ('n1',?,'2026-01-01T00:00:00Z')", (original,))
+        db.execute("UPDATE canvas_notes SET document_state=?, revision=4 WHERE id='n1'", (converted,))
+        db.commit()
+        db.close()
+
+    def test_converted_doc_v2_with_preserved_original_passes(self):
+        self.convert()
+        inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+    def test_rewritten_doc_v2_without_original_fails(self):
+        db = sqlite3.connect(self.path)
+        db.execute("UPDATE canvas_notes SET document_state=?, revision=4 WHERE id='n1'", (DOC_V2,))
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(AssertionError, "canvas_notes field document_state"):
+            inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+    def test_altered_markdown_original_fails(self):
+        self.convert(original=MARKDOWN.replace("kept", "changed"))
+        with self.assertRaisesRegex(AssertionError, "canvas_notes field document_state"):
+            inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+    def test_doc_v2_conversion_cannot_touch_other_fields(self):
         self.convert()
         db = sqlite3.connect(self.path)
         db.execute("UPDATE canvas_notes SET updated_at='changed' WHERE id='n1'")

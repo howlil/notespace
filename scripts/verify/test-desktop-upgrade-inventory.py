@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Regression checks for the read-only desktop upgrade inventory contract."""
 import importlib.util
+import json
 import shutil
 import sqlite3
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "release" / "desktop-upgrade-inventory.py"
@@ -198,6 +200,113 @@ class DocV2ConversionContractTest(unittest.TestCase):
         db.commit()
         db.close()
         with self.assertRaisesRegex(AssertionError, "canvas_notes field updated_at"):
+            inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+
+def encode_trash_v2(envelope):
+    raw = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+    return b"NSTR\x02" + zlib.compress(raw)
+
+
+class HierarchyTrashPayloadContractTest(unittest.TestCase):
+    """Migration 0035 may re-encode workspace_trash.payload only while preserving authored envelope content."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "notespace.db"
+        self.old_envelope = {
+            "project": {
+                "id": "trash-1",
+                "categoryId": "cat-1",
+                "title": "Trashed Workspace",
+                "createdAt": "2026-11-25T00:00:00Z",
+                "updatedAt": "2026-11-25T00:00:00Z",
+                "version": 2,
+                "canvas": {"format": "excalidraw", "version": 1, "data": {"elements": [{"id": "e1"}], "appState": {}, "files": {}}},
+                "canvasVersion": 2,
+            },
+            "assets": [{"id": "a1", "workspaceId": "trash-1", "mimeType": "image/png", "data": "AA=="}],
+        }
+        db = sqlite3.connect(self.path)
+        db.executescript("""
+            CREATE TABLE categories (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+            CREATE TABLE projects (id TEXT PRIMARY KEY, category_id TEXT NOT NULL, title TEXT NOT NULL);
+            CREATE TABLE workspace_canvas (workspace_id TEXT PRIMARY KEY, canvas_state TEXT NOT NULL);
+            CREATE TABLE workspace_trash (id TEXT PRIMARY KEY, category_id TEXT NOT NULL, title TEXT NOT NULL, deleted_at TEXT NOT NULL, payload BLOB NOT NULL);
+            CREATE TABLE schema_migrations(name TEXT PRIMARY KEY);
+            INSERT INTO categories VALUES ('cat-1','Cat');
+            INSERT INTO projects VALUES ('w1','cat-1','Live');
+            INSERT INTO workspace_canvas VALUES ('w1','{}');
+        """)
+        db.execute(
+            "INSERT INTO workspace_trash VALUES ('trash-1','cat-1','Trashed Workspace','2026-11-25T00:00:00Z',?)",
+            (encode_trash_v2(self.old_envelope),),
+        )
+        db.commit()
+        db.close()
+        self.before = inventory.snapshot(self.path)
+
+    def upgrade_hierarchy(self, new_payload):
+        db = sqlite3.connect(self.path)
+        db.executescript("""
+            DROP TABLE categories;
+            CREATE TABLE projects_new (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT NOT NULL);
+            INSERT INTO projects_new VALUES ('w1','cat-1','Live');
+            DROP TABLE projects;
+            ALTER TABLE projects_new RENAME TO projects;
+            CREATE TABLE workspace_trash_new (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT NOT NULL, deleted_at TEXT NOT NULL, payload BLOB NOT NULL);
+            DROP TABLE workspace_trash;
+            ALTER TABLE workspace_trash_new RENAME TO workspace_trash;
+        """)
+        db.execute(
+            "INSERT INTO workspace_trash VALUES ('trash-1','cat-1','Trashed Workspace','2026-11-25T00:00:00Z',?)",
+            (new_payload,),
+        )
+        db.commit()
+        db.close()
+
+    def test_hierarchy_reencoded_trash_payload_passes(self):
+        upgraded = {
+            "project": {
+                "id": "trash-1",
+                "parentId": "cat-1",
+                "childCount": 0,
+                "title": "Trashed Workspace",
+                "createdAt": "2026-11-25T00:00:00Z",
+                "updatedAt": "2026-11-25T00:00:00Z",
+                "version": 2,
+                "canvas": {"format": "excalidraw", "version": 1, "data": {"elements": [{"id": "e1"}], "appState": {}, "files": {}}},
+                "canvasVersion": 2,
+            },
+            "assets": [{"id": "a1", "workspaceId": "trash-1", "mimeType": "image/png", "data": "AA=="}],
+            "noteInstances": [],
+        }
+        self.upgrade_hierarchy(encode_trash_v2(upgraded))
+        inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+    def test_mutated_trash_envelope_content_fails(self):
+        corrupted = {
+            "project": {
+                "id": "trash-1",
+                "parentId": "cat-1",
+                "childCount": 0,
+                "title": "Corrupted Title",
+                "createdAt": "2026-11-25T00:00:00Z",
+                "updatedAt": "2026-11-25T00:00:00Z",
+                "version": 2,
+                "canvas": {"format": "excalidraw", "version": 1, "data": {"elements": [], "appState": {}, "files": {}}},
+                "canvasVersion": 2,
+            },
+            "assets": [],
+        }
+        self.upgrade_hierarchy(encode_trash_v2(corrupted))
+        with self.assertRaisesRegex(AssertionError, "workspace_trash field payload"):
+            inventory.verify(self.before, inventory.snapshot(self.path), self.path)
+
+    def test_corrupt_trash_payload_bytes_fails(self):
+        self.upgrade_hierarchy(b"not-a-valid-envelope")
+        with self.assertRaisesRegex(AssertionError, "workspace_trash field payload"):
             inventory.verify(self.before, inventory.snapshot(self.path), self.path)
 
 

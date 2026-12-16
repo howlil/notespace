@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import sqlite3
+import zlib
 from pathlib import Path
 
 # Stable domain identity contracts. Derived FTS, schema state, and revision-only
@@ -39,6 +40,47 @@ def field_digest(value):
 
 def note_key(note_id):
     return json.dumps([note_id], separators=(",", ":"), ensure_ascii=False)
+
+
+# Migration 0035 replaces categories with recursive workspace parent_id and
+# re-encodes workspace_trash.payload envelopes (NSTR\x02 + zlib JSON) to carry
+# parentId/childCount instead of categoryId. Verify all authored workspace,
+# canvas, asset, and note-instance content inside the envelope stays identical.
+TRASH_ENVELOPE_MAGIC_V2 = b"NSTR\x02"
+HIERARCHY_PROJECT_SCHEMA_KEYS = frozenset({
+    "categoryId",
+    "parentId",
+    "childCount",
+    "ancestors",
+    "restoredToRoot",
+})
+
+
+def trash_payload_content_digest(value):
+    if isinstance(value, memoryview):
+        value = value.tobytes()
+    if isinstance(value, bytes):
+        raw_json = zlib.decompress(value[len(TRASH_ENVELOPE_MAGIC_V2):]) if value.startswith(TRASH_ENVELOPE_MAGIC_V2) else value
+    elif isinstance(value, str):
+        raw_json = value.encode("utf-8")
+    else:
+        return None
+    try:
+        envelope = json.loads(raw_json.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, zlib.error):
+        return None
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("project"), dict):
+        return None
+    project = {
+        k: v for k, v in envelope["project"].items()
+        if k not in HIERARCHY_PROJECT_SCHEMA_KEYS
+    }
+    canonical = {
+        "project": project,
+        "assets": envelope.get("assets") or [],
+        "noteInstances": envelope.get("noteInstances") or [],
+    }
+    return field_digest(canonical)
 
 
 # Migration 0033 rewrites a rich Note as Markdown and advances its revision, keeping
@@ -129,6 +171,15 @@ def snapshot(database):
                         doc_v2_notes.append(note_key(note_id))
                 except (ValueError, AttributeError):
                     pass
+        trash_payload_content = {}
+        if "workspace_trash" in available:
+            for trash_id, payload in con.execute("SELECT id,payload FROM workspace_trash"):
+                try:
+                    digest = trash_payload_content_digest(payload)
+                except zlib.error:
+                    digest = None
+                if digest is not None:
+                    trash_payload_content[note_key(trash_id)] = digest
         return {
             "identities": results,
             "field_sha256": fields,
@@ -138,6 +189,7 @@ def snapshot(database):
             "markdown_legacy_note_sha256": markdown_legacy_notes,
             "markdown_notes": sorted(markdown_notes),
             "doc_v2_notes": sorted(doc_v2_notes),
+            "trash_payload_content_sha256": trash_payload_content,
         }
     finally:
         con.close()
@@ -180,6 +232,15 @@ def verify(before, after, database):
                 if upgraded_to_hierarchy and column == "category_id" and table in ("projects", "workspace_trash"):
                     continue
                 if current[identity].get(column) == digest:
+                    continue
+                if (
+                    upgraded_to_hierarchy
+                    and table == "workspace_trash"
+                    and column == "payload"
+                    and before.get("trash_payload_content_sha256", {}).get(identity) is not None
+                    and before["trash_payload_content_sha256"][identity]
+                    == after.get("trash_payload_content_sha256", {}).get(identity)
+                ):
                     continue
                 if converted and column in CONVERTED_NOTE_FIELDS:
                     continue

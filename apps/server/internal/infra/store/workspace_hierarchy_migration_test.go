@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,7 +83,28 @@ func TestOpenUpgradesCategoriesToWorkspaceHierarchyPreservingIDsCollisionsAssets
 		return nil
 	})
 
+	scriptPath := filepath.Join("..", "..", "..", "..", "..", "scripts", "release", "desktop-upgrade-inventory.py")
+	invPath := filepath.Join(t.TempDir(), "pre-0035-inventory.json")
+	pythonBin, hasPython := findStoreWorkingPython3()
+	if hasPython {
+		if out, err := exec.Command(pythonBin, scriptPath, "capture", dbPath, invPath).CombinedOutput(); err != nil {
+			t.Fatalf("python desktop-upgrade-inventory.py capture failed: %v\n%s", err, out)
+		}
+	}
+
 	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if hasPython {
+		if out, err := exec.Command(pythonBin, scriptPath, "verify", dbPath, invPath).CombinedOutput(); err != nil {
+			t.Fatalf("python desktop-upgrade-inventory.py verify failed across 0034->head: %v\n%s", err, out)
+		}
+	}
+	store, err = Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

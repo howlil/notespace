@@ -1,7 +1,10 @@
 import type { AppState } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+import type { NATIVE_MINDMAP_STORAGE_KEY as NativeMindmapStorageKey } from "../../mindmap";
 import { DIAGRAM_DATA_KEY } from "../objects/diagram/model/diagram.ts";
 import type { CanvasObjectResizeAdapter, ObjectGeometryEntry } from "./canvas-object-plugin.ts";
+
+const NATIVE_MINDMAP_KEY: typeof NativeMindmapStorageKey = "notespaceMindmaps";
 
 function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -25,6 +28,7 @@ export function authoredSceneData(data: Record<string, unknown>) {
     },
     files: {},
     [DIAGRAM_DATA_KEY]: data[DIAGRAM_DATA_KEY] ?? [],
+    [NATIVE_MINDMAP_KEY]: Array.isArray(data[NATIVE_MINDMAP_KEY]) ? data[NATIVE_MINDMAP_KEY] : [],
   };
 }
 

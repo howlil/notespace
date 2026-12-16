@@ -18,14 +18,16 @@ const (
 	MaxAssetIDLength             = 160
 	InternalAssetPathPrefix      = "/api/workspaces/"
 	InternalWorkspaceRoutePrefix = "/workspaces/"
+	InternalCardRoutePrefix      = "/cards/"
 	ReusableIconAssetPrefix      = "eraser-icon-"
 )
 
 var (
-	ErrWorkspaceNotFound = apperr.NotFound("Workspace not found")
-	ErrWorkspaceInvalid  = apperr.Invalid("Invalid title, content, or version")
-	ErrWorkspaceConflict = apperr.Conflict("workspace_conflict", "This workspace changed in another tab. Your edits remain here; reload only after preserving them.")
-	ErrCategoryNotEmpty  = apperr.NotEmpty("", "Delete or move the workspaces in this category first.")
+	ErrWorkspaceNotFound    = apperr.NotFound("Workspace not found")
+	ErrWorkspaceInvalid     = apperr.Invalid("Invalid title, content, or version")
+	ErrWorkspaceConflict    = apperr.Conflict("workspace_conflict", "This workspace changed in another tab. Your edits remain here; reload only after preserving them.")
+	ErrWorkspaceHasChildren = apperr.NotEmpty("workspace_has_children", "Move or delete this workspace's sub-workspaces first.")
+	ErrWorkspaceCycle       = apperr.Invalid("Cannot move a workspace into itself or one of its sub-workspaces.")
 
 	ErrNoteNotFound = apperr.NotFound("Note or Canvas instance not found")
 	ErrNoteInvalid  = apperr.Invalid("Invalid note document, Canvas reference, geometry, or version")
@@ -34,8 +36,14 @@ var (
 	ErrNoteTrashed  = apperr.Conflict("note_trashed", "This Note is in Trash. Restore it to edit or place it.")
 	ErrNoteInUse    = apperr.Conflict("note_in_use", "This Note is still placed on a Canvas.")
 
+	ErrTagInvalid  = apperr.Invalid("Invalid tag name or identifier")
+	ErrTagNotFound = apperr.NotFound("Tag not found")
+	ErrTagConflict = apperr.Conflict("tag_conflict", "Tag already exists or conflicts with another tag.")
+	ErrTagCycle    = apperr.Invalid("Cannot set a tag's parent to itself or one of its descendant tags.")
+
 	ErrAssetNotFound = apperr.NotFound("Image asset not found")
 	ErrAssetInvalid  = apperr.Invalid("Invalid image asset")
+	ErrAssetTooLarge = apperr.Invalid("Asset exceeds maximum allowed size")
 
 	ErrBackupInvalid = apperr.Invalid("Invalid backup archive")
 )

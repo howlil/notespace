@@ -30,7 +30,7 @@ func TestCanvasNoteCreateUpdateConflictRetryAndRemove(t *testing.T) {
 		ClientInstanceID:      "instance-1",
 		ElementID:             "element-1",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                canvas,
 		X:                     40,
 		Y:                     64,
@@ -58,7 +58,7 @@ func TestCanvasNoteCreateUpdateConflictRetryAndRemove(t *testing.T) {
 		t.Fatalf("idempotent retry changed identity: first=%+v retry=%+v", created, retried)
 	}
 
-	updatedDocument := json.RawMessage(`{"type":"markdown","text":"edited"}`)
+	updatedDocument := mdDoc("edited")
 	updated := call(t, api, http.MethodPut, "/api/notes/"+created.Note.ID, domain.UpdateNoteRequest{Document: updatedDocument, ExpectedRevision: created.Note.Revision})
 	expect(t, updated, http.StatusOK)
 	var updatedNote domain.Note
@@ -145,7 +145,7 @@ func TestCanvasNoteCreateRollsBackOnUnknownWorkspace(t *testing.T) {
 		ClientInstanceID:      "orphan-instance",
 		ElementID:             "orphan-element",
 		ExpectedCanvasVersion: 1,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                testNoteCanvas("orphan-element", "orphan-note", "orphan-instance", false),
 		X:                     40,
 		Y:                     64,
@@ -203,16 +203,18 @@ func TestListNotesAndNoteInfoHTTPContracts(t *testing.T) {
 		t.Fatalf("unexpected note-1 summary: %+v", listPayload.Notes[1])
 	}
 
-	// Limit and query filtering.
-	limitRes := call(t, api, http.MethodGet, "/api/notes?limit=1", nil)
+	// Limit, offset, and query filtering.
+	limitRes := call(t, api, http.MethodGet, "/api/notes?limit=1&offset=0&sort=title", nil)
 	expect(t, limitRes, http.StatusOK)
 	var limitPayload domain.NoteListResult
 	if err := json.Unmarshal(limitRes.Body.Bytes(), &limitPayload); err != nil {
 		t.Fatal(err)
 	}
-	if len(limitPayload.Notes) != 1 {
-		t.Fatalf("GET /api/notes?limit=1 len = %d, want 1", len(limitPayload.Notes))
+	if len(limitPayload.Notes) != 1 || limitPayload.Total != 2 || !limitPayload.HasMore || limitPayload.Notes[0].ID != "http-note-1" {
+		t.Fatalf("GET /api/notes?limit=1&sort=title = %+v", limitPayload)
 	}
+	expect(t, call(t, api, http.MethodGet, "/api/notes?placed=invalid", nil), http.StatusBadRequest)
+	expect(t, call(t, api, http.MethodGet, "/api/notes?sort=invalid", nil), http.StatusBadRequest)
 
 	queryRes := call(t, api, http.MethodGet, "/api/notes?q=detailed", nil)
 	expect(t, queryRes, http.StatusOK)
@@ -227,8 +229,8 @@ func TestListNotesAndNoteInfoHTTPContracts(t *testing.T) {
 	// Noise query must return empty list.
 	noiseRes := call(t, api, http.MethodGet, "/api/notes?q=paragraph", nil)
 	expect(t, noiseRes, http.StatusOK)
-	if strings.TrimSpace(noiseRes.Body.String()) != `{"notes":[]}` {
-		t.Fatalf("noise query body = %s, want {\"notes\":[]}", noiseRes.Body.String())
+	if strings.TrimSpace(noiseRes.Body.String()) != `{"notes":[],"total":0,"hasMore":false}` {
+		t.Fatalf("noise query body = %s, want {\"notes\":[],\"total\":0,\"hasMore\":false}", noiseRes.Body.String())
 	}
 
 	// Validation errors on query params.
@@ -296,7 +298,7 @@ func TestUpdateNoteAcceptsOnlyMarkdownOverHTTP(t *testing.T) {
 	ws := decodeWorkspace(t, call(t, api, http.MethodPost, "/api/workspaces", map[string]string{"title": "Slice 4"}))
 	createRes := call(t, api, http.MethodPost, "/api/workspaces/"+ws.ID+"/note-instances", domain.CreateNoteInstanceRequest{
 		ClientRequestID: "s4-req-1", ClientNoteID: "s4-note-1", ClientInstanceID: "s4-inst-1", ElementID: "s4-el-1",
-		ExpectedCanvasVersion: ws.CanvasVersion, Document: json.RawMessage(`{"type":"markdown","text":""}`),
+		ExpectedCanvasVersion: ws.CanvasVersion, Document: domain.EmptyDocV2(),
 		Canvas: testNoteCanvas("s4-el-1", "s4-note-1", "s4-inst-1", false),
 		X:      20, Y: 30, Width: 320, Height: 180,
 	})
@@ -307,16 +309,19 @@ func TestUpdateNoteAcceptsOnlyMarkdownOverHTTP(t *testing.T) {
 
 	for _, badDoc := range []string{
 		`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"retired rich document"}]}]}`,
-		`{"type":"markdown","text":"x","html":"<b>x</b>"}`,
-		`{"type":"markdown","text":42}`,
-		`{"type":"markdown","text":"a\u0000b"}`,
+		`{"type":"markdown","text":"legacy markdown"}`,
+		`{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:alert(1)"}}]}]}]}`,
+		`{"type":"doc","version":2,"content":[{"type":"paragraph","content":[{"type":"text","text":"a\u0000b"}]}]}`,
 	} {
 		expect(t, call(t, api, http.MethodPut, "/api/notes/s4-note-1", domain.UpdateNoteRequest{Document: json.RawMessage(badDoc), ExpectedRevision: 2}), http.StatusBadRequest)
 	}
 }
 
 func mdDoc(text string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]string{"type": "markdown", "text": text})
+	raw, err := domain.ConvertMarkdownToDocV2(text)
+	if err != nil {
+		panic(err)
+	}
 	return raw
 }
 
@@ -353,7 +358,7 @@ func TestDeleteNoteRequiresEmptyUnplacedNote(t *testing.T) {
 		ClientInstanceID:      "delete-instance",
 		ElementID:             "delete-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":""}`),
+		Document:              domain.EmptyDocV2(),
 		Canvas:                testNoteCanvas("delete-element", "delete-note", "delete-instance", false),
 		X:                     40, Y: 64, Width: 320, Height: 180,
 	})
@@ -395,7 +400,7 @@ func TestNoteTrashRoutesCoexistWithWorkspaceTrash(t *testing.T) {
 	created := call(t, api, http.MethodPost, "/api/workspaces/"+workspace.ID+"/note-instances", domain.CreateNoteInstanceRequest{
 		ClientRequestID: "r1", ClientNoteID: "trash-note", ClientInstanceID: "trash-instance", ElementID: "trash-element",
 		ExpectedCanvasVersion: workspace.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"keep me"}`),
+		Document:              mdDoc("keep me"),
 		Canvas:                testNoteCanvas("trash-element", "trash-note", "trash-instance", false),
 		X:                     40, Y: 64, Width: 320, Height: 180,
 	})
@@ -438,4 +443,169 @@ func TestNoteTrashRoutesCoexistWithWorkspaceTrash(t *testing.T) {
 	expect(t, call(t, api, http.MethodPost, "/api/notes/trash-note/trash", nil), http.StatusNoContent)
 	expect(t, call(t, api, http.MethodDelete, "/api/trash/notes/trash-note", nil), http.StatusNoContent)
 	expect(t, call(t, api, http.MethodGet, "/api/notes/trash-note", nil), http.StatusNotFound)
+}
+
+func TestCreateStandaloneNoteOverHTTP(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "standalone-note.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := newAPI(st)
+
+	// Empty body creates an empty unplaced markdown note.
+	emptyRes := call(t, api, http.MethodPost, "/api/notes", nil)
+	expect(t, emptyRes, http.StatusCreated)
+	var emptyNote domain.Note
+	if err := json.Unmarshal(emptyRes.Body.Bytes(), &emptyNote); err != nil {
+		t.Fatal(err)
+	}
+	if emptyNote.ID == "" || emptyNote.Revision != 1 || string(emptyNote.Document) != string(domain.EmptyDocV2()) {
+		t.Fatalf("empty standalone note = %+v", emptyNote)
+	}
+	expect(t, call(t, api, http.MethodGet, "/api/notes/"+emptyNote.ID, nil), http.StatusOK)
+
+	// Initial markdown document is validated, persisted, and discoverable via unplaced list + search.
+	doc := mdDoc("# Standalone Card\n\nInitial body")
+	createdRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{Document: doc})
+	expect(t, createdRes, http.StatusCreated)
+	var created domain.Note
+	if err := json.Unmarshal(createdRes.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.ID == emptyNote.ID || string(created.Document) != string(doc) {
+		t.Fatalf("created standalone note = %+v", created)
+	}
+
+	unplacedRes := call(t, api, http.MethodGet, "/api/notes?placed=unplaced&q=Standalone", nil)
+	expect(t, unplacedRes, http.StatusOK)
+	if !strings.Contains(unplacedRes.Body.String(), `"id":"`+created.ID+`"`) || !strings.Contains(unplacedRes.Body.String(), `"label":"Standalone Card"`) {
+		t.Fatalf("unplaced query after standalone create = %s", unplacedRes.Body.String())
+	}
+
+	// Invalid document payload is rejected with 400.
+	expect(t, call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Document: json.RawMessage(`{"type":"doc","content":[]}`),
+	}), http.StatusBadRequest)
+}
+
+func TestDeleteNoteHighlightClearsBacklinksOverHTTP(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "highlight-delete-http.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := newAPI(st)
+
+	sourceRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Source Document\n\nBody content"),
+	})
+	expect(t, sourceRes, http.StatusCreated)
+	var source domain.Note
+	if err := json.Unmarshal(sourceRes.Body.Bytes(), &source); err != nil {
+		t.Fatal(err)
+	}
+
+	hlRes := call(t, api, http.MethodPost, "/api/notes/"+source.ID+"/highlights", domain.CreateNoteHighlightRequest{
+		Kind:       "text",
+		Color:      "yellow",
+		Page:       1,
+		Rects:      []domain.NoteHighlightRect{{X: 0.1, Y: 0.2, Width: 0.5, Height: 0.05}},
+		Quote:      "hyperion highlight quote",
+		Annotation: "note for review",
+	})
+	expect(t, hlRes, http.StatusCreated)
+	var created domain.CreateNoteHighlightResult
+	if err := json.Unmarshal(hlRes.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm the highlight creates a backlink to the source note before deletion.
+	infoBeforeRes := call(t, api, http.MethodGet, "/api/notes/"+source.ID+"/info", nil)
+	expect(t, infoBeforeRes, http.StatusOK)
+	var infoBefore domain.NoteInfo
+	if err := json.Unmarshal(infoBeforeRes.Body.Bytes(), &infoBefore); err != nil {
+		t.Fatal(err)
+	}
+	if len(infoBefore.Backlinks) != 1 || infoBefore.Backlinks[0].NoteID != created.Note.ID {
+		t.Fatalf("source backlinks before delete = %+v, want highlight note %q", infoBefore.Backlinks, created.Note.ID)
+	}
+
+	// Delete the highlight over HTTP.
+	expect(t, call(t, api, http.MethodDelete, "/api/notes/"+source.ID+"/highlights/"+created.Highlight.ID, nil), http.StatusNoContent)
+
+	// Source info must return zero backlinks (no ghost resurrection).
+	infoAfterRes := call(t, api, http.MethodGet, "/api/notes/"+source.ID+"/info", nil)
+	expect(t, infoAfterRes, http.StatusOK)
+	var infoAfter domain.NoteInfo
+	if err := json.Unmarshal(infoAfterRes.Body.Bytes(), &infoAfter); err != nil {
+		t.Fatal(err)
+	}
+	if len(infoAfter.Backlinks) != 0 {
+		t.Fatalf("source backlinks after highlight delete = %+v, want empty", infoAfter.Backlinks)
+	}
+
+	// Highlight list is empty, highlight note is trashed, and search excludes it.
+	highlightsAfterRes := call(t, api, http.MethodGet, "/api/notes/"+source.ID+"/highlights", nil)
+	expect(t, highlightsAfterRes, http.StatusOK)
+	if strings.TrimSpace(highlightsAfterRes.Body.String()) != "[]" {
+		t.Fatalf("highlights after delete = %s, want []", highlightsAfterRes.Body.String())
+	}
+
+	hlNoteRes := call(t, api, http.MethodGet, "/api/notes/"+created.Note.ID, nil)
+	expect(t, hlNoteRes, http.StatusOK)
+	var hlNote domain.Note
+	if err := json.Unmarshal(hlNoteRes.Body.Bytes(), &hlNote); err != nil || hlNote.DeletedAt == "" {
+		t.Fatalf("deleted highlight note = %s, %v; want deletedAt set", hlNoteRes.Body.String(), err)
+	}
+
+	searchRes := call(t, api, http.MethodGet, "/api/search?q=hyperion", nil)
+	expect(t, searchRes, http.StatusOK)
+	if strings.TrimSpace(searchRes.Body.String()) != "[]" {
+		t.Fatalf("search after highlight delete = %s, want []", searchRes.Body.String())
+	}
+}
+
+func TestDuplicateNoteAndBatchTrashHTTPAPI(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "dup-http.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	api := newAPI(st)
+
+	createRes := call(t, api, http.MethodPost, "/api/notes", domain.CreateNoteRequest{
+		Kind:     domain.NoteKindNote,
+		Document: mdDoc("# Roadmap Card\n\nBody details"),
+	})
+	expect(t, createRes, http.StatusCreated)
+	var orig domain.Note
+	if err := json.Unmarshal(createRes.Body.Bytes(), &orig); err != nil {
+		t.Fatal(err)
+	}
+
+	dupRes := call(t, api, http.MethodPost, "/api/notes/"+orig.ID+"/duplicate", nil)
+	expect(t, dupRes, http.StatusCreated)
+	var dup domain.Note
+	if err := json.Unmarshal(dupRes.Body.Bytes(), &dup); err != nil {
+		t.Fatal(err)
+	}
+	if dup.ID == "" || dup.ID == orig.ID || dup.Revision != 1 {
+		t.Fatalf("dup note = %+v", dup)
+	}
+	if domain.SummarizeDocument(dup.Document).Label != "Roadmap Card (Copy)" {
+		t.Fatalf("dup label = %q, want Roadmap Card (Copy)", domain.SummarizeDocument(dup.Document).Label)
+	}
+
+	// Batch trash both notes atomically.
+	expect(t, call(t, api, http.MethodPost, "/api/notes/batch-trash", domain.BatchTrashNotesRequest{
+		NoteIDs: []string{orig.ID, dup.ID},
+	}), http.StatusNoContent)
+
+	// Duplicating a trashed note must return 404.
+	expect(t, call(t, api, http.MethodPost, "/api/notes/"+orig.ID+"/duplicate", nil), http.StatusNotFound)
 }

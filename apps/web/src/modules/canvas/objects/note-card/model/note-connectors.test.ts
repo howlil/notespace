@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arrowsBoundTo, pruneBoundElements, releaseArrowBindings } from "./note-connectors.ts";
+import {
+  arrowsBoundTo,
+  collectBoundArrowsToRemove,
+  pruneBoundElements,
+  releaseArrowBindings,
+} from "./note-connectors.ts";
 
 type TestElement = {
   id: string;
@@ -38,4 +43,25 @@ test("updateElement callback is used when releasing bindings or pruning boundEle
   const pruned = pruneBoundElements([note], new Set(["arrow-in", "arrow-other"]), (el, patch) => ({ ...el, ...patch, version: 3 } as typeof note & { version: number }));
   assert.equal(pruned[0].boundElements, null);
   assert.equal((pruned[0] as typeof note & { version: number }).version, 3);
+});
+
+test("collectBoundArrowsToRemove finds bound arrows and arrow text labels for atomic cleanup", () => {
+  type FullElement = TestElement & { containerId?: string | null; isDeleted?: boolean };
+  const shape: FullElement = {
+    id: "shape",
+    boundElements: [{ id: "arrow-in", type: "arrow" }, { id: "arrow-other", type: "arrow" }],
+  };
+  const label: FullElement = { id: "arrow-in-label", containerId: "arrow-in" };
+  const deletedArrow: FullElement = { id: "arrow-deleted", isDeleted: true, startBinding: { elementId: "note" } };
+  const elements: FullElement[] = [note, shape, arrowIn, arrowOut, unrelated, label, deletedArrow];
+
+  const { arrowIds, boundTextIds, arrows } = collectBoundArrowsToRemove(elements, new Set(["note"]));
+  assert.deepEqual(Array.from(arrowIds).sort(), ["arrow-in", "arrow-out"]);
+  assert.deepEqual(Array.from(boundTextIds), ["arrow-in-label"]);
+  assert.equal(arrows.length, 2);
+
+  // Pruning opposite endpoint removes arrow-in while preserving arrow-other
+  const removedAll = new Set(["note", ...arrowIds, ...boundTextIds]);
+  const pruned = pruneBoundElements(elements, removedAll);
+  assert.deepEqual(pruned.find((el) => el.id === "shape")?.boundElements, [{ id: "arrow-other", type: "arrow" }]);
 });

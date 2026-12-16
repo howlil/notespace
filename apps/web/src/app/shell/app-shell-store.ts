@@ -1,11 +1,13 @@
 import { createStore } from "../../shared/lib/store.ts";
 
 export type SettingsTab = "general" | "data";
+export type QuickOpenMode = "navigate" | "new-tab";
 
 export interface AppShellState {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   quickOpen: boolean;
+  quickOpenMode: QuickOpenMode;
   canvasFullMode: boolean;
 }
 
@@ -13,6 +15,7 @@ const initialAppShellState: AppShellState = {
   settingsOpen: false,
   settingsTab: "general",
   quickOpen: false,
+  quickOpenMode: "navigate",
   canvasFullMode: false,
 };
 
@@ -38,16 +41,26 @@ export function setAppSettingsTab(tab: SettingsTab) {
   ));
 }
 
-export function openQuickOpen() {
+export function openQuickOpen(mode?: QuickOpenMode): void;
+export function openQuickOpen(mode?: unknown): void;
+export function openQuickOpen(mode?: QuickOpenMode | unknown) {
+  const nextMode: QuickOpenMode = mode === "new-tab" ? "new-tab" : "navigate";
   appShellStore.setState((current) => (
-    current.quickOpen ? current : { ...current, quickOpen: true }
+    current.quickOpen && current.quickOpenMode === nextMode
+      ? current
+      : { ...current, quickOpen: true, quickOpenMode: nextMode }
   ));
 }
 
 export function setQuickOpen(open: boolean) {
-  appShellStore.setState((current) => (
-    current.quickOpen === open ? current : { ...current, quickOpen: open }
-  ));
+  appShellStore.setState((current) => {
+    if (open) {
+      return current.quickOpen ? current : { ...current, quickOpen: true };
+    }
+    return !current.quickOpen && current.quickOpenMode === "navigate"
+      ? current
+      : { ...current, quickOpen: false, quickOpenMode: "navigate" };
+  });
 }
 
 export function setCanvasFullMode(next: boolean) {

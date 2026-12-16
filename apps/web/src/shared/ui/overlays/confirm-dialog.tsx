@@ -1,13 +1,13 @@
 import { Trash2 } from "lucide-react";
+import { Button } from "../controls/button";
 import {
-  Button,
   Dialog,
   DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogTitle,
-} from "../index";
+} from "./dialog";
 import { useExclusivePopup } from "./dismissable";
 
 type Props = {

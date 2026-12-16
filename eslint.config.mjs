@@ -15,8 +15,9 @@ const layerDependencies = {
   shared: ["shared"],
 };
 const allowedModuleDependencies = {
-  workspace: ["canvas", "note-editor"],
-  canvas: ["note-editor"],
+  workspace: ["canvas", "mindmap", "note-editor"],
+  canvas: ["note-editor", "mindmap"],
+  mindmap: [],
   library: [],
   "note-editor": [],
 };
@@ -122,6 +123,34 @@ const uiTokens = {
           node,
           messageId: "token",
           data: { reason: "Use a semantic z-index token (z-[var(--z-*)]) from globals.css instead of arbitrary numeric z-index values." },
+        });
+      }
+      if (/\b(?:shadow-(?:xs|sm|md|lg|xl|2xl|inner)|drop-shadow(?:-[a-z]+)?)\b/.test(value) || /var\(--shadow-(?:xs|sm|md)\)/.test(value)) {
+        context.report({
+          node,
+          messageId: "token",
+          data: { reason: "Use flat 1px border-line surfaces or the semantic --shadow-float / --shadow-modal tokens instead of raw Tailwind shadows or undefined shadow variables." },
+        });
+      }
+      if (/\bbackdrop-blur(?:-[a-z]+)?\b/.test(value)) {
+        context.report({
+          node,
+          messageId: "token",
+          data: { reason: "Use opaque bg-surface panels without backdrop-blur to match the Notespace design system." },
+        });
+      }
+      if (/\btext-\[(?:9|[1-9]\d)(?:\.\d+)?px\]/.test(value)) {
+        context.report({
+          node,
+          messageId: "token",
+          data: { reason: "Use semantic type scale tokens (text-2xs, text-xs, text-sm, text-base, text-title) instead of arbitrary pixel font sizes." },
+        });
+      }
+      if (/\brounded(?:-[trblxy]+)?-\[\d+(?:\.\d+)?px\]/.test(value)) {
+        context.report({
+          node,
+          messageId: "token",
+          data: { reason: "Use standard Tailwind radius tokens (rounded-sm, rounded-md, rounded-lg, rounded-xl, rounded-full) instead of arbitrary pixel radii." },
         });
       }
     };

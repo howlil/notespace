@@ -11,6 +11,7 @@ import (
 	"github.com/howlil/notespace/apps/server/internal/domain/archive"
 	"hash/crc32"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -26,11 +27,11 @@ func TestWorkspaceTrashRestoresIdentityAndAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	category, err := store.CreateCategory(ctx, "Distributed Systems")
+	parent, err := store.CreateWorkspace(ctx, "Distributed Systems")
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.CreateWorkspace(ctx, "Consensus", category.ID)
+	workspace, err := store.CreateWorkspace(ctx, "Consensus", &parent.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestWorkspaceTrashRestoresIdentityAndAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.ID != workspace.ID || restored.CategoryID != category.ID || restored.Title != workspace.Title {
+	if restored.ID != workspace.ID || restored.ParentID == nil || *restored.ParentID != parent.ID || restored.Title != workspace.Title || restored.RestoredToRoot {
 		t.Fatalf("restored workspace = %+v", restored)
 	}
 	storedAsset, err := store.GetAsset(ctx, workspace.ID, "diagram")
@@ -148,11 +149,11 @@ func TestFullLibraryArchiveRestoreRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	category, err := store.CreateCategory(ctx, "Backend")
+	parent, err := store.CreateWorkspace(ctx, "Backend")
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.CreateWorkspace(ctx, "Postgres", category.ID)
+	workspace, err := store.CreateWorkspace(ctx, "Postgres", &parent.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestFullLibraryArchiveRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("temporary workspace survived restore: %v", err)
 	}
 	restored, err := store.GetWorkspace(ctx, workspace.ID)
-	if err != nil || restored.Title != "Postgres" || restored.CategoryID != category.ID {
+	if err != nil || restored.Title != "Postgres" || restored.ParentID == nil || *restored.ParentID != parent.ID {
 		t.Fatalf("restored workspace = %+v err=%v", restored, err)
 	}
 	storedAsset, err := store.GetAsset(ctx, workspace.ID, "schema")
@@ -378,7 +379,7 @@ func TestCanvasNotesRoundTripThroughArchive(t *testing.T) {
 		name     string
 		document json.RawMessage
 	}{
-		{"markdown", json.RawMessage(`{"type":"markdown","text":"# Round trip\n\n- [x] done\n  **tetap utuh**  "}`)},
+		{"doc_v2", mdDoc("# Round trip\n\n- [x] done\n  **tetap utuh**  ")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertCanvasNoteBackupRoundTrip(t, tc.document)
@@ -517,12 +518,18 @@ func TestArchiveRestoreAcceptsLegacyV2AndScrubsRetiredArtifacts(t *testing.T) {
 			raw["schemaVersion"] = 15
 			raw["studySessions"] = []any{}
 			raw["captures"] = []any{}
+			raw["categories"] = []map[string]any{
+				{"id": "legacy", "title": "Uncategorized", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"},
+			}
 			workspaces := raw["workspaces"].([]any)
 			wsProject := workspaces[0].(map[string]any)["project"].(map[string]any)
+			wsProject["categoryId"] = "legacy"
 			wsProject["canvas"].(map[string]any)["data"] = retiredCanvas
 			wsProject["splitRatio"] = 0.5
 			trash := raw["trash"].([]any)
+			trash[0].(map[string]any)["categoryId"] = "legacy"
 			trProject := trash[0].(map[string]any)["payload"].(map[string]any)["project"].(map[string]any)
+			trProject["categoryId"] = "legacy"
 			trProject["canvas"].(map[string]any)["data"] = retiredCanvas
 			body, err = json.Marshal(raw)
 			if err != nil {
@@ -592,7 +599,7 @@ func TestTrashedWorkspaceRestoresAndExportsAfterPlacedNoteDeleted(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	document := json.RawMessage(`{"type":"markdown","text":"temporary note"}`)
+	document := mdDoc("temporary note")
 	created, err := store.CreateNoteInstance(ctx, workspace.ID, domain.CreateNoteInstanceRequest{
 		ClientRequestID:       "req-trash-note",
 		ClientNoteID:          "note-deleted-while-trashed",
@@ -783,7 +790,7 @@ func TestRestoreRollsBackAfterBorrowedAssetQueryFails(t *testing.T) {
 		ClientInstanceID:      "instance-rollback",
 		ElementID:             "el-rollback",
 		ExpectedCanvasVersion: 1,
-		Document:              json.RawMessage(`{"type":"markdown","text":"Keep on rollback"}`),
+		Document:              mdDoc("Keep on rollback"),
 		Canvas:                domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: json.RawMessage(`{"elements":[{"id":"el-rollback","isDeleted":false,"customData":{"notespaceNote":{"noteId":"note-rollback","instanceId":"instance-rollback"}}}],"appState":{},"files":{}}`)},
 		Width:                 240,
 		Height:                120,
@@ -822,5 +829,171 @@ func TestRestoreRollsBackAfterBorrowedAssetQueryFails(t *testing.T) {
 	gotNote, err := store.GetNote(ctx, noteResult.Note.ID)
 	if err != nil || gotNote.ID != noteResult.Note.ID {
 		t.Fatalf("note after rollback = %+v, %v", gotNote, err)
+	}
+}
+
+func TestStreamingBackupPreservesNoteRevisionsAndExternalizedMedia(t *testing.T) {
+	ctx := context.Background()
+	st1, err := Open(ctx, filepath.Join(t.TempDir(), "src.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	ws, err := st1.CreateWorkspace(ctx, "Media Board")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// > 256 KiB payload triggers externalized disk storage.
+	largePayload := bytes.Repeat([]byte("PDFDATA!"), 40*1024) // 320 KiB
+	stored, err := st1.PutAsset(ctx, domain.StoredAsset{
+		ID:          "large-pdf",
+		WorkspaceID: ws.ID,
+		MimeType:    "application/pdf",
+		Data:        largePayload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.BlobSHA256 == "" {
+		t.Fatal("expected large PDF to be externalized to disk")
+	}
+	note, err := st1.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: mdDoc("# V1\n\n[pdf: Sample](/api/workspaces/" + ws.ID + "/assets/large-pdf)"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st1.UpdateNote(ctx, note.ID, domain.UpdateNoteRequest{
+		Document:         mdDoc("# V2 updated"),
+		ExpectedRevision: note.Revision,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "stream.zip")
+	fOut, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.ExportBackupArchiveTo(ctx, fOut); err != nil {
+		_ = fOut.Close()
+		t.Fatalf("ExportBackupArchiveTo: %v", err)
+	}
+	info, err := fOut.Stat()
+	if err != nil {
+		_ = fOut.Close()
+		t.Fatal(err)
+	}
+	_ = fOut.Close()
+
+	st2, err := Open(ctx, filepath.Join(t.TempDir(), "dst.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	fIn, err := os.Open(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fIn.Close()
+	if err := st2.RestoreBackupArchiveFromFile(ctx, fIn, info.Size()); err != nil {
+		t.Fatalf("RestoreBackupArchiveFromFile: %v", err)
+	}
+
+	revs, err := st2.ListNoteRevisions(ctx, updated.ID)
+	if err != nil {
+		t.Fatalf("ListNoteRevisions after restore: %v", err)
+	}
+	if len(revs) != 1 || revs[0].Revision != 1 {
+		t.Fatalf("restored revisions = %+v, want 1 revision at rev 1", revs)
+	}
+	gotAsset, err := st2.GetAsset(ctx, ws.ID, "large-pdf")
+	if err != nil || !bytes.Equal(gotAsset.Data, largePayload) {
+		t.Fatalf("restored externalized media mismatch: err=%v len=%d", err, len(gotAsset.Data))
+	}
+}
+
+func TestBackupRoundTripPreservesTagHierarchyAndViewCardOrder(t *testing.T) {
+	ctx := context.Background()
+	st1, err := Open(ctx, filepath.Join(t.TempDir(), "src-tags.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	parentTag, err := st1.CreateTag(ctx, "ZetaRoot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Alphabetically earlier than parent so topological restore ordering is exercised!
+	childTag, err := st1.CreateTag(ctx, "AlphaChild", &parentTag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note1, err := st1.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card 1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	note2, err := st1.CreateNote(ctx, domain.CreateNoteRequest{Document: mdDoc("# Card 2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.AssignNoteTag(ctx, note1.ID, parentTag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.AssignNoteTag(ctx, note2.ID, childTag.ID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := st1.CreateTagView(ctx, parentTag.ID, domain.CreateTagViewRequest{
+		Name:      "Ordered Board",
+		Kind:      "kanban",
+		CardOrder: map[string][]string{"col-a": {note2.ID, note1.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zipBytes, err := st1.ExportBackupArchive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st2, err := Open(ctx, filepath.Join(t.TempDir(), "dst-tags.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	if err := st2.RestoreBackupArchive(ctx, zipBytes); err != nil {
+		t.Fatalf("RestoreBackupArchive: %v", err)
+	}
+
+	tags, err := st2.ListTags(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagByID := map[string]domain.Tag{}
+	for _, tg := range tags {
+		tagByID[tg.ID] = tg
+	}
+	if tagByID[childTag.ID].ParentID == nil || *tagByID[childTag.ID].ParentID != parentTag.ID {
+		t.Fatalf("restored childTag parentId = %+v, want %q", tagByID[childTag.ID].ParentID, parentTag.ID)
+	}
+	db, err := st2.GetTagDatabase(ctx, parentTag.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOrder := false
+	for _, vw := range db.Views {
+		if vw.ID == view.ID {
+			if reflect.DeepEqual(vw.CardOrder["col-a"], []string{note2.ID, note1.ID}) {
+				foundOrder = true
+			}
+		}
+	}
+	if !foundOrder {
+		t.Fatalf("restored views missing cardOrder: %+v", db.Views)
 	}
 }

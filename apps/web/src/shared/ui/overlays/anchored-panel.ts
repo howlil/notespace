@@ -15,6 +15,7 @@ interface AnchoredPanelOptions {
 
 const viewportGap = 8;
 const anchorGap = 8;
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export function useAnchoredPanelPosition(
   anchorRef: RefObject<HTMLElement | null>,
@@ -91,7 +92,7 @@ export function useAnchoredPanelPosition(
     });
   }, [anchorRef, fallbackHeight, fallbackWidth, options.horizontalAlignment, options.preferredAxis, panelRef]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!open) {
       setPosition(null);
       return undefined;

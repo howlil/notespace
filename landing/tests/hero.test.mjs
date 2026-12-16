@@ -25,15 +25,15 @@ const globalsPath = join(appDir, 'shared', 'styles', 'globals.css')
 // Control and state names the copy uses. Each must appear in the copy and in the app's own source.
 const APP_LABELS = [
   'Undo', 'Redo', 'Fit canvas', 'Object snapping', 'Compact', 'Docked',
-  'Connect', 'Place existing Note', 'Info & backlinks', 'Move to Trash',
+  'Connect', 'Place in workspace', 'Info & backlinks', 'Move to Trash',
   'Remove instance', 'LaTeX',
   'Run JavaScript', 'Preview HTML', 'Copy code', 'Code theme',
   'Line numbers', 'Fit to content', 'Delete code block',
-  'Categories', 'Explorer', 'Previous', 'Next', 'Quick Open', 'Trash',
+  'New sub-workspace', 'Explorer', 'Previous', 'Next', 'Quick Open', 'Trash',
   'Delete permanently', 'Export ZIP', 'Restore backup', 'Retry merged save', 'Download draft',
   'Use saved Canvas', 'Keep editing', 'Device recovery snapshots are available in the Windows desktop app.',
   'System', 'Light', 'Dark', 'Color theme', 'Paper', 'Stone', 'Sage', 'Amber', 'Graphite',
-  'Saved in this browser', 'Saved on this device',
+  'Stored in your Notespace server SQLite library', 'Saved on this device',
 ]
 
 // Pixel size from the WebP header: simple (VP8), extended (VP8X) or lossless (VP8L) container.

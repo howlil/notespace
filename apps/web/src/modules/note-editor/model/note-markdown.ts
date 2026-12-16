@@ -2,13 +2,16 @@ import { Marked, type Tokens } from "marked";
 
 type Token = Tokens.Generic;
 import {
+  isLegacyMarkdownNoteDocument,
   NOTE_HIGHLIGHT_TONES,
   NOTE_TEXT_COLOR_TONES,
   normalizeNoteHexColor,
-  type NoteDocument,
+  noteFirstLine,
+  type AnyNoteDocument,
   type NoteHighlightValue,
   type NoteTextColorValue,
 } from "../../../entities/note.ts";
+import { noteDocumentToMarkdown } from "./note-markdown-codec.ts";
 
 /**
  * Notes are Markdown and nothing else. Rendering and export lex the text with marked and read
@@ -47,11 +50,16 @@ const inlineMath = {
 
 const notes = new Marked({ gfm: true, extensions: [blockMath, inlineMath] });
 
-export function lexNote(document: NoteDocument): Token[] {
+function documentMarkdownText(document: AnyNoteDocument): string {
+  return isLegacyMarkdownNoteDocument(document) ? document.text : noteDocumentToMarkdown(document);
+}
+
+export function lexNote(document: AnyNoteDocument): Token[] {
+  const text = documentMarkdownText(document);
   try {
-    return notes.lexer(document.text) as Token[];
+    return notes.lexer(text) as Token[];
   } catch {
-    return [{ type: "paragraph", raw: document.text, text: document.text, tokens: [{ type: "text", raw: document.text, text: document.text }] }];
+    return [{ type: "paragraph", raw: text, text, tokens: [{ type: "text", raw: text, text }] }];
   }
 }
 
@@ -140,11 +148,21 @@ function takeBlockId(token: Token): { token: Token; id: string; solo: boolean } 
   return { token: { ...token, tokens: rest }, id: match[2], solo: rest.length === 0 };
 }
 
-type Frame = { summary: string; open: boolean; index: number; raw: string; tokens: NoteToken[] };
+type Frame = { summary: string; headingDepth?: 1 | 2 | 3; open: boolean; index: number; raw: string; tokens: NoteToken[] };
 
 const DETAILS_OPEN = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>\s*$/i;
 const DETAILS_WHOLE = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>\s*([\s\S]*?)\s*<\/details>\s*$/i;
 const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
+
+function parseDetailsSummary(rawSummary: string): { summary: string; headingDepth?: 1 | 2 | 3 } {
+  const decoded = decodeEntities(rawSummary.trim());
+  const headingMatch = /^(#{1,3})\s+(.*)$/.exec(decoded);
+  if (!headingMatch) return { summary: decoded };
+  return {
+    summary: headingMatch[2].trim(),
+    headingDepth: headingMatch[1].length as 1 | 2 | 3,
+  };
+}
 
 /**
  * Turns lexer output into the blocks a renderer draws: callouts and toggles are assembled,
@@ -157,7 +175,17 @@ export function noteBlocks(tokens: readonly Token[], ctx: { details: number } = 
   const sink = () => stack.at(-1)?.tokens ?? out;
   const close = () => {
     const frame = stack.pop();
-    if (frame) sink().push({ type: "details", raw: frame.raw, summary: frame.summary, open: frame.open, index: frame.index, tokens: frame.tokens });
+    if (frame) {
+      sink().push({
+        type: "details",
+        raw: frame.raw,
+        summary: frame.summary,
+        ...(frame.headingDepth ? { headingDepth: frame.headingDepth } : {}),
+        open: frame.open,
+        index: frame.index,
+        tokens: frame.tokens,
+      });
+    }
   };
 
   for (const token of tokens) {
@@ -169,9 +197,26 @@ export function noteBlocks(tokens: readonly Token[], ctx: { details: number } = 
       const opener = DETAILS_OPEN.exec(raw);
       if (whole) {
         const index = ctx.details++;
-        sink().push({ type: "details", raw: token.raw, summary: decodeEntities(whole[2].trim()), open: Boolean(whole[1]), index, tokens: noteBlocks(notes.lexer(whole[3]), ctx) });
+        const parsedSummary = parseDetailsSummary(whole[2]);
+        sink().push({
+          type: "details",
+          raw: token.raw,
+          summary: parsedSummary.summary,
+          ...(parsedSummary.headingDepth ? { headingDepth: parsedSummary.headingDepth } : {}),
+          open: Boolean(whole[1]),
+          index,
+          tokens: noteBlocks(notes.lexer(whole[3]), ctx),
+        });
       } else if (opener) {
-        stack.push({ summary: decodeEntities(opener[2].trim()), open: Boolean(opener[1]), index: ctx.details++, raw: token.raw, tokens: [] });
+        const parsedSummary = parseDetailsSummary(opener[2]);
+        stack.push({
+          summary: parsedSummary.summary,
+          ...(parsedSummary.headingDepth ? { headingDepth: parsedSummary.headingDepth } : {}),
+          open: Boolean(opener[1]),
+          index: ctx.details++,
+          raw: token.raw,
+          tokens: [],
+        });
       } else if (DETAILS_CLOSE.test(raw) && stack.length) {
         close();
       } else {
@@ -238,7 +283,7 @@ function findBlock(tokens: readonly Token[], blockId: string): NoteToken | null 
 const BLOCK_PREVIEW_MAX = 120;
 
 /** Preview of the block carrying `^blockId` in another Note, or null when it no longer exists. */
-export function findBlockPreview(document: NoteDocument | null | undefined, blockId: string): string | null {
+export function findBlockPreview(document: AnyNoteDocument | null | undefined, blockId: string): string | null {
   if (!document || !blockId) return null;
   const block = findBlock(noteBlocks(lexNote(document)), blockId);
   const text = block ? blockText(block).replace(/\s+/g, " ").trim() : "";
@@ -248,9 +293,25 @@ export function findBlockPreview(document: NoteDocument | null | undefined, bloc
 
 export type NoteRoute = { workspaceId: string; noteId: string; blockId: string };
 
-/** Reads `/workspaces/<id>?noteId=<id>[&blockId=<id>]`; `_` as the workspace means none was chosen. */
+/**
+ * Reads `/cards/<id>[?blockId=<id>]` or `/workspaces/<id>?noteId=<id>[&blockId=<id>]`;
+ * `_` as the workspace means none was chosen.
+ */
 export function parseNoteRoute(href: string): NoteRoute | null {
-  const match = /^\/workspaces\/([^/?#]+)\?(.+)$/.exec(href.trim());
+  const trimmed = href.trim();
+  const cardMatch = /^\/cards\/([^/?#]+)(?:\?(.*))?$/.exec(trimmed);
+  if (cardMatch) {
+    let noteId = cardMatch[1];
+    try {
+      noteId = decodeURIComponent(noteId);
+    } catch {
+      return null;
+    }
+    if (!noteId || noteId.includes("/")) return null;
+    const query = new URLSearchParams(cardMatch[2] ?? "");
+    return { workspaceId: "", noteId, blockId: query.get("blockId") ?? "" };
+  }
+  const match = /^\/workspaces\/([^/?#]+)\?(.+)$/.exec(trimmed);
   if (!match) return null;
   const query = new URLSearchParams(match[2]);
   const noteId = query.get("noteId");
@@ -262,6 +323,24 @@ export function parseNoteRoute(href: string): NoteRoute | null {
     return null;
   }
   return { workspaceId: workspaceId === "_" ? "" : workspaceId, noteId, blockId: query.get("blockId") ?? "" };
+}
+
+/** Plain-text excerpt of a Note's body, skipping the leading title block when it matches `noteFirstLine`. */
+export function noteBodyExcerpt(document: AnyNoteDocument | null | undefined, maxLength = 180): string {
+  if (!document || maxLength <= 0) return "";
+  const text = documentMarkdownText(document);
+  if (!text.trim()) return "";
+  const blocks = noteBlocks(lexNote(document));
+  if (blocks.length === 0) return "";
+  const title = noteFirstLine(document);
+  const texts = blocks.map((block) => blockText(block).replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (texts.length === 0) return "";
+  const bodyBlocks = title && texts[0] === title ? texts.slice(1) : texts;
+  const joined = bodyBlocks.join(" ").replace(/\s+/g, " ").trim();
+  if (!joined) return "";
+  const chars = Array.from(joined);
+  if (chars.length <= maxLength) return joined;
+  return `${chars.slice(0, maxLength - 1).join("").trimEnd()}…`;
 }
 
 const TASK_LINE = /^((?:[ \t]*>)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+\[)([ xX])(\][ \t])/;
@@ -299,4 +378,135 @@ export function toggleNoteTask(text: string, index: number, checked: boolean): s
 /** Opens or closes the nth `<details>` toggle (source order) of a Note's Markdown. */
 export function toggleNoteDetails(text: string, index: number, open: boolean): string {
   return rewriteNth(text, DETAILS_LINE, index, (match) => `${match[1]}${open ? " open" : ""}${match[3]}`);
+}
+
+const EXISTING_BLOCK_ID_RE = /(?:^|\s)\^([A-Za-z0-9_-]+)/gm;
+
+function collectExistingBlockIds(text: string): Set<string> {
+  const ids = new Set<string>();
+  for (const match of text.matchAll(EXISTING_BLOCK_ID_RE)) {
+    if (match[1]) ids.add(match[1]);
+  }
+  return ids;
+}
+
+function defaultBlockId(): string {
+  return `b${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function generateUniqueBlockId(existing: Set<string>, generateId: () => string): string {
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const candidate = generateId().replace(/[^A-Za-z0-9_-]/g, "");
+    if (candidate && !existing.has(candidate)) return candidate;
+  }
+  const base = generateId().replace(/[^A-Za-z0-9_-]/g, "") || "b";
+  let suffix = 1;
+  while (existing.has(`${base}_${suffix}`)) suffix += 1;
+  return `${base}_${suffix}`;
+}
+
+type BlockSpan = { start: number; end: number };
+
+function topLevelBlockSpans(text: string, tokens: readonly Token[]): BlockSpan[] {
+  const spans: BlockSpan[] = [];
+  let pos = 0;
+  let detailsDepth = 0;
+  let detailsStart = 0;
+
+  for (const token of tokens) {
+    const raw = String(token.raw ?? "");
+    const start = text.startsWith(raw, pos) ? pos : text.indexOf(raw, pos);
+    if (start === -1) continue;
+    const end = start + raw.length;
+    pos = end;
+
+    if (detailsDepth > 0) {
+      if (token.type === "html") {
+        const trimmed = raw.trim();
+        if (DETAILS_OPEN.test(trimmed)) detailsDepth += 1;
+        else if (DETAILS_CLOSE.test(trimmed)) {
+          detailsDepth -= 1;
+          if (detailsDepth === 0) spans.push({ start: detailsStart, end });
+        }
+      }
+      continue;
+    }
+
+    if (token.type === "space" || token.type === "def") continue;
+
+    if (token.type === "html") {
+      const trimmed = raw.trim();
+      if (DETAILS_WHOLE.test(trimmed)) {
+        spans.push({ start, end });
+      } else if (DETAILS_OPEN.test(trimmed)) {
+        detailsStart = start;
+        detailsDepth = 1;
+      } else if (!DETAILS_CLOSE.test(trimmed)) {
+        spans.push({ start, end });
+      }
+      continue;
+    }
+
+    if (token.type === "paragraph" || token.type === "heading" || token.type === "text") {
+      const marked = takeBlockId(token);
+      if (marked?.solo && token.type === "paragraph" && spans.length > 0) {
+        continue;
+      }
+      spans.push({ start, end });
+      continue;
+    }
+
+    spans.push({ start, end });
+  }
+
+  if (detailsDepth > 0) {
+    spans.push({ start: detailsStart, end: pos });
+  }
+  return spans;
+}
+
+function compactBlockExcerpt(block: NoteToken): string {
+  const raw = blockText(block).replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  return raw.length > BLOCK_PREVIEW_MAX ? `${raw.slice(0, BLOCK_PREVIEW_MAX - 1).trimEnd()}…` : raw;
+}
+
+/**
+ * Ensures top-level block `blockIndex` has a `^blockId` marker in `text`.
+ * Returns the (possibly updated) Markdown text, resolved `blockId`, and single-line `excerpt`,
+ * or `null` when `blockIndex` is out of range.
+ */
+export function ensureBlockIdInMarkdown(
+  text: string,
+  blockIndex: number,
+  generateId: () => string = defaultBlockId,
+): { text: string; blockId: string; excerpt: string } | null {
+  if (!Number.isInteger(blockIndex) || blockIndex < 0) return null;
+  const tokens = lexNote({ type: "markdown", text });
+  const blocks = noteBlocks(tokens);
+  const target = blocks[blockIndex];
+  if (!target) return null;
+
+  const excerpt = compactBlockExcerpt(target);
+  if (target.blockId) {
+    return { text, blockId: target.blockId, excerpt };
+  }
+
+  const spans = topLevelBlockSpans(text, tokens);
+  const span = spans[blockIndex];
+  if (!span) return null;
+
+  const id = generateUniqueBlockId(collectExistingBlockIds(text), generateId);
+  const slice = text.slice(span.start, span.end);
+  const trailingMatch = /\n+$/.exec(slice);
+  const trailing = trailingMatch ? trailingMatch[0] : "";
+  const body = trailing ? slice.slice(0, -trailing.length) : slice;
+
+  const inlineTarget = target.type === "paragraph" || target.type === "heading";
+  const replacement = inlineTarget
+    ? `${body} ^${id}${trailing}`
+    : `${body}\n\n^${id}${trailing || "\n"}`;
+
+  const nextText = text.slice(0, span.start) + replacement + text.slice(span.end);
+  return { text: nextText, blockId: id, excerpt };
 }

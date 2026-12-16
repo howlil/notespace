@@ -15,9 +15,9 @@ export function ContextMenuContent({ className, children, ...props }: ComponentP
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.12, ease: "easeOut" }}
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
           className={cn(
-            "z-[var(--z-context-menu)] min-w-44 overflow-hidden rounded-lg border border-line bg-surface p-1 text-sm text-ink [box-shadow:var(--shadow-popup)]",
+            "z-[var(--z-context-menu)] min-w-44 overflow-hidden rounded-lg border border-line bg-surface p-1 text-sm text-ink",
             className,
           )}
         >
@@ -67,9 +67,9 @@ export function ContextMenuSubContent({ className, children, ...props }: Compone
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.12, ease: "easeOut" }}
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
           className={cn(
-            "z-[var(--z-context-menu)] min-w-44 overflow-hidden rounded-lg border border-line bg-surface p-1 text-sm text-ink [box-shadow:var(--shadow-popup)]",
+            "z-[var(--z-context-menu)] min-w-44 overflow-hidden rounded-lg border border-line bg-surface p-1 text-sm text-ink",
             className,
           )}
         >

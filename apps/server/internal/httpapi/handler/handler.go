@@ -8,8 +8,9 @@ import (
 )
 
 type Dependencies struct {
-	Library *store.Store
-	Icons   domain.IconSource
+	Library     *store.Store
+	Icons       domain.IconSource
+	Transcripts domain.TranscriptSource
 }
 
 type Handler struct {

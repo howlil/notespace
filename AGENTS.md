@@ -59,6 +59,12 @@ Inspect diff → identify owner/risk → load relevant contract sections → sma
 - Keep durable decisions in their existing canonical owner; task reasoning, proof links and temporary probes belong in the PR, not new repository reports.
 - Report concisely: behavior, commands/results, exact CI SHA, blocker and next action. Merge is not release; publication, deployment, release-tag creation or destructive restore needs explicit authorization. CI must not invoke a model or require an AI API key.
 
+## Branch flow
+
+- `staging` is the integration branch. When a feature, fix or other branch is done (verified and committed), merge it into `staging` with `git merge --no-ff <branch>` before starting the next branch.
+- On a merge conflict, the newer source of truth wins: the newer commit, and current `.agents/` and `docs/` contracts over stale copies. Keep the other side only where it still carries unique, needed work.
+- Once a branch is contained in `staging`, delete its local ref with `git branch -d <branch>`, unless it is checked out in a worktree or is the current branch. Do not delete remote branches or push `staging` unless the user asks.
+
 ## Verification rule
 
 Name the observable result or invariant at risk. Use types and lint for structure, a focused test for a rule, real dependencies for persistence or transport semantics, and the affected user journey when the outcome depends on browser or native behavior. Reuse existing proof and add a test only for a material gap. Assert on results, durable state, or public effects. Report the evidence and any unverified behavior. Required gates must pass.

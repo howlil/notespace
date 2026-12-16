@@ -52,7 +52,7 @@ func convertNotesToMarkdownTx(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return fmt.Errorf("note %s cannot be converted to Markdown: %w", note.id, err)
 		}
-		if _, err := domain.ParseDocument(converted); err != nil {
+		if _, err := domain.ParseLegacyMarkdownDocument(converted); err != nil {
 			return fmt.Errorf("note %s converted to an invalid Markdown document", note.id)
 		}
 		degraded, _ := json.Marshal(append([]string{}, report.Degraded...))
@@ -92,12 +92,13 @@ func convertNotesToMarkdownTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// upgradeLegacyNotes converts retired rich documents in a backup before any
+// upgradeLegacyNotes converts retired rich documents and legacy Markdown
+// documents in a backup into Canonical Block Document JSON v2 before any
 // restore step runs, so an unconvertible archive is rejected untouched.
 func upgradeLegacyNotes(notes []domain.Note) ([]domain.Note, error) {
 	out := make([]domain.Note, len(notes))
 	for i, note := range notes {
-		document, _, err := legacynote.Upgrade(note.Document)
+		document, _, err := domain.UpgradeDocumentToV2(note.Document)
 		if err != nil {
 			return nil, domain.ErrNoteInvalid
 		}

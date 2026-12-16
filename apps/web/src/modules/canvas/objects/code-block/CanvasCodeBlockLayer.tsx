@@ -103,7 +103,7 @@ export function CanvasCodeBlockLayer({
     ...element, ...viewport, viewportWidth: layerSize.width, viewportHeight: layerSize.height,
   }));
   return (
-    <div ref={layerRef} className="pointer-events-none absolute inset-0 z-10 overflow-clip" aria-label="Canvas code blocks">
+    <div ref={layerRef} className="pointer-events-none absolute inset-0 z-[var(--z-base)] overflow-clip" aria-label="Canvas code blocks">
       {codeElements.map(({ element, block }) => {
         if (block.heightMode !== "auto") return null;
         const baseline = initialMeasurements.current.get(element.id);

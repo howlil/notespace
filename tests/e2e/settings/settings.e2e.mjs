@@ -1,7 +1,7 @@
 /* Settings owns color palette, backup, and trash; the modal cannot dismiss mid-restore. */
 import { after, before, test } from "node:test";
 import {
-  assert, click, createWorkspace, deleteWorkspace, execute, expectCount,
+  click, createWorkspace, deleteWorkspace, execute, expectCount,
   expectDisabled, expectEnabled, goto, hidden, injectFault, press, purgeTrash, reload, role,
   start, stop, text, uploadFile, visible, waitFor, within,
 } from "../support/harness.mjs";
@@ -23,9 +23,7 @@ test("Settings owns palette preferences, portable backup, and trash", async () =
   await visible(role("radiogroup", "Color theme", { scope: settings }));
   await click(role("button", "Data & backup", { scope: settings }));
   await visible(role("region", "Portable library backup", { scope: settings }));
-  const exportLink = role("link", "Export ZIP", { scope: settings });
-  await visible(exportLink);
-  assert.equal(await (await visible(exportLink)).getAttribute("href"), "/api/backup");
+  await visible(role("button", "Export ZIP", { scope: settings }));
   await visible(role("button", "Restore library backup", { scope: settings }));
   await visible(role("region", "Trash", { scope: settings }));
   await visible(text(/Device recovery snapshots are available in the Windows desktop app\./, { scope: settings }));

@@ -30,7 +30,7 @@ export function MenuAction({
       label={label}
       shortcut={shortcut}
       danger={danger}
-      className="min-h-[30px] gap-2.5 px-2.5 text-[12.5px]"
+      className="min-h-[30px] gap-2.5 px-2.5 text-sm"
       onClick={onClick}
     />
   );

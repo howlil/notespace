@@ -91,16 +91,25 @@
   --warning: #8e5c10;
   --danger-foreground: #ffffff;
   --success: #356f4f;
-  --shadow-popup: none;
+  --shadow-xs: none;
+  --shadow-card: none;
+  --shadow-card-hover: none;
   --shadow-float: none;
+  --shadow-popup: none;
+  --shadow-dialog: none;
 
-  --sidebar-width: 228px;
+  --sidebar-width: 248px;
+  --z-canvas-selection: 1;
+  --z-canvas-frame: 2;
+  --z-canvas-shortcut: 4;
+  --z-canvas-overlay: 5;
   --z-base: 10;
   --z-sticky: 20;
   --z-shell-backdrop: 30;
   --z-shell-overlay: 40;
   --z-desktop-chrome: 55;
   --z-canvas-chrome: 60;
+  --z-card-popup: 65;
   --z-popover: 70;
   --z-context-menu: 80;
   --z-dialog-overlay: 90;
@@ -189,6 +198,14 @@
   *::before,
   *::after {
     box-sizing: border-box;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   html,
@@ -204,6 +221,8 @@
     font-family: var(--font-sans);
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   ::selection {
@@ -230,17 +249,22 @@
 
   button:focus-visible,
   a:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-  }
-
+  [tabindex]:focus-visible,
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline: none;
   }
+}
+
+/* Suppress focus, hover, and active ring/outline styles globally across all features. */
+*:focus,
+*:focus-visible,
+*:hover,
+*:active {
+  outline: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-inset-ring-shadow: 0 0 #0000 !important;
 }
 
 @utility no-scrollbar {

@@ -131,12 +131,6 @@ export async function createWorkspace(title, extra = {}) {
   return response.json();
 }
 
-export async function createCategory(title) {
-  const response = await apiResponse("/api/categories", { method: "POST", body: { title } });
-  assert.equal(response.status, 201, `create Category ${title}`);
-  return response.json();
-}
-
 export async function workspaceState(id) {
   return api(`/api/workspaces/${id}`);
 }
@@ -162,11 +156,6 @@ export async function deleteWorkspace(id) {
 export async function purgeTrash(id) {
   if (!id) return;
   await apiResponse(`/api/trash/${id}`, { method: "DELETE" }).catch(() => undefined);
-}
-
-export async function deleteCategory(id) {
-  if (!id) return;
-  await apiResponse(`/api/categories/${id}`, { method: "DELETE" }).catch(() => undefined);
 }
 
 export async function cleanupWorkspace(id) {
@@ -656,7 +645,7 @@ export async function fill(target, next) {
     }, selector, String(next));
     return;
   }
-  // Rich-text surfaces (CodeMirror): replace the whole document through the input pipeline so
+  // Rich-text surfaces (ProseMirror / TipTap): replace the whole document through the input pipeline so
   // editor state, history and autosave observe one authored change.
   await found.click();
   await browser.execute((cssSelector, text) => {
@@ -762,6 +751,22 @@ export async function clickAt(x, y, { button = 0, clicks = 1 } = {}) {
     actions.push({ type: "pointerUp", button });
   }
   await browser.performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]);
+  await browser.releaseActions();
+}
+
+/** Real pointer click at viewport coordinates while Shift is held. */
+export async function shiftClickAt(x, y) {
+  const { browser } = current();
+  const shift = MODIFIER_KEYS.Shift;
+  await browser.performActions([
+    { type: "key", id: "keyboard", actions: [{ type: "keyDown", value: shift }, { type: "pause", duration: 0 }, { type: "pause", duration: 0 }, { type: "keyUp", value: shift }] },
+    { type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [
+      { type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) },
+      { type: "pointerDown", button: 0 },
+      { type: "pointerUp", button: 0 },
+      { type: "pause", duration: 0 },
+    ] },
+  ]);
   await browser.releaseActions();
 }
 

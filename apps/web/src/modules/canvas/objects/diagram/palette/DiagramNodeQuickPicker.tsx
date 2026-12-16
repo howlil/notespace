@@ -38,7 +38,7 @@ function QuickPickerIcon({ item }: { item: DiagramCatalogItem }) {
   const [failed, setFailed] = useState(false);
   if (!src || failed) {
     return (
-      <span className="grid size-7 place-items-center rounded bg-tint text-[11px] font-medium text-ink">
+      <span className="grid size-7 place-items-center rounded bg-tint text-xs font-medium text-ink">
         {item.glyph}
       </span>
     );
@@ -180,7 +180,7 @@ export function DiagramNodeQuickPicker({
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={`Search ${diagramPickerIconCount.toLocaleString()} components…`}
                 aria-label="Search diagram component"
-                className="!h-7 !min-h-0 pl-6.5 text-[12px]"
+                className="!h-7 !min-h-0 pl-6.5 text-sm"
               />
             </div>
             <IconButton
@@ -216,13 +216,13 @@ export function DiagramNodeQuickPicker({
                       }}
                     >
                       <QuickPickerIcon item={item} />
-                      <span className="w-full truncate text-[9px] text-muted">{item.label}</span>
+                      <span className="w-full truncate text-2xs text-muted">{item.label}</span>
                     </button>
                   );
                 })}
               </div>
             ) : (
-              <div className="grid min-h-16 place-items-center px-3 text-center text-[11px] text-muted">
+              <div className="grid min-h-16 place-items-center px-3 text-center text-xs text-muted">
                 No matching component.
               </div>
             )}

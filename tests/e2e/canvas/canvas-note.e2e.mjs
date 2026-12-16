@@ -25,6 +25,15 @@ async function waitSaved() {
   }
 }
 
+function findBlocksByType(blocks, type) {
+  const out = [];
+  for (const block of blocks ?? []) {
+    if (block?.type === type) out.push(block);
+    if (Array.isArray(block?.content)) out.push(...findBlocksByType(block.content, type));
+  }
+  return out;
+}
+
 before(start);
 after(stop);
 
@@ -37,7 +46,7 @@ test("critical: blank Canvas Note stays blank after exiting edit", { timeout: 18
     await click(noteTool);
 
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await visible(card);
     await visible(editor);
     await expectFocused(editor);
@@ -58,14 +67,13 @@ test("critical: Note creates one focused pure card and survives reload", { timeo
     await click(noteTool);
 
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await visible(card);
     await visible(editor);
     await expectFocused(editor);
     const heading = "Canvas-native Markdown";
-    const authoredText = `# ${heading}\n\n- [x] Source survives reload`;
     await typeText(`# ${heading}`);
-    await visible(`${editor} .note-md-heading-1`);
+    await visible(`${editor} h1`);
     await press("Enter");
     await press("Enter");
     await typeText("- [x] Source survives reload");
@@ -76,7 +84,13 @@ test("critical: Note creates one focused pure card and survives reload", { timeo
     assert.ok(noteElement, "Canvas stores exactly one live Note reference");
     const noteId = noteElement.customData.notespaceNote.noteId;
     const current = await api(`/api/notes/${noteId}`);
-    assert.deepEqual(current.document, { type: "markdown", text: authoredText });
+    assert.equal(current.document.type, "doc");
+    assert.equal(current.document.version, 2);
+    assert.match(JSON.stringify(current.document), new RegExp(heading));
+    assert.ok(
+      findBlocksByType(current.document.content, "taskItem").some((item) => item.attrs?.checked === true),
+      "Checked task item is persisted in Canonical Doc JSON v2",
+    );
 
     await press("Escape");
     await expectCount(editor, 0);
@@ -90,7 +104,7 @@ test("critical: Note creates one focused pure card and survives reload", { timeo
     await containsText(`${card} h1`, heading);
     await visible(`${card} [data-type="taskItem"][data-checked="true"]`);
     const preview = await api(`/api/notes/${noteId}`);
-    assert.deepEqual(preview.document, { type: "markdown", text: authoredText });
+    assert.deepEqual(preview.document, current.document);
     const cardBounds = await visualBox(card);
     assert.ok(cardBounds.width >= 160 && cardBounds.height >= 48, "Note remains a valid visible Canvas instance");
   } finally {
@@ -136,7 +150,7 @@ async function createNoteOnCanvas(workspaceId) {
   const noteTool = '[role="toolbar"][aria-label="Canvas tools"] button[aria-label="Note"]';
   await visible(noteTool);
   await click(noteTool);
-  await visible('[data-note-editing="true"] .cm-content');
+  await visible('[data-note-editing="true"] .ProseMirror');
   await waitSaved();
   const elementId = await execute(() => document.querySelector('[data-note-editing="true"]').getAttribute("data-note-element"));
   const stored = await api(`/api/workspaces/${workspaceId}`);
@@ -151,7 +165,7 @@ test("critical: failed Note save keeps the draft and the retry persists it", { t
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const draft = "draft kept through a failed save";
     fault = await injectFault({ method: "PUT", path: `/api/notes/${noteId}`, times: 1,
       respond: () => ({ status: 503, body: JSON.stringify({ error: "Note save failure" }) }) });
@@ -176,7 +190,7 @@ test("critical: undo removes a just-created Note instance and keeps no orphan re
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     await press("Control+z");
     await expectCount("[data-note-element]", 0);
     await waitSaved();
@@ -196,7 +210,7 @@ test("critical: undo reverts a typed Note edit and the saved Note follows", { ti
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     await expectFocused(editor);
     const typed = "undo target text";
     await fill(editor, typed);
@@ -216,9 +230,9 @@ test("critical: checklist state persists after reload", { timeout: 180_000 }, as
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await expectFocused(editor);
-    await fill(editor, "- [ ] buy milk");
+    await typeText("- [ ] buy milk");
     await waitSaved();
     await press("Escape");
     await expectCount(editor, 0);
@@ -228,7 +242,13 @@ test("critical: checklist state persists after reload", { timeout: 180_000 }, as
     await openWorkspace(workspace.id);
     await visible(card);
     await expectCount(`${card} [data-type="taskItem"][data-checked="true"]`, 1);
-    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, { type: "markdown", text: "- [x] buy milk" }, "checked state is saved in the Markdown source");
+    const savedDoc = (await api(`/api/notes/${noteId}`)).document;
+    assert.equal(savedDoc.type, "doc");
+    assert.equal(savedDoc.version, 2);
+    const tasks = findBlocksByType(savedDoc.content, "taskItem");
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].attrs?.checked, true, "checked state is saved in the Canonical Doc JSON v2 document");
+    assert.match(JSON.stringify(tasks[0]), /buy milk/);
   } finally {
     await cleanupWorkspace(workspace.id);
   }
@@ -239,7 +259,7 @@ test("critical: Note edits flush before leaving the Canvas", { timeout: 180_000 
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const typed = "typed right before leaving the canvas";
     await fill(editor, typed);
     await click(role("link", "Notespace home", { exact: true }));
@@ -256,7 +276,7 @@ test("critical: Note 409 conflict surfaces Recover and rebases the local draft o
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const draft = "draft that hit a revision conflict";
     fault = await injectFault({ method: "PUT", path: `/api/notes/${noteId}`, times: 1,
       respond: () => ({ status: 409, body: JSON.stringify({ error: "Note revision conflict" }) }) });
@@ -279,7 +299,7 @@ test("critical: Note rate-limited save (429) is a recoverable failure with Retry
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     fault = await injectFault({ method: "PUT", path: `/api/notes/${noteId}`, times: 1,
       respond: () => ({ status: 429, body: JSON.stringify({ error: "Too many Note writes" }) }) });
     await fill(editor, "rate limited draft");
@@ -302,10 +322,10 @@ test("critical: Note moves and resizes at a non-default zoom and keeps its conte
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
     const text = "zoomed note keeps its text";
-    await fill(`${card} .cm-content`, text);
+    await fill(`${card} .ProseMirror`, text);
     await waitSaved();
     await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
     await zoomInCanvas(2);
     const storedGeometry = async () => {
       const stored = await api(`/api/workspaces/${workspace.id}`);
@@ -346,7 +366,7 @@ test("critical: multi-selected Notes stay intact and removing instances keeps ca
   const workspace = await createWorkspace(`Canvas Note ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const texts = ["first multi-select note", "second multi-select note"];
     const noteTool = '[role="toolbar"][aria-label="Canvas tools"] button[aria-label="Note"]';
     for (const text of texts) {
@@ -392,14 +412,37 @@ test("Note read view renders Markdown semantics and scales as one surface with z
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
     await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
     const stored = await api(`/api/workspaces/${workspace.id}`);
     const carrier = (stored.canvas.data.elements ?? []).find((candidate) => !candidate.isDeleted && candidate.customData?.notespaceNote);
     assert.equal(carrier.opacity, 0, "The scene carrier is invisible; the card surface is drawn with theme tokens");
 
     const current = await api(`/api/notes/${noteId}`);
-    const text = "## Rich heading\n\n- first item\n- second item\n\n**bold** [external](https://example.com/docs)";
-    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    const richDoc = {
+      type: "doc",
+      version: 2,
+      content: [
+        { type: "heading", attrs: { blockId: "h-rich", level: 2 }, content: [{ type: "text", text: "Rich heading" }] },
+        {
+          type: "bulletList",
+          attrs: { blockId: "ul-rich" },
+          content: [
+            { type: "listItem", attrs: { blockId: "li-1" }, content: [{ type: "paragraph", attrs: { blockId: "p-li1" }, content: [{ type: "text", text: "first item" }] }] },
+            { type: "listItem", attrs: { blockId: "li-2" }, content: [{ type: "paragraph", attrs: { blockId: "p-li2" }, content: [{ type: "text", text: "second item" }] }] },
+          ],
+        },
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-rich" },
+          content: [
+            { type: "text", text: "bold", marks: [{ type: "bold" }] },
+            { type: "text", text: " " },
+            { type: "text", text: "external", marks: [{ type: "link", attrs: { href: "https://example.com/docs" } }] },
+          ],
+        },
+      ],
+    };
+    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: richDoc, expectedRevision: current.revision } });
 
     await openWorkspace(workspace.id);
     await visible(`${card} [data-note-read-view] h2`);
@@ -407,7 +450,7 @@ test("Note read view renders Markdown semantics and scales as one surface with z
     await expectCount(`${card} ul li`, 2);
     await expectCount(`${card} strong`, 1);
     await expectCount(`${card} a[href="https://example.com/docs"][target="_blank"][rel~="noopener"]`, 1);
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
 
     const proportions = () => execute((selector) => {
       const surface = document.querySelector(selector);
@@ -425,25 +468,37 @@ test("Note read view renders Markdown semantics and scales as one surface with z
   }
 });
 
-test("critical: typed Markdown source survives save and reload exactly", { timeout: 180_000 }, async () => {
+test("critical: typed block document survives save and reload intact", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Note ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
-    const source = "## Plan\n- first\n- second\n\nclosing paragraph\n\n```js\nconst small = 1 < 2;\n```";
+    const editor = `${card} .ProseMirror`;
     await expectFocused(editor);
-    await fill(editor, source);
+    await typeText("## Plan");
+    await press("Enter");
+    await typeText("- first");
+    await press("Enter");
+    await typeText("second");
+    await press("Enter");
+    await press("Enter");
+    await typeText("closing paragraph");
+    await press("Enter");
+    await typeText("```js ");
+    await typeText("const small = 1 < 2;");
     await waitSaved();
-    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, { type: "markdown", text: source }, "Saved text equals what was typed");
+    const saved = await api(`/api/notes/${noteId}`);
+    assert.equal(saved.document.type, "doc");
+    assert.equal(saved.document.version, 2);
+    assert.match(JSON.stringify(saved.document), /const small = 1 < 2;/);
 
     await press("Escape");
     await openWorkspace(workspace.id);
     await visible(`${card} [data-note-read-view] h2`);
     await expectCount(`${card} ul li`, 2);
     await containsText(`${card} pre code`, "const small = 1 < 2;");
-    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, { type: "markdown", text: source }, "Reload does not rewrite the source");
+    assert.deepEqual((await api(`/api/notes/${noteId}`)).document, saved.document, "Reload does not rewrite the Canonical Doc JSON v2 document");
   } finally {
     await cleanupWorkspace(workspace.id);
   }
@@ -455,15 +510,15 @@ test("critical: duplicating a Note creates a new Note with the same content", { 
     await openWorkspace(workspace.id);
     const sourceId = await createNoteOnCanvas(workspace.id);
     const text = "duplicate source keeps its text";
-    await fill("[data-note-element] .cm-content", text);
+    await fill("[data-note-element] .ProseMirror", text);
     await waitSaved();
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     await press("Enter");
-    await visible("[data-note-element] .cm-content");
+    await visible("[data-note-element] .ProseMirror");
     await expectCount(role("menu", "Object context menu"), 0);
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     const menu = await openNoteMenu();
     await expectCount(role("button", "AI writing"), 0);
     await expectCount(role("button", "Import .md"), 0);
@@ -477,7 +532,7 @@ test("critical: duplicating a Note creates a new Note with the same content", { 
     const source = await api(`/api/notes/${sourceId}`);
     assert.match(JSON.stringify(source.document), new RegExp(text), "Editing the copy later must not change the source; the source still has its text");
 
-    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu() }));
+    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu('[data-note-selected="true"]') }));
     await waitFor(async () => (await canvasNoteIds(workspace.id)).length === 1, "Remove instance removes the selected card from Canvas");
     await containsText('[aria-label="Notifications"]', "Note removed from Canvas. The Note itself remains.");
     await click(role("button", "Undo", { scope: role("region", "Notifications") }));
@@ -493,10 +548,10 @@ test("critical: native Ctrl+D copy of a Note card gets its own Note and never sh
     await openWorkspace(workspace.id);
     const sourceId = await createNoteOnCanvas(workspace.id);
     const text = "native copy keeps the same text";
-    await fill("[data-note-element] .cm-content", text);
+    await fill("[data-note-element] .ProseMirror", text);
     await waitSaved();
     await press("Escape");
-    await expectCount("[data-note-element] .cm-content", 0);
+    await expectCount("[data-note-element] .ProseMirror", 0);
     const point = await execute(() => {
       const rect = document.querySelector("[data-note-element]").getBoundingClientRect();
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -523,7 +578,7 @@ test("cross-workspace linked Note instances share canonical content and keep ins
   try {
     await openWorkspace(workspaceA.id);
     const noteId = await createNoteOnCanvas(workspaceA.id);
-    const editor = "[data-note-element] .cm-content";
+    const editor = "[data-note-element] .ProseMirror";
     const initialHeadline = `${token} alpha headline`;
     await fill(editor, initialHeadline);
     await waitSaved();
@@ -533,7 +588,7 @@ test("cross-workspace linked Note instances share canonical content and keep ins
     await openWorkspace(workspaceB.id);
     await expectCount("[data-note-element]", 0);
     await click(role("button", "Search Notespace", { exact: true }));
-    await fill(placeholder("Search workspaces, notes, or categories…"), initialHeadline);
+    await fill(placeholder("Search workspaces or cards…"), initialHeadline);
     const dialog = role("dialog", "Quick Open");
     await visible(role("button", new RegExp(initialHeadline), { scope: dialog }));
     await click(role("button", "Place", { scope: dialog, exact: true }));
@@ -555,7 +610,7 @@ test("cross-workspace linked Note instances share canonical content and keep ins
     await visible(editor);
     await press("Escape");
     await expectCount(editor, 0);
-    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu() }));
+    await click(role("menuitem", /Remove instance/, { scope: await openNoteMenu('[data-note-selected="true"]') }));
     await waitFor(async () => (await canvasNoteIds(workspaceB.id)).length === 0, "Workspace B removes only its linked instance");
 
     const note = await api(`/api/notes/${noteId}`);
@@ -571,10 +626,23 @@ test("embedded Note opens its target through SPA navigation and renders missing 
   const token = `Embed${Date.now()}`;
   const workspaceA = await createWorkspace(`Embed Target ${token}`);
   const workspaceB = await createWorkspace(`Embed Host ${token}`);
-  const editor = "[data-note-element] .cm-content";
-  const putHost = async (hostId, text) => {
+  const editor = "[data-note-element] .ProseMirror";
+  const putHost = async (hostId, targetNoteId, label) => {
     const current = await api(`/api/notes/${hostId}`);
-    await api(`/api/notes/${hostId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    await api(`/api/notes/${hostId}`, {
+      method: "PUT",
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            { type: "paragraph", attrs: { blockId: "p-host" }, content: [{ type: "text", text: "Host note" }] },
+            { type: "embedBlock", attrs: { blockId: "emb-1", targetType: "note", targetNoteId, label } },
+          ],
+        },
+        expectedRevision: current.revision,
+      },
+    });
   };
   try {
     await openWorkspace(workspaceA.id);
@@ -591,34 +659,34 @@ test("embedded Note opens its target through SPA navigation and renders missing 
     await waitSaved();
     await press("Escape");
     await expectCount(editor, 0);
-    await putHost(hostId, `Host note\n\n![Embedded](/workspaces/${workspaceA.id}?noteId=${targetId})`);
+    await putHost(hostId, targetId, "Embedded");
 
     await openWorkspace(workspaceB.id);
     const embedLink = `[data-note-element] [data-note-read-view] [data-note-embed="${targetId}"] a`;
     await visible(embedLink);
     await containsText(`[data-note-embed="${targetId}"]`, targetTitle);
     await click(embedLink);
-    await waitUrl(new RegExp(`/workspaces/${workspaceA.id}\\?noteId=${targetId}$`));
-    await visible("[data-note-element]");
+    await waitUrl(new RegExp(`/cards/${targetId}$`));
+    await containsText("main", targetTitle);
 
     const missingId = `missing-note-${Date.now()}`;
-    await putHost(hostId, `Host note\n\n![Missing reference](/workspaces/${workspaceA.id}?noteId=${missingId})`);
+    await putHost(hostId, missingId, "Missing reference");
     await openWorkspace(workspaceB.id);
-    await containsText(`[data-note-embed="${missingId}"]`, `Missing Note: ${missingId}`);
+    await containsText(`[data-note-embed="${missingId}"][data-unresolved-reference="true"]`, "Unresolved reference — target card not found.");
   } finally {
     await cleanupWorkspace(workspaceA.id);
     await cleanupWorkspace(workspaceB.id);
   }
 });
 
-test("advanced Markdown supports image paste, math validation recovery, tables, and callouts", { timeout: 180_000 }, async () => {
+test("advanced block editor supports image paste, math validation recovery, tables, and callouts", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Note Rich ${Date.now()}`);
   const tinyPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=", "base64");
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     const readView = `${card} [data-note-read-view]`;
     await expectFocused(editor);
 
@@ -628,23 +696,71 @@ test("advanced Markdown supports image paste, math validation recovery, tables, 
       data.items.add(new File([bytes], "diagram.png", { type: "image/png" }));
       document.querySelector(selector).dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     }, editor, tinyPng.toString("base64"));
-    await waitFor(async () => /!\[diagram\.png\]\(\/api\/workspaces\/[^)]+\/assets\/[^)]+\)/.exec((await api(`/api/notes/${noteId}`)).document.text) !== null, "Pasted image is stored as a Markdown image");
-    const imageLine = (await api(`/api/notes/${noteId}`)).document.text.trim();
+    await waitFor(
+      async () => findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "imageBlock")
+        .some((block) => (block.attrs?.src ?? "").match(/\/api\/workspaces\/[^/]+\/assets\/.+/)),
+      "Pasted image is stored as an imageBlock in Canonical Doc JSON v2",
+    );
+    const pastedImageBlock = findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "imageBlock")[0];
 
-    await press("Enter");
-    await typeText("$$");
-    await press("Enter");
-    await typeText("\\frac{1");
-    await press("Enter");
-    await typeText("$$");
-    await waitSaved();
-    await press("Escape");
+    const withInvalidMath = await api(`/api/notes/${noteId}`);
+    await api(`/api/notes/${noteId}`, {
+      method: "PUT",
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            pastedImageBlock,
+            { type: "mathBlock", attrs: { blockId: "math-bad", latex: "\\frac{1" } },
+          ],
+        },
+        expectedRevision: withInvalidMath.revision,
+      },
+    });
+    await openWorkspace(workspace.id);
     await visible(`${readView} [data-math-error="true"]`);
-    assert.ok((await api(`/api/notes/${noteId}`)).document.text.includes("\\frac{1"), "An invalid formula is shown as an error and never discarded");
+    assert.ok(
+      findBlocksByType((await api(`/api/notes/${noteId}`)).document.content, "mathBlock")
+        .some((block) => block.attrs?.latex === "\\frac{1"),
+      "An invalid formula is shown as an error and never discarded",
+    );
 
     const current = await api(`/api/notes/${noteId}`);
-    const text = `${imageLine}\n\n$$\na^2 + b^2 = c^2\n$$\n\n| Header 1 | Header 2 |\n| --- | --- |\n| a | b |\n\n> [!note]\n> Important callout reminder`;
-    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    const richDoc = {
+      type: "doc",
+      version: 2,
+      content: [
+        pastedImageBlock,
+        { type: "mathBlock", attrs: { blockId: "math-ok", latex: "a^2 + b^2 = c^2" } },
+        {
+          type: "table",
+          attrs: { blockId: "tbl-1" },
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableHeader", content: [{ type: "paragraph", attrs: { blockId: "th-1" }, content: [{ type: "text", text: "Header 1" }] }] },
+                { type: "tableHeader", content: [{ type: "paragraph", attrs: { blockId: "th-2" }, content: [{ type: "text", text: "Header 2" }] }] },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableCell", content: [{ type: "paragraph", attrs: { blockId: "td-1" }, content: [{ type: "text", text: "a" }] }] },
+                { type: "tableCell", content: [{ type: "paragraph", attrs: { blockId: "td-2" }, content: [{ type: "text", text: "b" }] }] },
+              ],
+            },
+          ],
+        },
+        {
+          type: "blockquote",
+          attrs: { blockId: "callout-1", calloutTone: "note" },
+          content: [{ type: "paragraph", attrs: { blockId: "p-callout" }, content: [{ type: "text", text: "Important callout reminder" }] }],
+        },
+      ],
+    };
+    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: richDoc, expectedRevision: current.revision } });
 
     await openWorkspace(workspace.id);
     await visible(`${readView} img[src*="/assets/"]`);
@@ -669,18 +785,18 @@ test("critical: Note spawns a connected blank Note and supports manual graph arr
     await openWorkspace(workspace.id);
     const sourceNoteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await fill(editor, "Root note");
     await waitSaved();
     await press("Escape");
     await expectCount(editor, 0);
 
-    // Note is selected after exiting edit; hover the right edge to verify the '+' connector handle, then spawn with Alt+ArrowRight.
+    // Note is selected after exiting edit; hover the right edge to verify the '+' connector handle, then spawn with Alt+Shift+ArrowRight.
     const sourceBounds = await visualBox(card);
     await movePointer(sourceBounds.x + sourceBounds.width - 4, sourceBounds.y + sourceBounds.height / 2);
     await sleep(80);
     await visible(role("button", "Add connected shape right"));
-    await press("Alt+ArrowRight");
+    await press("Alt+Shift+ArrowRight");
 
     // Spawning creates a second blank Note card, immediately focused for writing, connected by a visible arrow.
     await waitFor(async () => (await count(card)) === 2, "Spawning adds a connected Note card");
@@ -703,7 +819,7 @@ test("critical: Note spawns a connected blank Note and supports manual graph arr
     assert.equal(arrows[0].endBinding?.elementId, childElement.id, "Connector ends bound to spawned Note");
     assert.match(JSON.stringify((await api(`/api/notes/${childElement.customData.notespaceNote.noteId}`)).document), /Child note/);
 
-    // Deleting the spawned Note keeps the arrow with its deleted end binding released cleanly.
+    // Deleting the spawned Note removes its connected arrow with it and leaves the source Note alone.
     await press("Escape");
     await expectCount(editor, 0);
     await press("Delete");
@@ -711,9 +827,7 @@ test("critical: Note spawns a connected blank Note and supports manual graph arr
     await waitSaved();
     const afterDelete = await api(`/api/workspaces/${workspace.id}`);
     const survivingArrows = (afterDelete.canvas.data.elements ?? []).filter((candidate) => !candidate.isDeleted && candidate.type === "arrow");
-    assert.equal(survivingArrows.length, 1, "Deleting a Note keeps the graph arrow");
-    assert.equal(survivingArrows[0].startBinding?.elementId, sourceElement.id, "Source binding stays attached");
-    assert.equal(survivingArrows[0].endBinding, null, "Deleted Note binding is released cleanly");
+    assert.equal(survivingArrows.length, 0, "Deleting a Note removes its connected arrow");
 
     // Manual arrow drawing from a Rectangle to the Note binds into the Note host.
     const currentSourceBounds = await visualBox(card);
@@ -752,7 +866,7 @@ test("Note fold geometry, card colors, and Alt+DoubleClick placement persist acr
     await openWorkspace(workspace.id);
     await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     await fill(editor, "Foldable headline\nSecond body line\nThird body line");
     await waitSaved();
     await press("Escape");
@@ -832,12 +946,46 @@ test("read-mode checklist and toggle stay interactive without editing and Delete
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
-    await expectFocused(editor);
-    await fill(editor, "- [ ] Read-mode task\n\n<details open>\n<summary>Toggle summary</summary>\n\nToggle hidden body\n\n</details>");
-    await waitSaved();
+    const editor = `${card} .ProseMirror`;
     await press("Escape");
     await expectCount(editor, 0);
+
+    const current = await api(`/api/notes/${noteId}`);
+    await api(`/api/notes/${noteId}`, {
+      method: "PUT",
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            {
+              type: "taskList",
+              attrs: { blockId: "tl-read" },
+              content: [
+                {
+                  type: "taskItem",
+                  attrs: { blockId: "ti-read", checked: false },
+                  content: [{ type: "paragraph", attrs: { blockId: "p-read-task" }, content: [{ type: "text", text: "Read-mode task" }] }],
+                },
+              ],
+            },
+            {
+              type: "toggle",
+              attrs: { blockId: "tog-read", open: true },
+              content: [
+                { type: "toggleSummary", content: [{ type: "text", text: "Toggle summary" }] },
+                {
+                  type: "toggleContent",
+                  content: [{ type: "paragraph", attrs: { blockId: "p-tog-body" }, content: [{ type: "text", text: "Toggle hidden body" }] }],
+                },
+              ],
+            },
+          ],
+        },
+        expectedRevision: current.revision,
+      },
+    });
+    await openWorkspace(workspace.id);
 
     await visible(`${card} [data-note-read-view] div[data-note-toggle][data-open="true"]`);
     await containsText(card, "Toggle hidden body");
@@ -854,9 +1002,13 @@ test("read-mode checklist and toggle stay interactive without editing and Delete
     await openWorkspace(workspace.id);
     await visible(`${card} [data-type="taskItem"][data-checked="true"]`);
     await visible(`${card} [data-note-read-view] div[data-note-toggle][data-open="false"]`);
-    const savedText = (await api(`/api/notes/${noteId}`)).document.text;
-    assert.match(savedText, /^- \[x\] Read-mode task$/m);
-    assert.match(savedText, /^<details>$/m);
+    const savedDoc = (await api(`/api/notes/${noteId}`)).document;
+    assert.equal(savedDoc.type, "doc");
+    assert.equal(savedDoc.version, 2);
+    const savedTask = findBlocksByType(savedDoc.content, "taskItem")[0];
+    assert.equal(savedTask?.attrs?.checked, true);
+    const savedToggle = findBlocksByType(savedDoc.content, "toggle")[0];
+    assert.equal(savedToggle?.attrs?.open, false);
 
     const cardBox = await visualBox(card);
     await clickAt(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
@@ -871,15 +1023,15 @@ test("read-mode checklist and toggle stay interactive without editing and Delete
   }
 });
 
-test("Note supports Expand modal, Info & backlinks, and the Place existing picker", { timeout: 180_000 }, async () => {
+test("Note supports Side Panel editing, Info & backlinks, and Cards library placement via Right Dock", { timeout: 180_000 }, async () => {
   const token = `Slice23${Date.now()}`;
-  const workspaceA = await createWorkspace(`Note Modal A ${token}`);
-  const workspaceB = await createWorkspace(`Note Modal B ${token}`);
+  const workspaceA = await createWorkspace(`Note Dock A ${token}`);
+  const workspaceB = await createWorkspace(`Note Dock B ${token}`);
   try {
     await openWorkspace(workspaceA.id);
     const sourceNoteId = await createNoteOnCanvas(workspaceA.id);
     const card = "[data-note-element]";
-    const editor = `${card} .cm-content`;
+    const editor = `${card} .ProseMirror`;
     const primaryHeading = `Primary heading ${token}`;
     await expectFocused(editor);
     await fill(editor, primaryHeading);
@@ -895,7 +1047,21 @@ test("Note supports Expand modal, Info & backlinks, and the Place existing picke
     const source = await api(`/api/notes/${sourceNoteId}`);
     await api(`/api/notes/${sourceNoteId}`, {
       method: "PUT",
-      body: { document: { type: "markdown", text: `${primaryHeading}\n\n[Linked](/workspaces/${workspaceA.id}?noteId=${linkedNoteId})` }, expectedRevision: source.revision },
+      body: {
+        document: {
+          type: "doc",
+          version: 2,
+          content: [
+            { type: "paragraph", attrs: { blockId: "p-primary" }, content: [{ type: "text", text: primaryHeading }] },
+            {
+              type: "paragraph",
+              attrs: { blockId: "p-link" },
+              content: [{ type: "noteReference", attrs: { targetType: "note", targetId: linkedNoteId, label: "Linked" } }],
+            },
+          ],
+        },
+        expectedRevision: source.revision,
+      },
     });
     await openWorkspace(workspaceA.id);
     await expectCount(card, 2);
@@ -903,40 +1069,42 @@ test("Note supports Expand modal, Info & backlinks, and the Place existing picke
     const sourceEl = elements.find((candidate) => candidate.customData.notespaceNote.noteId === sourceNoteId);
     const linkedEl = elements.find((candidate) => candidate.customData.notespaceNote.noteId === linkedNoteId);
 
-    await click(role("menuitem", "Expand", { exact: true, scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
-    await visible("[data-note-focus-modal]");
-    await visible("[data-note-focus-modal] .cm-content");
-    await expectCount(`${card} .cm-content`, 0);
+    await click(role("menuitem", /Open in Side Panel/, { scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
+    const sideCardsDrawer = "[data-notespace-right-drawer='sidecards']";
+    await visible(sideCardsDrawer);
+    await visible(`${sideCardsDrawer} .ProseMirror`);
+    await expectCount(`${card} .ProseMirror`, 0);
 
-    await click("[data-note-focus-modal] .cm-content");
+    await click(`${sideCardsDrawer} .ProseMirror`);
     await press("Control+End");
-    await typeText(" modal-edit");
+    await typeText(" side-panel-edit");
     await waitSaved();
-    await click(role("button", "Close focused Note"));
-    await expectCount("[data-note-focus-modal]", 0);
-    await containsText(`[data-note-element="${sourceEl.id}"]`, "modal-edit");
+    await containsText(`[data-note-element="${sourceEl.id}"]`, "side-panel-edit");
 
     await click(role("menuitem", "Info & backlinks", { exact: true, scope: await openNoteMenu(`[data-note-element="${linkedEl.id}"]`) }));
-    await visible("[data-note-info-popover]");
-    await containsText("[data-note-info-popover]", workspaceA.title);
-    await containsText("[data-note-info-popover]", primaryHeading);
-    await click(role("button", "Close Note info"));
-    await expectCount("[data-note-info-popover]", 0);
+    const infoDrawer = "[data-notespace-right-drawer='info']";
+    await visible(infoDrawer);
+    await containsText(infoDrawer, workspaceA.title);
+    await containsText(infoDrawer, primaryHeading);
+    await click(role("button", "Close right drawer", { exact: true }));
+    await expectCount("[data-notespace-right-drawer]", 0);
 
     await openWorkspace(workspaceB.id);
     await expectCount(card, 0);
-    await createNoteOnCanvas(workspaceB.id);
-    await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
-    await click(role("menuitem", "Place existing Note", { exact: true, scope: await openNoteMenu(card) }));
-    await visible("[data-note-picker-popover]");
-    await fill(ariaLabel("Search Notes to place"), primaryHeading);
-    // The picker clears its options while a search is in flight and then re-renders them.
-    // Wait for the filtered ready summary so the option click targets the final list, not a replaced node.
-    await containsText("[data-note-picker-popover]", "1 Note");
-    await expectCount(`[aria-label="Loading Notes"]`, 0);
-    await click(role("option", new RegExp(primaryHeading)));
-    await expectCount(card, 2);
+    await click(role("button", "Toggle side panel", { exact: true }));
+    await visible("[data-notespace-right-rail]");
+    await click('[data-right-rail-mode="library"]');
+    const libDrawer = "[data-notespace-right-drawer='library']";
+    await visible(libDrawer);
+    await click(role("tab", "All", { exact: true }));
+    await fill(ariaLabel("Search cards"), primaryHeading);
+    const drawerCard = `${libDrawer} [data-note-card-id="${sourceNoteId}"]`;
+    await visible(drawerCard);
+    await click(drawerCard);
+    await visible(sideCardsDrawer);
+    await click(role("button", /More actions for/, { scope: sideCardsDrawer }));
+    await click(role("menuitem", "Place on Canvas", { exact: true }));
+    await expectCount(card, 1);
     await waitFor(async () => (await canvasNoteIds(workspaceB.id)).includes(sourceNoteId), "Placed existing Note persists on Workspace B");
     await waitSaved();
   } finally {
@@ -945,23 +1113,43 @@ test("Note supports Expand modal, Info & backlinks, and the Place existing picke
   }
 });
 
-test("Note renders the inline HTML allowlist and shows anything else as literal text", { timeout: 180_000 }, async () => {
+test("Note renders safe inline marks and shows script-like text literally without execution", { timeout: 180_000 }, async () => {
   const workspace = await createWorkspace(`Canvas Note Inline HTML ${Date.now()}`);
   try {
     await openWorkspace(workspace.id);
     const noteId = await createNoteOnCanvas(workspace.id);
     const card = "[data-note-element]";
     await press("Escape");
-    await expectCount(`${card} .cm-content`, 0);
+    await expectCount(`${card} .ProseMirror`, 0);
     const current = await api(`/api/notes/${noteId}`);
-    const text = [
-      '<mark data-tone="yellow">Marked</mark> <span data-color="blue">Colored</span> <u>Underlined</u>',
-      "",
-      "<script>window.__noteXss = 1</script>",
-      "",
-      'Inline <img src=x onerror="window.__noteXss = 2"> and [bad](javascript:window.__noteXss=3)',
-    ].join("\n");
-    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: { type: "markdown", text }, expectedRevision: current.revision } });
+    const safeDoc = {
+      type: "doc",
+      version: 2,
+      content: [
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-marks" },
+          content: [
+            { type: "text", text: "Marked", marks: [{ type: "highlight", attrs: { tone: "yellow" } }] },
+            { type: "text", text: " " },
+            { type: "text", text: "Colored", marks: [{ type: "textColor", attrs: { color: "blue" } }] },
+            { type: "text", text: " " },
+            { type: "text", text: "Underlined", marks: [{ type: "underline" }] },
+          ],
+        },
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-script" },
+          content: [{ type: "text", text: "<script>window.__noteXss = 1</script>" }],
+        },
+        {
+          type: "paragraph",
+          attrs: { blockId: "p-img" },
+          content: [{ type: "text", text: 'Inline <img src=x onerror="window.__noteXss = 2"> and [bad](javascript:window.__noteXss=3)' }],
+        },
+      ],
+    };
+    await api(`/api/notes/${noteId}`, { method: "PUT", body: { document: safeDoc, expectedRevision: current.revision } });
 
     await openWorkspace(workspace.id);
     const readView = `${card} [data-note-read-view]`;
@@ -971,6 +1159,323 @@ test("Note renders the inline HTML allowlist and shows anything else as literal 
     await containsText(readView, "<script>window.__noteXss = 1</script>");
     await expectCount(`${readView} script, ${readView} img[onerror], ${readView} a[href^="javascript:"]`, 0);
     assert.equal(await execute(() => window.__noteXss ?? null), null, "No authored HTML or link ran script");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});
+
+async function liveElements(workspaceId) {
+  const stored = await api(`/api/workspaces/${workspaceId}`);
+  return (stored.canvas.data.elements ?? []).filter((candidate) => !candidate.isDeleted);
+}
+
+/** Distance from a connection endpoint to the box it is bound to; zero when inside it. */
+function endpointGap(elements, arrow, end) {
+  const target = elements.find((candidate) => candidate.id === arrow[end].elementId);
+  const point = arrow.points[end === "startBinding" ? 0 : arrow.points.length - 1];
+  const x = arrow.x + point[0];
+  const y = arrow.y + point[1];
+  return Math.hypot(Math.max(target.x - x, 0, x - target.x - target.width), Math.max(target.y - y, 0, y - target.y - target.height));
+}
+
+async function drawShape(origin, x, y) {
+  await click(role("button", "Rectangle", { exact: true, scope: role("toolbar", "Canvas tools") }));
+  await drag({ x: origin.x + x, y: origin.y + y }, { x: origin.x + x + 120, y: origin.y + y + 80 });
+  await press("Escape");
+}
+
+async function drawConnection(origin, from, to) {
+  await press("c");
+  await drag({ x: origin.x + from[0], y: origin.y + from[1] }, { x: origin.x + to[0], y: origin.y + to[1] }, 20);
+}
+
+async function labelSelectedConnection(text) {
+  const input = 'input[placeholder="Label..."]';
+  await press("Enter");
+  await visible(input);
+  if (text) await typeText(text);
+  await press("Enter");
+  await expectCount(input, 0);
+}
+
+test("critical: connections follow a folded Note and keep label history and removal clean", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Connection ${Date.now()}`);
+  try {
+    await openWorkspace(workspace.id);
+    await createNoteOnCanvas(workspace.id);
+    const card = "[data-note-element]";
+    await fill(`${card} .ProseMirror`, "Headline\nA\nB\nC\nD\nE\nF\nG");
+    await waitSaved();
+    await press("Escape");
+    await expectCount(`${card} .ProseMirror`, 0);
+    await press("Escape");
+    const cardBox = await visualBox(card);
+    const origin = { x: cardBox.x + cardBox.width + 140, y: cardBox.y + cardBox.height + 20 };
+    await drawShape(origin, 0, 0);
+    await drawConnection(origin, [10, 20], [-140 - cardBox.width / 2, -32]);
+
+    const connection = async () => {
+      const elements = await liveElements(workspace.id);
+      return { elements, arrow: elements.find((candidate) => candidate.type === "arrow") };
+    };
+    const attached = async (message) => waitFor(async () => {
+      const { elements, arrow } = await connection();
+      return Boolean(arrow?.startBinding && arrow.endBinding)
+        && endpointGap(elements, arrow, "startBinding") < 12
+        && endpointGap(elements, arrow, "endBinding") < 12;
+    }, message);
+    await attached("The drawn connection is bound at both ends");
+    const drawn = (await connection()).arrow;
+
+    await labelSelectedConnection("depends on");
+    await labelSelectedConnection("");
+    await press("Control+z");
+    await waitFor(async () => !(await connection()).arrow.customData?.notespaceConnectionLabel, "One undo removes the label: confirming it unchanged added no step");
+    await press("Control+Shift+z");
+
+    await press("Escape");
+    const placed = await visualBox(card);
+    await clickAt(placed.x + 30, placed.y + 30);
+    await press("Control+Alt+Enter");
+    await visible(`${card}[data-note-compact="true"]`);
+    await waitFor(async () => (await connection()).arrow.points.at(-1)[1] < drawn.points.at(-1)[1] - 100, "The endpoint rises with the folded card edge");
+    await attached("The connection stays attached to the folded Note");
+
+    await press("Control+z");
+    await visible(`${card}:not([data-note-compact="true"])`);
+    await attached("Undoing the fold re-routes the connection");
+    await waitFor(async () => Math.abs((await connection()).arrow.points.at(-1)[1] - drawn.points.at(-1)[1]) < 1, "The original route returns");
+    assert.equal((await connection()).arrow.customData.notespaceConnectionLabel, "depends on");
+
+    await openWorkspace(workspace.id);
+    await attached("The route survives reload");
+    await press("Escape");
+
+    const clickConnection = async () => {
+      const { elements, arrow } = await connection();
+      const note = elements.find((candidate) => candidate.customData?.notespaceNote);
+      const view = await visualBox(card);
+      const zoom = view.width / note.width;
+      // A point well along the longest segment is on the drawn line, clear of the label at its middle.
+      const segments = arrow.points.slice(1).map((point, index) => [arrow.points[index], point]);
+      const [from, to] = segments.sort((a, b) => Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1]) - Math.hypot(a[1][0] - a[0][0], a[1][1] - a[0][1]))[0];
+      await clickAt(
+        view.x + (arrow.x + from[0] + (to[0] - from[0]) * 0.8 - note.x) * zoom,
+        view.y + (arrow.y + from[1] + (to[1] - from[1]) * 0.8 - note.y) * zoom,
+      );
+    };
+    const routedAsElbow = async (message) => {
+      await attached(message);
+      await waitFor(async () => {
+        const { arrow } = await connection();
+        const xs = arrow.points.map((point) => point[0]);
+        const ys = arrow.points.map((point) => point[1]);
+        const orthogonal = arrow.points.slice(1).every((point, index) => Math.abs(point[0] - arrow.points[index][0]) < 0.5 || Math.abs(point[1] - arrow.points[index][1]) < 0.5);
+        // Selection and zoom-to-fit read width and height: every bend has to be inside them.
+        return arrow.elbowed && orthogonal
+          && arrow.width >= Math.max(...xs) - Math.min(...xs) - 0.5
+          && arrow.height >= Math.max(...ys) - Math.min(...ys) - 0.5;
+      }, `${message}: orthogonal and fully bounded`);
+    };
+
+    await clickConnection();
+    const toolbar = role("toolbar", "Connection actions");
+    await click('[aria-label="Connection actions"] button[title="Path style"]');
+    await click(role("button", "Elbow", { exact: true, scope: toolbar }));
+    await routedAsElbow("Switching to an elbow route");
+    await press("Escape");
+    const unfolded = await visualBox(card);
+    await clickAt(unfolded.x + 30, unfolded.y + 30);
+    const elbow = (await connection()).arrow;
+    await press("Control+Alt+Enter");
+    await visible(`${card}[data-note-compact="true"]`);
+    await waitFor(async () => JSON.stringify((await connection()).arrow.points) !== JSON.stringify(elbow.points), "Folding re-routes the elbow");
+    await routedAsElbow("The elbow follows the folded Note");
+    await press("Control+z");
+    await visible(`${card}:not([data-note-compact="true"])`);
+    await waitFor(async () => {
+      const { points } = (await connection()).arrow;
+      return points.length === elbow.points.length && points.every((point, index) => Math.hypot(point[0] - elbow.points[index][0], point[1] - elbow.points[index][1]) < 1);
+    }, "Undoing the fold restores the elbow route");
+    await routedAsElbow("The elbow follows the undone fold");
+    await waitFor(async () => Math.abs((await visualBox(card)).height - unfolded.height) < 2, "The card finished unfolding");
+    await waitSaved();
+
+    await press("Escape");
+    await clickConnection();
+    const { arrow } = await connection();
+    assert.equal(arrow.customData.notespaceConnectionLabel, "depends on", "Route changes keep the label");
+    await click(role("button", "Remove connection (Del)", { scope: toolbar }));
+    await waitFor(async () => {
+      const after = await liveElements(workspace.id);
+      return after.length === 2 && after.every((candidate) => !(candidate.boundElements ?? []).some((bound) => bound.id === arrow.id));
+    }, "Removing a connection keeps both objects and unbinds them");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});
+
+test("Section turned into a sub-workspace keeps inner connections and re-attaches crossing ones", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Section Connection ${Date.now()}`);
+  let childId = null;
+  try {
+    await openWorkspace(workspace.id);
+    const surface = await visualBox(".excalidraw__canvas.interactive");
+    const origin = { x: surface.x + 260, y: surface.y + 200 };
+    await drawShape(origin, 0, 0);
+    await drawShape(origin, 250, 0);
+    await drawShape(origin, 600, 220);
+    await drawConnection(origin, [110, 40], [260, 40]);
+    await labelSelectedConnection("inner");
+    await press("Escape");
+    await drawConnection(origin, [360, 70], [610, 260]);
+    await press("Escape");
+    // Marquee only the first two shapes, then wrap them in a Section.
+    await drag({ x: origin.x - 60, y: origin.y - 60 }, { x: origin.x + 400, y: origin.y + 120 });
+    await press("Control+Shift+g");
+    await waitFor(async () => (await liveElements(workspace.id)).some((candidate) => candidate.type === "frame"), "Section created");
+    const before = await liveElements(workspace.id);
+    const outer = before.filter((candidate) => candidate.type === "rectangle").sort((a, b) => b.x - a.x)[0];
+    const crossing = before.find((candidate) => candidate.type === "arrow" && candidate.endBinding?.elementId === outer.id);
+    assert.ok(crossing, "A connection crosses the Section edge");
+
+    await clickAt(origin.x - 28, origin.y + 40, { button: 2 });
+    await click(role("menuitem", "Turn into sub-workspace"));
+
+    await waitFor(async () => {
+      const after = await liveElements(workspace.id);
+      const tile = after.find((candidate) => candidate.customData?.notespaceWorkspaceShortcut);
+      const arrows = after.filter((candidate) => candidate.type === "arrow");
+      childId = tile?.customData.notespaceWorkspaceShortcut.targetWorkspaceId ?? childId;
+      return Boolean(tile)
+        && arrows.length === 1
+        && arrows[0].id === crossing.id
+        && arrows[0].startBinding?.elementId === tile.id
+        && arrows[0].endBinding?.elementId === outer.id
+        && endpointGap(after, arrows[0], "startBinding") < 12;
+    }, "Only the crossing connection stays, attached to the tile");
+    const child = await liveElements(childId);
+    const inner = child.filter((candidate) => candidate.type === "arrow");
+    assert.equal(inner.length, 1, "The inner connection moved with its objects");
+    assert.equal(inner[0].customData?.notespaceConnectionLabel, "inner");
+    assert.ok(child.some((candidate) => candidate.id === inner[0].startBinding?.elementId));
+    assert.ok(child.some((candidate) => candidate.id === inner[0].endBinding?.elementId));
+  } finally {
+    await cleanupWorkspace(workspace.id);
+    if (childId) await cleanupWorkspace(childId);
+  }
+});
+
+test("a Card lists its connected objects apart from backlinks and follows them", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Neighbors ${Date.now()}`);
+  try {
+    await openWorkspace(workspace.id);
+    const addCard = async (title) => {
+      await createNoteOnCanvas(workspace.id);
+      await fill('[data-note-editing="true"] .ProseMirror', title);
+      await waitSaved();
+      await press("Escape");
+      await expectCount("[data-note-element] .ProseMirror", 0);
+      await press("Escape");
+    };
+    await addCard("Alpha card");
+    await addCard("Beta card");
+    const cards = () => execute(() => [...document.querySelectorAll("[data-note-element]")].map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { text: node.textContent, x: x + width / 2, y: y + height / 2 };
+    }));
+    const placed = await cards();
+    const alpha = placed.find((card) => card.text.includes("Alpha card"));
+    const beta = placed.find((card) => card.text.includes("Beta card"));
+    await press("c");
+    await drag({ x: alpha.x, y: alpha.y }, { x: beta.x, y: beta.y }, 20);
+    await waitFor(async () => (await liveElements(workspace.id)).some((candidate) => candidate.type === "arrow" && candidate.startBinding && candidate.endBinding), "The Cards are connected");
+    await labelSelectedConnection("supports");
+    await press("Escape");
+
+    // Clear of the connection, which starts at the middle of the Card.
+    await clickAt(alpha.x - 120, alpha.y - 60);
+    await press("Alt+3");
+    const connected = '[aria-label="Connected on this board"]';
+    await containsText(connected, "Beta card");
+    await containsText(connected, "supports");
+    await containsText(connected, "To");
+    await click(role("tab", /Backlinks/));
+    await containsText('[aria-label="Incoming Backlinks"]', "No cards mention this card yet.");
+    await click(role("tab", /On board/));
+
+    await click(`${connected} button`);
+    await containsText(connected, "Alpha card");
+    await containsText(connected, "From");
+    await click(`${connected} button`);
+    await containsText(connected, "Beta card");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});
+
+test("connections remap on duplicate, reconnect with their identity and keep a bend", { timeout: 180_000 }, async () => {
+  const workspace = await createWorkspace(`Canvas Connection Editing ${Date.now()}`);
+  try {
+    await openWorkspace(workspace.id);
+    const surface = await visualBox(".excalidraw__canvas.interactive");
+    const origin = { x: surface.x + 220, y: surface.y + 200 };
+    const at = (x, y) => ({ x: origin.x + x, y: origin.y + y });
+    await drawShape(origin, 0, 0);
+    await drawShape(origin, 300, 0);
+    await drawShape(origin, 300, 220);
+    await drawConnection(origin, [110, 40], [310, 40]);
+    await labelSelectedConnection("kept");
+    await press("Escape");
+    const arrows = async () => (await liveElements(workspace.id)).filter((candidate) => candidate.type === "arrow");
+    await waitFor(async () => (await arrows())[0]?.customData?.notespaceConnectionLabel === "kept", "The labeled connection is stored");
+    const [original] = await arrows();
+    const shapes = (await liveElements(workspace.id)).filter((candidate) => candidate.type === "rectangle").sort((a, b) => a.x - b.x || a.y - b.y);
+    const [, second, third] = shapes;
+    const clickConnection = () => clickAt(at(180, 40).x, at(180, 40).y);
+
+    await drag(at(-60, -60), at(480, 130));
+    await press("Control+d");
+    await waitFor(async () => {
+      const copy = (await arrows()).find((candidate) => candidate.id !== original.id);
+      const known = new Set(shapes.map((shape) => shape.id));
+      return Boolean(copy?.startBinding && copy.endBinding)
+        && !known.has(copy.startBinding.elementId) && !known.has(copy.endBinding.elementId)
+        && copy.customData?.notespaceConnectionLabel === "kept";
+    }, "The duplicated connection joins the duplicated objects");
+    await press("Control+z");
+    await waitFor(async () => (await arrows()).length === 1, "One undo removes the duplicate");
+
+    const reconnected = (target, message) => waitFor(async () => {
+      const [arrow] = await arrows();
+      return arrow.id === original.id && arrow.endBinding?.elementId === target.id && arrow.customData?.notespaceConnectionLabel === "kept";
+    }, message);
+    await press("Escape");
+    await clickConnection();
+    await drag(at(310, 40), at(340, 260), 20);
+    await reconnected(third, "Dragging the end re-attaches the same connection");
+    await press("Control+z");
+    await reconnected(second, "Undo restores the previous end");
+
+    await press("Escape");
+    await clickConnection();
+    await drag(at(210, 40), at(210, 130), 20);
+    const bend = async (count, message) => waitFor(async () => (await arrows())[0].points.length === count, message);
+    await bend(3, "Dragging the middle adds a control point");
+    await press("Control+z");
+    await bend(2, "One undo removes the control point");
+    await press("Control+Shift+z");
+    await bend(3, "Redo restores it");
+    await waitSaved();
+    const bent = (await arrows())[0];
+    await press("Escape");
+    await clickAt(at(300, 78).x, at(300, 78).y);
+    await drag(at(300, 60), at(400, 60), 15);
+    await waitFor(async () => {
+      const [arrow] = await arrows();
+      return arrow.points.at(-1)[0] > bent.points.at(-1)[0] + 80
+        && Math.hypot(arrow.points[1][0] - bent.points[1][0], arrow.points[1][1] - bent.points[1][1]) < 1;
+    }, "Moving an end keeps the control point where it was put");
   } finally {
     await cleanupWorkspace(workspace.id);
   }

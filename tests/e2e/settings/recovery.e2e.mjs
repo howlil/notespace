@@ -56,6 +56,17 @@ test("critical: full-library ZIP backup restores an active workspace", async () 
       files: {},
     },
   };
+  const noteDoc = {
+    type: "doc",
+    version: 2,
+    content: [
+      {
+        type: "paragraph",
+        attrs: { blockId: "block-backup-1" },
+        content: [{ type: "text", text: noteText }],
+      },
+    ],
+  };
   const noteCreated = await apiResponse(`/api/workspaces/${workspace.id}/note-instances`, {
     method: "POST",
     body: {
@@ -64,7 +75,7 @@ test("critical: full-library ZIP backup restores an active workspace", async () 
       clientInstanceId: instanceId,
       elementId,
       expectedCanvasVersion: workspace.canvasVersion ?? 0,
-      document: { type: "markdown", text: `${noteText} ^block-backup-1` },
+      document: noteDoc,
       canvas,
       x: 40,
       y: 64,
@@ -98,7 +109,7 @@ test("critical: full-library ZIP backup restores an active workspace", async () 
       .map((element) => element.customData.notespaceNote);
     assert.deepEqual(liveRefs, [{ noteId, instanceId }]);
     const restoredNote = await api(`/api/notes/${noteId}`);
-    assert.deepEqual(restoredNote.document, { type: "markdown", text: `${noteText} ^block-backup-1` }, "The Markdown source survives backup and restore exactly");
+    assert.deepEqual(restoredNote.document, noteDoc, "The Canonical Doc JSON v2 document survives backup and restore exactly");
   } finally {
     const active = await apiResponse(`/api/workspaces/${workspace.id}`);
     if (active.ok) await deleteWorkspace(workspace.id).catch(() => undefined);

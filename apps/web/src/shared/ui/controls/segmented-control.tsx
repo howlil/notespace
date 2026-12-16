@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { useId, type ReactNode } from "react";
 import { cn } from "../class-names";
 
 export type SegmentedOption<T extends string> = {
@@ -25,12 +26,19 @@ export function SegmentedControl<T extends string>({
   className?: string;
   "aria-label": string;
 }) {
+  const indicatorId = useId();
+  const reducedMotion = useReducedMotion();
+
   return (
     <div
       role={variant === "tabs" ? "tablist" : "group"}
       aria-label={ariaLabel}
       className={cn(
-        variant === "buttons" ? "grid gap-1" : "inline-flex items-center gap-1",
+        variant === "buttons"
+          ? "grid gap-1"
+          : variant === "tabs"
+            ? "inline-flex h-7 items-center gap-0.5 rounded-md border border-line bg-sidebar/70 p-0.5"
+            : "inline-flex h-7 items-center gap-0.5 rounded-md border border-line bg-sidebar/70 p-0.5",
         className,
       )}
     >
@@ -49,19 +57,34 @@ export function SegmentedControl<T extends string>({
             {...roleProps}
             onClick={() => onChange(option.value)}
             className={cn(
-              "inline-flex items-center justify-center gap-1 font-medium transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50",
-              variant === "pills" && "min-h-7 rounded-full border px-2.5 text-xs",
-              variant === "tabs" && "h-6 shrink-0 rounded-md px-2 text-xs",
-              variant === "buttons" && "h-7 rounded-lg border px-2 text-xs",
+              "relative inline-flex items-center justify-center gap-1 font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50",
+              variant === "pills" && "h-full rounded px-2 text-xs",
+              variant === "tabs" && "h-full shrink-0 rounded px-2 text-xs",
+              variant === "buttons" && "h-7 rounded-md border px-2 text-xs",
               active
-                ? "border-accent bg-tint text-accent"
+                ? variant === "buttons"
+                  ? "border-accent bg-tint text-accent"
+                  : "text-ink"
                 : variant === "buttons"
                   ? "border-line bg-canvas text-ink hover:bg-tint hover:text-accent"
-                  : "border-transparent text-muted hover:bg-tint hover:text-ink",
+                  : "text-muted hover:text-ink",
             )}
           >
-            {option.icon}
-            <span>{option.label}</span>
+            {active && variant !== "buttons" && (
+              <motion.span
+                layoutId={indicatorId}
+                aria-hidden="true"
+                transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 38 }}
+                className={cn(
+                  "pointer-events-none absolute inset-0 bg-surface ring-1 ring-inset ring-line/70",
+                  variant === "pills" ? "rounded" : "rounded",
+                )}
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-1">
+              {option.icon}
+              <span>{option.label}</span>
+            </span>
           </button>
         );
       })}

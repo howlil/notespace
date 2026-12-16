@@ -11,8 +11,13 @@ import {
   DialogDescription,
   DialogHeader,
   IconButton,
+  Input,
   SettingRow,
 } from "../../shared/ui";
+import {
+  readTranscriptionSettings,
+  writeTranscriptionSettings,
+} from "../../platform/api/note-transcript-api";
 import { useStore } from "../../shared/lib/use-store";
 import { useTheme } from "../../shared/ui/theme/theme-provider";
 import { THEME_PALETTES } from "../../shared/ui/theme/theme-model";
@@ -63,6 +68,8 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
   const [native, setNative] = useState(false);
   const [updaterEnabled, setUpdaterEnabled] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [txSettings, setTxSettings] = useState(() => readTranscriptionSettings());
+  const [txSavedFlash, setTxSavedFlash] = useState(false);
   const busyRef = useRef(false);
 
   useEffect(() => {
@@ -107,7 +114,6 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
       <DialogContent
         size="lg"
         padded={false}
-        className="rounded-lg"
         data-notespace-settings-root
         aria-label="Notespace settings"
         onEscapeKeyDown={(event) => { if (busyRef.current) event.preventDefault(); }}
@@ -156,8 +162,8 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                 >
                   <div className="pb-2.5">
                     <div className="flex items-baseline justify-between gap-2">
-                      <p id="notespace-palette-label" className="text-[12px] font-medium text-ink">Color theme</p>
-                      <p id="notespace-palette-value" className="truncate text-[11px] text-muted">
+                      <p id="notespace-palette-label" className="text-sm font-medium text-ink">Color theme</p>
+                      <p id="notespace-palette-value" className="truncate text-xs text-muted">
                         {THEME_PALETTES.find((item) => item.id === palette)?.description}
                       </p>
                     </div>
@@ -187,7 +193,7 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                           >
                             <span
                               aria-hidden="true"
-                              className="relative size-3.5 shrink-0 overflow-hidden rounded-[4px] border border-line"
+                              className="relative size-3.5 shrink-0 overflow-hidden rounded-sm border border-line"
                               style={{ backgroundColor: swatch.canvas }}
                             >
                               <span
@@ -195,7 +201,7 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                                 style={{ backgroundColor: swatch.accent }}
                               />
                             </span>
-                            <span className="truncate text-[11px] font-medium leading-none">{option.label}</span>
+                            <span className="truncate text-xs font-medium leading-none">{option.label}</span>
                           </button>
                         );
                       })}
@@ -204,9 +210,86 @@ export function AppSettings({ renderLibraryTools, renderDesktopRecovery }: {
                   <SettingRow
                     className="py-2.5"
                     title="Library storage"
-                    description={native ? "Saved on this device" : "Saved in this browser"}
+                    description={native ? "Saved on this device" : "Stored in your Notespace server SQLite library"}
                     control={<Badge variant="neutral" className="rounded px-1.5 py-0.5 text-xs font-normal">Local</Badge>}
                   />
+                  <div className="space-y-2 py-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="m-0 text-sm font-medium text-ink">Media transcription</p>
+                      <span className="text-xs text-muted">
+                        {txSavedFlash ? "Saved" : "Optional Whisper API"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 max-[520px]:grid-cols-1">
+                      <Input
+                        inputSize="sm"
+                        aria-label="Transcription API endpoint"
+                        placeholder="https://api.openai.com/v1/audio/transcriptions"
+                        value={txSettings.apiUrl}
+                        onChange={(e) => setTxSettings((s) => ({ ...s, apiUrl: e.target.value }))}
+                        className="col-span-2 max-[520px]:col-span-1"
+                      />
+                      <Input
+                        inputSize="sm"
+                        aria-label="Transcription model"
+                        placeholder="whisper-1"
+                        value={txSettings.model}
+                        onChange={(e) => setTxSettings((s) => ({ ...s, model: e.target.value }))}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        inputSize="sm"
+                        type="password"
+                        aria-label="Transcription API key"
+                        placeholder="API key (session only unless remembered)"
+                        value={txSettings.apiKey}
+                        onChange={(e) => setTxSettings((s) => ({ ...s, apiKey: e.target.value }))}
+                        className="flex-1"
+                      />
+                      <Input
+                        inputSize="sm"
+                        aria-label="Default transcription language"
+                        placeholder="Lang (e.g. en)"
+                        value={txSettings.language}
+                        onChange={(e) => setTxSettings((s) => ({ ...s, language: e.target.value }))}
+                        className="w-28"
+                      />
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => {
+                          writeTranscriptionSettings(txSettings);
+                          setTxSavedFlash(true);
+                          window.setTimeout(() => setTxSavedFlash(false), 1500);
+                        }}
+                      >
+                        Save
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          const cleared = { apiUrl: "", apiKey: "", model: "whisper-1", language: "", rememberApiKey: false };
+                          setTxSettings(cleared);
+                          writeTranscriptionSettings(cleared);
+                        }}
+                      >
+                        Clear
+                      </Button>
+                    </div>
+                    <label className="flex items-center gap-1.5 text-xs text-muted">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(txSettings.rememberApiKey)}
+                        onChange={(e) => setTxSettings((s) => ({ ...s, rememberApiKey: e.target.checked }))}
+                        className="size-3.5 accent-accent"
+                      />
+                      <span>Remember API key in browser storage across restarts (otherwise kept in this session only).</span>
+                    </label>
+                  </div>
                   {updaterEnabled && (
                     <SettingRow
                       className="py-2.5"
@@ -261,7 +344,7 @@ function SettingsTabButton({
       disabled={disabled}
       aria-current={active ? "page" : undefined}
       onClick={onClick}
-      className={`flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-left text-[12px] font-medium transition-[color,background-color,transform] duration-100 active:scale-[0.985] disabled:opacity-50 ${active ? "bg-tint text-accent" : "text-muted hover:bg-tint/70 hover:text-ink"}`}
+      className={`flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-left text-sm font-medium transition-[color,background-color,transform] duration-100 active:scale-[0.985] disabled:opacity-50 ${active ? "bg-tint text-accent" : "text-muted hover:bg-tint/70 hover:text-ink"}`}
     >
       {icon}
       {children}

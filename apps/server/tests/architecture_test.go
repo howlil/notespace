@@ -52,38 +52,38 @@ func subpackageViolation(sourcePackage, targetImport string) string {
 		if isInternal && (targetInternal == "domain" || strings.HasPrefix(targetInternal, "domain/")) {
 			return "infra/sqlite must stay domain-free; inject hooks from infra/store instead"
 		}
-		if isInternal && (targetInternal == "infra/store" || strings.HasPrefix(targetInternal, "infra/store/") || targetInternal == "infra/eraser") {
+		if isInternal && (targetInternal == "infra/store" || strings.HasPrefix(targetInternal, "infra/store/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
 			return "infra/sqlite must not import " + targetInternal
 		}
 	case sourcePackage == "infra/store/paging":
 		if targetImport == "database/sql" {
 			return "infra/store/paging must remain SQL-free"
 		}
-		if isInternal && (targetInternal == "infra/store" || targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser") {
+		if isInternal && (targetInternal == "infra/store" || targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
 			return "infra/store/paging must not import " + targetInternal
 		}
 	case sourcePackage == "infra/store" || strings.HasPrefix(sourcePackage, "infra/store/"):
 		if targetImport == "net/http" {
 			return "infra/store must not import net/http"
 		}
-		if isInternal && targetInternal == "infra/eraser" {
-			return "infra/store must not import infra/eraser"
+		if isInternal && (targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
+			return "infra/store must not import " + targetInternal
 		}
-	case sourcePackage == "infra/eraser":
+	case sourcePackage == "infra/eraser" || sourcePackage == "infra/transcript":
 		if targetImport == "database/sql" {
-			return "infra/eraser must not import database/sql"
+			return sourcePackage + " must not import database/sql"
 		}
 		if isInternal && (targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/store" || strings.HasPrefix(targetInternal, "infra/store/")) {
-			return "infra/eraser must not import " + targetInternal
+			return sourcePackage + " must not import " + targetInternal
 		}
 	}
 
-	// Tier 2: httpapi must never touch SQL, sqlite, or eraser directly.
+	// Tier 2: httpapi must never touch SQL, sqlite, eraser, or transcript directly.
 	if sourcePackage == "httpapi" || strings.HasPrefix(sourcePackage, "httpapi/") {
 		if targetImport == "database/sql" {
 			return "httpapi must not import database/sql"
 		}
-		if isInternal && (targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser") {
+		if isInternal && (targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
 			return "httpapi must not import " + targetInternal
 		}
 	}

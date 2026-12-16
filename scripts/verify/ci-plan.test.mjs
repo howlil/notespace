@@ -96,13 +96,18 @@ test("server-only pull requests run server lanes without web; Go test-only files
 test("desktop, release, compose, and workflow changes select only their owning lanes with fail-closed fallback", () => {
   assert.deepEqual(selected(selectLanes("pull_request", ["apps/desktop/src-tauri/src/lib.rs"])), ["desktop", "release-policy"]);
   assert.deepEqual(selected(selectLanes("pull_request", ["scripts/verify/desktop-webdriver-smoke.mjs"])), ["desktop", "release-policy"]);
-  // Pure SemVer/admission/test-only scripts run release-policy without triggering the Windows job.
+  // Pure SemVer/admission/preflight/test-only scripts run release-policy without triggering the Windows job.
   for (const policyOnly of [
     "scripts/release/resolve-desktop-release-version.mjs",
     "scripts/release/assert-desktop-release-ci.mjs",
     "scripts/release/release-request.mjs",
+    "scripts/release/local-release-preflight.mjs",
+    "scripts/release/local-release-preflight.test.mjs",
     "scripts/release/desktop-release-automation.test.mjs",
+    "scripts/verify/local-preflight.mjs",
+    "scripts/verify/local-preflight.test.mjs",
     "scripts/verify/native-smoke-report.test.mjs",
+    "scripts/dev/prepare-desktop-sidecar.test.mjs",
   ]) {
     assert.deepEqual(selected(selectLanes("pull_request", [policyOnly])), ["release-policy"], policyOnly);
   }

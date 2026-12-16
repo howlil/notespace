@@ -6,7 +6,14 @@ import { codeBlockMinimumHeight } from "../objects/code-block/model/canvas-code-
 import { createCodeBlockResizeAdapter } from "../objects/code-block/code-block-plugin.ts";
 import { createNoteCardResizeAdapter } from "../objects/note-card/note-card-plugin.ts";
 import { withCanvasNoteReference } from "../../../entities/note.ts";
-import { captureObjectGeometryMap, deriveCanvasElementState, sameElementVersions } from "./canvas-scene-state.ts";
+import { NATIVE_MINDMAP_STORAGE_KEY } from "../../mindmap/model/mindmap-types.ts";
+import {
+  authoredSceneData,
+  captureObjectGeometryMap,
+  deriveCanvasElementState,
+  sameElementVersions,
+  sceneSignature,
+} from "./canvas-scene-state.ts";
 
 function codeElement(overrides: Record<string, unknown> = {}) {
   return {
@@ -140,4 +147,35 @@ test("folding and unfolding a Note card does not switch heightMode to fixed", ()
   });
   const resizedResult = deriveCanvasElementState([manualResized], unfoldedResult.codeGeometry, new Map(), adapters);
   assert.equal(resizedResult.normalizedManualResize, true, "manual vertical resize of unfolded Note still locks fixed heightMode");
+});
+
+test("authoredSceneData preserves native mindmaps array and defaults missing or invalid entries to []", () => {
+  const sampleMindmap = {
+    id: "mm-1",
+    version: 1,
+    rootId: "n-root",
+    x: 100,
+    y: 120,
+    layout: "right",
+    edgeStyle: "bezier",
+    nodes: [{ id: "n-root", parentId: null, text: "Central", order: 0 }],
+  };
+
+  const withMindmaps = authoredSceneData({
+    elements: [],
+    appState: { viewBackgroundColor: "#ffffff" },
+    [NATIVE_MINDMAP_STORAGE_KEY]: [sampleMindmap],
+  });
+  assert.deepEqual(withMindmaps[NATIVE_MINDMAP_STORAGE_KEY], [sampleMindmap]);
+
+  const missing = authoredSceneData({ elements: [] });
+  assert.deepEqual(missing[NATIVE_MINDMAP_STORAGE_KEY], []);
+
+  const invalid = authoredSceneData({ [NATIVE_MINDMAP_STORAGE_KEY]: "bad" });
+  assert.deepEqual(invalid[NATIVE_MINDMAP_STORAGE_KEY], []);
+
+  assert.notEqual(
+    sceneSignature({ elements: [], [NATIVE_MINDMAP_STORAGE_KEY]: [sampleMindmap] }),
+    sceneSignature({ elements: [], [NATIVE_MINDMAP_STORAGE_KEY]: [] }),
+  );
 });

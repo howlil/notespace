@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { windowsPESubsystem } from "./assert-windows-pe-subsystem.mjs";
+import { resolveSidecarBuild } from "../dev/prepare-desktop-sidecar.mjs";
 
 function binary(subsystem, magic = 0x20b) {
   const file = Buffer.alloc(512);
@@ -36,10 +37,14 @@ test("release Tauri target is a GUI app, while debug keeps terminal diagnostics"
 });
 
 test("Windows Go sidecar uses GUI subsystem without losing pipe-based readiness protocol", () => {
-  const build = readFileSync(new URL("../dev/prepare-desktop-sidecar.mjs", import.meta.url), "utf8");
   const runtime = readFileSync(new URL("../../apps/desktop/src-tauri/src/runtime/sidecar.rs", import.meta.url), "utf8");
   const backup = readFileSync(new URL("../../apps/desktop/src-tauri/src/recovery.rs", import.meta.url), "utf8");
-  assert.match(build, /process\.platform === "win32"\) \{\s*goBuildArgs\.push\("-ldflags", "-H=windowsgui"\)/);
+  for (const hostPlatform of ["win32", "linux"]) {
+    const winBuild = resolveSidecarBuild("x86_64-pc-windows-msvc", hostPlatform);
+    const ldflagsIdx = winBuild.goBuildArgs.indexOf("-ldflags");
+    assert.notEqual(ldflagsIdx, -1, `Expected -ldflags for Windows sidecar on ${hostPlatform}`);
+    assert.equal(winBuild.goBuildArgs[ldflagsIdx + 1], "-H=windowsgui");
+  }
   assert.match(runtime, /NOTESPACE_READY_STDOUT/);
   assert.match(runtime, /wait_for_readiness\(&mut events/);
   assert.match(backup, /NOTESPACE_SNAPSHOT_ONLY/);

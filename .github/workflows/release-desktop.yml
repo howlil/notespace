@@ -8,6 +8,9 @@ on:
       release_tag:
         type: string
         required: true
+      portable_artifact_name:
+        type: string
+        required: true
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
@@ -125,6 +128,8 @@ jobs:
     env:
       BUN_VERSION: "1.3.14"
       NODE_VERSION: "24"
+      TAURI_CLI_VERSION: "2.12.3"
+      SELENIUM_WEBDRIVER_VERSION: "4.49.0"
       TAURI_DRIVER_VERSION: "2.1.0"
       ARTIFACT_SIGNING_VERSION: "0.12.0"
     steps:
@@ -192,10 +197,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: apps/server/go.mod
-          cache-dependency-path: apps/server/go.sum
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Restore and save the dedicated release cache BEFORE mutating Cargo.lock
       # with the release version, so patch bumps reuse all compiled release deps.
@@ -211,21 +212,107 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
-      # Isolated Bun package cache: same key as the verify-desktop native lane,
-      # so a proven master run seeds downloads that this release reuses. Frozen
-      # install still recreates project junctions; never archive node_modules.
-      - name: Configure isolated Bun package cache
-        shell: pwsh
-        run: '"BUN_INSTALL_CACHE_DIR=$env:RUNNER_TOOL_CACHE/notespace-bun-packages" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: native-packages
+      - name: Download pre-built portable desktop assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          path: ${{ env.BUN_INSTALL_CACHE_DIR }}
-          key: windows-2022-${{ runner.arch }}-native-packages-v2-bun${{ env.BUN_VERSION }}-node${{ env.NODE_VERSION }}-${{ hashFiles('bun.lock', 'package.json', 'apps/web/package.json') }}
-      - run: bun install --frozen-lockfile
-      - run: bun run --filter @notespace/web build
-      - run: bun run desktop:icons
-      - run: node scripts/dev/prepare-desktop-sidecar.mjs
+          name: ${{ inputs.portable_artifact_name }}
+          path: ${{ runner.temp }}/portable-stage
+      - name: Restore portable desktop assets and validate staging
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "portable-stage"
+          $webSrc = Join-Path $stage "apps/web/dist/client"
+          $iconsSrc = Join-Path $stage "apps/desktop/src-tauri/icons/fox-spirit"
+          $sidecarSrc = Join-Path $stage "apps/desktop/src-tauri/binaries/notespace-server-x86_64-pc-windows-msvc.exe"
+          $sbomSrc = Join-Path $stage "notespace-sbom.cdx.json"
+
+          if (-not (Test-Path -LiteralPath (Join-Path $webSrc "index.html") -PathType Leaf)) {
+            throw "Portable artifact missing apps/web/dist/client/index.html"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $iconsSrc "icon.ico") -PathType Leaf)) {
+            throw "Portable artifact missing apps/desktop/src-tauri/icons/fox-spirit/icon.ico"
+          }
+          if (-not (Test-Path -LiteralPath $sidecarSrc -PathType Leaf)) {
+            throw "Portable artifact missing Windows sidecar binary"
+          }
+          if (-not (Test-Path -LiteralPath $sbomSrc -PathType Leaf) -or (Get-Item -LiteralPath $sbomSrc).Length -le 0) {
+            throw "Portable artifact missing or empty CycloneDX SBOM"
+          }
+
+          $webDest = "apps/web/dist/client"
+          if (Test-Path -LiteralPath $webDest) { Remove-Item -Recurse -Force -LiteralPath $webDest }
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $webDest) | Out-Null
+          Copy-Item -Recurse -Force -LiteralPath $webSrc -Destination $webDest
+
+          $iconsDest = "apps/desktop/src-tauri/icons/fox-spirit"
+          if (Test-Path -LiteralPath $iconsDest) { Remove-Item -Recurse -Force -LiteralPath $iconsDest }
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $iconsDest) | Out-Null
+          Copy-Item -Recurse -Force -LiteralPath $iconsSrc -Destination $iconsDest
+
+          $sidecarDestDir = "apps/desktop/src-tauri/binaries"
+          New-Item -ItemType Directory -Force -Path $sidecarDestDir | Out-Null
+          Copy-Item -Force -LiteralPath $sidecarSrc -Destination (Join-Path $sidecarDestDir "notespace-server-x86_64-pc-windows-msvc.exe")
+
+          $sbomDest = Join-Path $env:RUNNER_TEMP "notespace-$($env:RELEASE_TAG).cdx.json"
+          Copy-Item -Force -LiteralPath $sbomSrc -Destination $sbomDest
+
+          if (-not (Test-Path -LiteralPath "apps/web/dist/client/index.html" -PathType Leaf)) { throw "Failed to restore web dist" }
+          if (-not (Test-Path -LiteralPath "apps/desktop/src-tauri/icons/fox-spirit/icon.ico" -PathType Leaf)) { throw "Failed to restore icons" }
+          if (-not (Test-Path -LiteralPath "apps/desktop/src-tauri/binaries/notespace-server-x86_64-pc-windows-msvc.exe" -PathType Leaf)) { throw "Failed to restore sidecar" }
+          if (-not (Test-Path -LiteralPath $sbomDest -PathType Leaf) -or (Get-Item -LiteralPath $sbomDest).Length -le 0) { throw "Failed to restore CycloneDX SBOM" }
+          Write-Host "Restored portable desktop assets (web dist, Fox Spirit icons, Windows sidecar, CycloneDX SBOM)."
+      # Slim cached release tools: only @tauri-apps/cli and selenium-webdriver are
+      # required on Windows since web dist, icons, sidecar, and SBOM arrive pre-built.
+      - name: Configure isolated release tools root
+        shell: pwsh
+        run: '"RELEASE_TOOLS_ROOT=$env:RUNNER_TOOL_CACHE/notespace-release-tools" >> $env:GITHUB_ENV'
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: release-tools
+        with:
+          path: ${{ env.RELEASE_TOOLS_ROOT }}
+          key: windows-2022-${{ runner.arch }}-release-tools-v1-bun${{ env.BUN_VERSION }}-tauri${{ env.TAURI_CLI_VERSION }}-sel${{ env.SELENIUM_WEBDRIVER_VERSION }}
+      - name: Install pinned release tools on cache miss
+        if: steps.release-tools.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:RELEASE_TOOLS_ROOT | Out-Null
+          Set-Content -Path (Join-Path $env:RELEASE_TOOLS_ROOT "package.json") -Value '{"private":true}' -Encoding utf8
+          bun add --cwd $env:RELEASE_TOOLS_ROOT "@tauri-apps/cli@$env:TAURI_CLI_VERSION" "selenium-webdriver@$env:SELENIUM_WEBDRIVER_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "Pinned release tools installation failed" }
+      - name: Link and verify isolated release tools
+        shell: pwsh
+        run: |
+          $toolsModules = Join-Path $env:RELEASE_TOOLS_ROOT "node_modules"
+          $tauriEntry = Join-Path $toolsModules "@tauri-apps/cli/tauri.js"
+          $tauriBin = Join-Path $toolsModules ".bin/tauri.exe"
+          $tauriPkg = Join-Path $toolsModules "@tauri-apps/cli/package.json"
+          $seleniumPkg = Join-Path $toolsModules "selenium-webdriver/package.json"
+          if (-not (Test-Path -LiteralPath $tauriEntry -PathType Leaf)) { throw "Pinned @tauri-apps/cli entry point is missing" }
+          if (-not (Test-Path -LiteralPath $tauriBin -PathType Leaf)) { throw "Pinned @tauri-apps/cli binary is missing" }
+          if (-not (Test-Path -LiteralPath $seleniumPkg -PathType Leaf)) { throw "Pinned selenium-webdriver package is missing" }
+
+          $tauriVersion = (Get-Content -LiteralPath $tauriPkg -Raw | ConvertFrom-Json).version
+          if ($tauriVersion -ne $env:TAURI_CLI_VERSION) { throw "Cached @tauri-apps/cli version '$tauriVersion' does not match '$($env:TAURI_CLI_VERSION)'" }
+          $seleniumVersion = (Get-Content -LiteralPath $seleniumPkg -Raw | ConvertFrom-Json).version
+          if ($seleniumVersion -ne $env:SELENIUM_WEBDRIVER_VERSION) { throw "Cached selenium-webdriver version '$seleniumVersion' does not match '$($env:SELENIUM_WEBDRIVER_VERSION)'" }
+
+          $workspaceModules = Join-Path (Get-Location).Path "node_modules"
+          if (Test-Path -LiteralPath $workspaceModules) {
+            $item = Get-Item -LiteralPath $workspaceModules -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              cmd /c rmdir "$workspaceModules"
+            } else {
+              Remove-Item -Recurse -Force -LiteralPath $workspaceModules
+            }
+          }
+          New-Item -ItemType Junction -Path $workspaceModules -Target $toolsModules | Out-Null
+
+          bun ./node_modules/@tauri-apps/cli/tauri.js --version
+          if ($LASTEXITCODE -ne 0) { throw "Cached @tauri-apps/cli failed to execute" }
+          node -e "import('selenium-webdriver').then(() => console.log('selenium-webdriver ok'))"
+          if ($LASTEXITCODE -ne 0) { throw "Cached selenium-webdriver failed to load" }
       - name: Require production updater signing keys
         shell: pwsh
         env:
@@ -281,7 +368,7 @@ jobs:
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         shell: pwsh
-        run: bunx @tauri-apps/cli@2.12.3 build --config "$env:RUNNER_TEMP/notespace-updater-release.json" -- --locked
+        run: bun "$env:GITHUB_WORKSPACE/node_modules/@tauri-apps/cli/tauri.js" build --config "$env:RUNNER_TEMP/notespace-updater-release.json" -- --locked
       - name: Validate embedded Fox Spirit executable icon
         run: ./scripts/assets/assert-desktop-icon.ps1 apps/desktop/src-tauri/target/release/notespace-desktop.exe
         shell: pwsh
@@ -406,6 +493,11 @@ jobs:
       # proof seeds the shared caches; releases restore the proven binaries and
       # never write them (dispatch ref is always master; guard is defensive).
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: github.ref == 'refs/heads/master' && steps.release-tools.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.RELEASE_TOOLS_ROOT }}
+          key: ${{ steps.release-tools.outputs.cache-primary-key }}
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: github.ref == 'refs/heads/master' && steps.native-driver.outputs.cache-hit != 'true'
         with:
           path: ${{ env.TAURI_DRIVER_ROOT }}
@@ -415,14 +507,6 @@ jobs:
         with:
           path: ${{ env.ARTIFACT_SIGNING_ROOT }}
           key: ${{ steps.signing-cli.outputs.cache-primary-key }}
-      - name: Generate CycloneDX SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          path: .
-          format: cyclonedx-json
-          output-file: ${{ runner.temp }}/notespace-${{ steps.release.outputs.tag }}.cdx.json
-          upload-artifact: "false"
-          upload-release-assets: "false"
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

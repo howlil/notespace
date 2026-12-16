@@ -5,10 +5,10 @@ import { Kbd } from "../primitives/kbd";
 import { SectionLabel } from "../primitives/section-label";
 
 export const menuRowClass =
-  "group flex min-h-7 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm text-ink transition-colors hover:bg-tint hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40";
+  "group flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-ink transition-colors hover:bg-tint hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-50";
 
 export const menuSegmentedBtnClass =
-  "flex h-7 flex-1 items-center justify-center gap-1 rounded-lg border text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:size-3.5";
+  "flex h-7 flex-1 items-center justify-center gap-1 rounded-md border text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-3.5";
 
 export function MenuSection({
   label,
@@ -23,7 +23,7 @@ export function MenuSection({
 }) {
   return (
     <section
-      className={cn("mt-1 grid gap-0.5 border-t border-line/80 pt-1.5 first:mt-0 first:border-t-0 first:pt-0", className)}
+      className={cn("mt-1 grid min-w-0 grid-cols-1 gap-0.5 border-t border-line/80 pt-1.5 first:mt-0 first:border-t-0 first:pt-0", className)}
       aria-label={label}
     >
       <SectionLabel title={label} meta={meta} className="px-2 pt-0.5 pb-1" />

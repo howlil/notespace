@@ -49,7 +49,10 @@ export function useDismissablePopup(ref: DismissableRef, open: boolean, onDismis
     }
 
     function dismissOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") onDismiss();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onDismiss();
     }
 
     document.addEventListener("pointerdown", dismissOnOutsideInteraction, true);

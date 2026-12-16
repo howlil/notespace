@@ -50,6 +50,7 @@ test("critical: flowchart spawn previews, chains, auto-connects, and spawns agai
     await expectCount(handles, 1);
     await hover(role("button", "Add connected shape right"));
     await visible(text("Alt", { exact: true }));
+    await visible(text("Shift", { exact: true }));
 
     assert.deepEqual(await countTypes(), { rectangles: 1, diamonds: 0, arrows: 0 });
 
@@ -57,13 +58,13 @@ test("critical: flowchart spawn previews, chains, auto-connects, and spawns agai
     await expectCount(handles, 0);
 
     // The spawn shortcut is a window-level keydown; no element focus is needed.
-    await press("Alt+ArrowRight");
+    await press("Alt+Shift+ArrowRight");
     await waitFor(async () => {
       const counts = await countTypes();
       return counts.rectangles === 2 && counts.arrows === 1;
-    }, "Alt+ArrowRight must spawn a connected shape");
+    }, "Alt+Shift+ArrowRight must spawn a connected shape");
 
-    await press("Alt+ArrowRight");
+    await press("Alt+Shift+ArrowRight");
     await waitFor(async () => {
       const counts = await countTypes();
       return counts.rectangles === 3 && counts.arrows === 2;

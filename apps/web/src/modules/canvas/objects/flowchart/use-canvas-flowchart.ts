@@ -10,6 +10,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { createStore, type ExternalStore } from "../../../../shared/lib/store";
 import {
   hoveredFlowchartDirection,
   isNativeFlowchartShapeType,
@@ -27,6 +28,35 @@ type FlowchartSemanticPreview = {
   beforeIds: Set<string>;
   targetId?: string;
 };
+
+export type CanvasFlowchartOverlayState = {
+  anchor: CanvasFlowchartAnchor | null;
+  hoveredHandle: HoveredFlowchartHandle | null;
+  touchInput: boolean;
+};
+
+export function sameFlowchartAnchor(
+  a: CanvasFlowchartAnchor | null,
+  b: CanvasFlowchartAnchor | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id
+    && a.left === b.left
+    && a.top === b.top
+    && a.right === b.right
+    && a.bottom === b.bottom
+  );
+}
+
+export function activeDirectionFromFlowchartState(
+  state: CanvasFlowchartOverlayState,
+): DirectionalSpawnDirection | null {
+  if (!state.anchor) return null;
+  if (state.hoveredHandle?.elementId === state.anchor.id) return state.hoveredHandle.direction;
+  return state.touchInput ? "right" : null;
+}
 
 export function useCanvasFlowchart({
   apiRef,
@@ -46,14 +76,38 @@ export function useCanvasFlowchart({
     target: OrderedExcalidrawElement,
   ) => void;
 }) {
-  const [anchor, setAnchor] = useState<CanvasFlowchartAnchor | null>(null);
+  // Store viewport-pixel anchor & pointer-hover state in an external store so pan/zoom
+  // never re-renders the parent CanvasEditor; only the lightweight handles leaf subscribes.
+  const [overlayStore] = useState<ExternalStore<CanvasFlowchartOverlayState>>(() =>
+    createStore<CanvasFlowchartOverlayState>({
+      anchor: null,
+      hoveredHandle: null,
+      touchInput: false,
+    }),
+  );
   const anchorRef = useRef<CanvasFlowchartAnchor | null>(null);
-  const [hoveredHandle, setHoveredHandle] = useState<HoveredFlowchartHandle | null>(null);
-  const [touchInput, setTouchInput] = useState(false);
   const [previewDirection, setPreviewDirection] =
     useState<DirectionalSpawnDirection | null>(null);
   const previewRef = useRef<DirectionalSpawnDirection | null>(null);
   const semanticPreviewRef = useRef<FlowchartSemanticPreview | null>(null);
+
+  const setAnchorIfChanged = useCallback(
+    (nextAnchor: CanvasFlowchartAnchor | null, resetHover = false) => {
+      anchorRef.current = nextAnchor;
+      overlayStore.setState((current) => {
+        const nextHovered = resetHover ? null : current.hoveredHandle;
+        if (sameFlowchartAnchor(current.anchor, nextAnchor) && current.hoveredHandle === nextHovered) {
+          return current;
+        }
+        return {
+          ...current,
+          anchor: sameFlowchartAnchor(current.anchor, nextAnchor) ? current.anchor : nextAnchor,
+          hoveredHandle: nextHovered,
+        };
+      });
+    },
+    [overlayStore],
+  );
 
   const focusEditor = useCallback(() => {
     const editor = surfaceRef.current?.querySelector(".excalidraw");
@@ -79,27 +133,40 @@ export function useCanvasFlowchart({
 
   const trackPointer = useCallback((clientX: number, clientY: number, pointerType: string) => {
     if (pointerType === "touch") {
-      setTouchInput(true);
-      setHoveredHandle(null);
+      overlayStore.setState((current) => (
+        current.touchInput && current.hoveredHandle === null
+          ? current
+          : { ...current, touchInput: true, hoveredHandle: null }
+      ));
       return;
     }
     if (pointerType !== "mouse" && pointerType !== "pen") return;
-    setTouchInput(false);
     const selected = anchorRef.current;
-    const previous = selected && hoveredHandle?.elementId === selected.id ? hoveredHandle.direction : null;
+    const currentHovered = overlayStore.getSnapshot().hoveredHandle;
+    const previous = selected && currentHovered?.elementId === selected.id ? currentHovered.direction : null;
     const direction = selected ? hoveredFlowchartDirection(selected, clientX, clientY, previous) : null;
     if (previewRef.current && previewRef.current !== direction) cancelPreview();
-    setHoveredHandle((current) => {
-      if (!selected || !direction) return current === null ? current : null;
-      if (current?.elementId === selected.id && current.direction === direction) return current;
-      return { elementId: selected.id, direction };
+    overlayStore.setState((current) => {
+      const nextHovered = !selected || !direction
+        ? null
+        : (current.hoveredHandle?.elementId === selected.id && current.hoveredHandle.direction === direction
+          ? current.hoveredHandle
+          : { elementId: selected.id, direction });
+      if (!current.touchInput && current.hoveredHandle === nextHovered) return current;
+      return {
+        ...current,
+        touchInput: false,
+        hoveredHandle: nextHovered,
+      };
     });
-  }, [cancelPreview, hoveredHandle]);
+  }, [cancelPreview, overlayStore]);
 
   const clearHover = useCallback(() => {
-    setHoveredHandle(null);
+    overlayStore.setState((current) => (
+      current.hoveredHandle === null ? current : { ...current, hoveredHandle: null }
+    ));
     cancelPreview();
-  }, [cancelPreview]);
+  }, [cancelPreview, overlayStore]);
 
   const beginPreview = useCallback(
     (direction: DirectionalSpawnDirection) => {
@@ -332,10 +399,9 @@ export function useCanvasFlowchart({
             right: Math.max(topLeft.x, bottomRight.x),
             bottom: Math.max(topLeft.y, bottomRight.y),
           };
-          if (anchorRef.current?.id !== nextAnchor.id) setHoveredHandle(null);
+          const changedId = anchorRef.current?.id !== nextAnchor.id;
           cancelPreview();
-          anchorRef.current = nextAnchor;
-          setAnchor(nextAnchor);
+          setAnchorIfChanged(nextAnchor, changedId);
           return;
         }
       }
@@ -375,29 +441,21 @@ export function useCanvasFlowchart({
           right: Math.max(topLeft.x, bottomRight.x),
           bottom: Math.max(topLeft.y, bottomRight.y),
         };
-        if (anchorRef.current?.id !== nextAnchor.id) setHoveredHandle(null);
+        const changedId = anchorRef.current?.id !== nextAnchor.id;
         const activePreview = semanticPreviewRef.current;
         if (previewRef.current && activePreview && selectedElement.id !== activePreview.sourceId && selectedElement.id !== activePreview.targetId) cancelPreview();
-        anchorRef.current = nextAnchor;
-        setAnchor(nextAnchor);
+        setAnchorIfChanged(nextAnchor, changedId);
         return;
       }
 
-      anchorRef.current = null;
-      setAnchor(null);
-      setHoveredHandle(null);
+      setAnchorIfChanged(null, true);
       cancelPreview();
     },
-    [cancelPreview],
+    [cancelPreview, setAnchorIfChanged],
   );
 
-  const activeDirection = anchor
-    ? (hoveredHandle?.elementId === anchor.id ? hoveredHandle.direction : touchInput ? "right" : null)
-    : null;
-
   return {
-    anchor,
-    activeDirection,
+    overlayStore,
     previewDirection,
     trackPointer,
     clearHover,

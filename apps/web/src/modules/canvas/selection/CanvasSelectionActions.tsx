@@ -188,7 +188,7 @@ export function CanvasSelectionActions({
         onPointerDown={(event) => event.stopPropagation()}
       >
         <motion.div initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16, ease: "easeOut" }} className="p-2">
-          <p className="mb-2 text-[10px] font-medium text-muted">{propertiesLabel}</p>
+          <p className="mb-2 text-2xs font-medium text-muted">{propertiesLabel}</p>
           {openPanel === "color" && (
             <div className="grid gap-2.5">
               {showStroke && <Section label="Stroke color" mixed={mixedStyles.has("strokeColor")}><ColorSwatches colors={strokeColorOptions} current={strokeColor} label="Stroke color" onChange={(color) => updateStyle({ strokeColor: color })} /></Section>}
@@ -215,8 +215,8 @@ export function CanvasSelectionActions({
 
           {openPanel === "text" && (
             <div className="grid gap-4">
-              <Section label="Font family" mixed={mixedStyles.has("fontFamily")}><div className="grid gap-1">{fontFamilyOptions.map(({ value, label }) => <button key={label} type="button" className={cn("flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-[10px] hover:bg-tint hover:text-accent", fontFamily === value && "bg-tint text-accent")} aria-pressed={fontFamily === value} onClick={() => updateStyle({ fontFamily: value })}><span className="w-5 text-center text-[12px]">Aa</span><span>{label}</span></button>)}</div></Section>
-              <Section label="Font size" mixed={mixedStyles.has("fontSize")}><OptionGrid columns={4}>{fontSizeOptions.map((value) => <Choice key={value} label={`Font size ${value}`} active={fontSize === value} onClick={() => updateStyle({ fontSize: value })}><span className="text-[9px] font-medium tabular-nums">{value}</span></Choice>)}</OptionGrid></Section>
+              <Section label="Font family" mixed={mixedStyles.has("fontFamily")}><div className="grid gap-1">{fontFamilyOptions.map(({ value, label }) => <button key={label} type="button" className={cn("flex min-h-8 items-center gap-2 rounded-md px-2 text-left text-2xs hover:bg-tint hover:text-accent", fontFamily === value && "bg-tint text-accent")} aria-pressed={fontFamily === value} onClick={() => updateStyle({ fontFamily: value })}><span className="w-5 text-center text-sm">Aa</span><span>{label}</span></button>)}</div></Section>
+              <Section label="Font size" mixed={mixedStyles.has("fontSize")}><OptionGrid columns={4}>{fontSizeOptions.map((value) => <Choice key={value} label={`Font size ${value}`} active={fontSize === value} onClick={() => updateStyle({ fontSize: value })}><span className="text-2xs font-medium tabular-nums">{value}</span></Choice>)}</OptionGrid></Section>
               <Section label="Text align" mixed={mixedStyles.has("textAlign")}><OptionGrid columns={3}>{textAlignOptions.map(({ value, label }) => <Choice key={value} label={label} active={textAlign === value} onClick={() => updateStyle({ textAlign: value })}><NativeTextAlignIcon value={value} /></Choice>)}</OptionGrid></Section>
             </div>
           )}
@@ -236,7 +236,7 @@ export function CanvasSelectionActions({
     <div
       ref={rootRef}
       data-context="tool"
-      className={cn("notespace-selection-actions pointer-events-auto relative z-[1] flex w-fit max-w-[calc(100vw-16px)] min-w-0 items-center gap-0.5 overflow-visible rounded-lg border border-line bg-surface p-1 [box-shadow:var(--shadow-float)] [&~_.excalidraw_.mobile-shape-actions]:!hidden", vertical ? "flex-col" : "h-10 flex-row")}
+      className={cn("notespace-selection-actions pointer-events-auto relative z-[var(--z-canvas-selection)] flex w-fit max-w-[calc(100vw-16px)] min-w-0 items-center gap-0.5 overflow-visible rounded-lg border border-line bg-surface p-1 [box-shadow:var(--shadow-float)] [&~_.excalidraw_.mobile-shape-actions]:!hidden", vertical ? "flex-col" : "h-10 flex-row")}
       style={{ visibility: shouldShow ? undefined : "hidden" }}
       aria-hidden={!shouldShow}
       role="toolbar"

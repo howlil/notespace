@@ -153,7 +153,7 @@ func TestOpenUpgradesFromPre0026ScrubbingRetiredArtifactsWhileKeepingCanvasNotes
 		// Legacy pre-binary JSON trash envelope with a retired note artifact + kept shape.
 		legacyTrash := domain.WorkspaceEnvelope{
 			Project: domain.Workspace{
-				WorkspaceSummary: domain.WorkspaceSummary{ID: "ws-json-trash", CategoryID: "legacy", Title: "JSON Trash", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z", Version: 1},
+				WorkspaceSummary: domain.WorkspaceSummary{ID: "ws-json-trash", Title: "JSON Trash", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z", Version: 1},
 				CanvasVersion:    1,
 				Canvas: domain.CanvasSnapshot{
 					Format:  "excalidraw",
@@ -302,7 +302,7 @@ func TestDualPoolReadsBypassActiveWriterLock(t *testing.T) {
 		ClientInstanceID:      "inst-dual-pool",
 		ElementID:             "el-dual-pool",
 		ExpectedCanvasVersion: ws.CanvasVersion,
-		Document:              json.RawMessage(`{"type":"markdown","text":"wal concurrent reader verification"}`),
+		Document:              mdDoc("wal concurrent reader verification"),
 		Canvas:                backupNoteCanvas("el-dual-pool", "note-dual-pool", "inst-dual-pool"),
 		X:                     10,
 		Y:                     20,
@@ -407,34 +407,93 @@ func TestVersionedTrashRejectsStaleDelete(t *testing.T) {
 	}
 }
 
-func TestDeleteCategoryRejectsTrashedWorkspace(t *testing.T) {
+func TestTrashParentCascadesSubtreeAndRestores(t *testing.T) {
 	ctx := context.Background()
-	store, err := Open(ctx, filepath.Join(t.TempDir(), "category-trash.db"))
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "parent-child-trash.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	category, err := store.CreateCategory(ctx, "Concurrency")
+	parent, err := store.CreateWorkspace(ctx, "Concurrency")
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.CreateWorkspace(ctx, "Owned workspace", category.ID)
+	child, err := store.CreateWorkspace(ctx, "Owned workspace", &parent.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TrashWorkspace(ctx, workspace.ID, workspace.Version); err != nil {
+	grandchild, err := store.CreateWorkspace(ctx, "Leaf workspace", &child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := store.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindJournal,
+		Document: mdDoc("# Survival"),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.DeleteCategory(ctx, category.ID); !errors.Is(err, domain.ErrCategoryNotEmpty) {
-		t.Fatalf("category delete error = %v, want not empty", err)
+	if err := store.TrashWorkspace(ctx, parent.ID, parent.Version); err != nil {
+		t.Fatalf("cascade trash parent error = %v", err)
 	}
-	var count int
-	if err := store.db.Writer().QueryRowContext(ctx, `SELECT COUNT(*) FROM categories WHERE id=?`, category.ID).Scan(&count); err != nil {
+	for _, id := range []string{parent.ID, child.ID, grandchild.ID} {
+		if _, err := store.GetWorkspace(ctx, id); !errors.Is(err, domain.ErrWorkspaceNotFound) {
+			t.Fatalf("trashed workspace %s still live: %v", id, err)
+		}
+	}
+	if _, err := store.GetNote(ctx, card.ID); err != nil {
+		t.Fatalf("card should survive workspace cascade trash: %v", err)
+	}
+
+	trashItems, err := store.ListTrash(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("category count = %d, want 1", count)
+	if len(trashItems) != 3 {
+		t.Fatalf("trash items = %d, want 3", len(trashItems))
+	}
+	for _, item := range trashItems {
+		if item.TrashGroupID != parent.ID {
+			t.Fatalf("item %s trashGroupId = %q, want %q", item.ID, item.TrashGroupID, parent.ID)
+		}
+		if item.ID == parent.ID && item.DescendantCount != 2 {
+			t.Fatalf("parent descendantCount = %d, want 2", item.DescendantCount)
+		}
+		if item.ID == child.ID && item.DescendantCount != 1 {
+			t.Fatalf("child descendantCount = %d, want 1", item.DescendantCount)
+		}
+	}
+
+	restored, err := store.RestoreTrashedWorkspace(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.RestoredToRoot {
+		t.Fatalf("root restore should not set RestoredToRoot")
+	}
+	gotChild, err := store.GetWorkspace(ctx, child.ID)
+	if err != nil || gotChild.ParentID == nil || *gotChild.ParentID != parent.ID {
+		t.Fatalf("restored child = %+v, err=%v", gotChild, err)
+	}
+	gotGrandchild, err := store.GetWorkspace(ctx, grandchild.ID)
+	if err != nil || gotGrandchild.ParentID == nil || *gotGrandchild.ParentID != child.ID {
+		t.Fatalf("restored grandchild = %+v, err=%v", gotGrandchild, err)
+	}
+
+	// Re-trash and permanently delete subtree.
+	if err := store.TrashWorkspace(ctx, parent.ID, restored.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteTrashedWorkspace(ctx, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	remainingTrash, err := store.ListTrash(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remainingTrash) != 0 {
+		t.Fatalf("remaining trash = %d, want 0", len(remainingTrash))
 	}
 }
 
@@ -622,7 +681,7 @@ func TestMigrationRecoveryRehearsalPreservesAuthoredDataAndAssets(t *testing.T) 
 		t.Fatalf("recovered workspace = %+v, err=%v", ws, err)
 	}
 	note, err := recovered.GetNote(ctx, noteID)
-	if err != nil || note.Revision != 2 || string(note.Document) != wantDoc {
+	if err != nil || note.Revision != 3 || !domain.IsDocV2(note.Document) || domain.SummarizeDocument(note.Document).PlainText != "Rehearsal authored note content" {
 		t.Fatalf("recovered note = %+v, err=%v", note, err)
 	}
 	asset, err := recovered.GetAsset(ctx, wsID, assetID)

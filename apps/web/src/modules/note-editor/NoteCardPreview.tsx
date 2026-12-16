@@ -171,7 +171,7 @@ export function NoteCardPreview({
             "text-muted transition-opacity duration-100 hover:text-ink",
             actionsOpen
               ? "bg-tint/50 text-ink opacity-100"
-              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+              : "opacity-45 group-hover:opacity-100 group-focus-within:opacity-100 hover:opacity-100",
           )}
           aria-label={`Card actions for ${title}`}
           aria-haspopup="menu"

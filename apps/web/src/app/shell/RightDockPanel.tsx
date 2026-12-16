@@ -38,10 +38,8 @@ import {
   openRightDockMode,
   requestPlaceNoteDialog,
   rightDockStore,
-  setActiveSideCard,
   setDockHighlightBlockId,
   setRightDockWidth,
-  setSideCardsLayout,
   toggleRightDock,
   toggleRightDockMode,
   type RightDockMode,
@@ -60,7 +58,7 @@ const RAIL_ITEMS: ReadonlyArray<{
 }> = [
   { mode: "library", label: "Cards", shortcut: "Alt+1", icon: LayoutGrid },
   { mode: "sidecards", label: "Side Cards", shortcut: "Alt+2", icon: BookOpen },
-  { mode: "info", label: "Info & Backlinks", shortcut: "Alt+3", icon: Info },
+  { mode: "info", label: "Info", shortcut: "Alt+3", icon: Info },
   { mode: "outline", label: "Outline", shortcut: "Alt+4", icon: ListTree },
 ];
 
@@ -79,6 +77,19 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   const workspaceChanged = prevWorkspaceIdRef.current !== activeWorkspace?.id;
 
   const contextNoteId = dock.selectedNoteId ?? activeCard?.id ?? null;
+  const hasActiveWorkspace = Boolean(activeWorkspace);
+  const visibleRailItems = hasActiveWorkspace
+    ? RAIL_ITEMS.filter((item) => item.mode !== "outline")
+    : RAIL_ITEMS;
+  const effectiveMode: RightDockMode = hasActiveWorkspace && dock.mode === "outline"
+    ? "library"
+    : dock.mode;
+
+  useEffect(() => {
+    if (hasActiveWorkspace && dock.open && dock.mode === "outline") {
+      openRightDockMode("library");
+    }
+  }, [dock.mode, dock.open, hasActiveWorkspace]);
 
   useEffect(() => {
     if (prevWorkspaceIdRef.current !== activeWorkspace?.id) {
@@ -161,7 +172,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           Digit4: "outline",
         };
         const targetMode = keyMap[event.key] ?? keyMap[event.code];
-        if (targetMode) {
+        if (targetMode && !(hasActiveWorkspace && targetMode === "outline")) {
           event.preventDefault();
           toggleRightDockMode(targetMode);
           return;
@@ -180,7 +191,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           toggleRightDockMode("library");
           return;
         }
-        if (event.code === "Digit3" || event.key === "3" || event.key === "#") {
+        if (!hasActiveWorkspace && (event.code === "Digit3" || event.key === "3" || event.key === "#")) {
           event.preventDefault();
           toggleRightDockMode("outline");
           return;
@@ -202,12 +213,12 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
         event.preventDefault();
         event.stopPropagation();
         closeRightDock();
-        railRefs.current[dock.mode]?.focus({ preventScroll: true });
+        railRefs.current[effectiveMode]?.focus({ preventScroll: true });
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [contextNoteId, dock.expandedInfoNoteId, dock.mode, dock.open]);
+  }, [contextNoteId, dock.expandedInfoNoteId, dock.mode, dock.open, effectiveMode, hasActiveWorkspace]);
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (narrow) return;
@@ -239,7 +250,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   };
 
   const renderDrawerContent = () => {
-    if (dock.mode === "library") {
+    if (effectiveMode === "library") {
       return (
         <DockedCardLibraryView
           key={activeWorkspace?.id ?? "__global__"}
@@ -260,18 +271,15 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
         />
       );
     }
-    if (dock.mode === "sidecards") {
+    if (effectiveMode === "sidecards") {
       return (
         <DockedSideCardsView
           sideCardIds={dock.sideCardIds}
           activeSideCardId={dock.activeSideCardId}
-          layout={dock.sideCardsLayout}
           highlightBlockId={dock.highlightBlockId}
           locateTarget={dock.sideCardLocateTarget}
           activeWorkspaceId={activeWorkspace?.id}
           expandedInfoNoteId={dock.expandedInfoNoteId}
-          onLayoutChange={setSideCardsLayout}
-          onSelectCard={setActiveSideCard}
           onCloseCard={closeSideCard}
           onOpenCardPage={openCardPage}
           onPlaceNote={activeWorkspace ? (noteId, options) => handlePlaceNote(noteId, options) : undefined}
@@ -291,18 +299,20 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
         />
       );
     }
-    if (dock.mode === "info") {
+    if (effectiveMode === "info") {
       return (
         <div className="flex h-full min-h-0 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto p-3.5 no-scrollbar">
             <NoteInfoContent
               noteId={contextNoteId}
-              active={dock.open && dock.mode === "info"}
+              active={dock.open && effectiveMode === "info"}
+              showCardHeader
               currentWorkspaceId={activeWorkspace?.id}
               onFocusNote={activeWorkspace ? handleFocusNote : undefined}
               connectedObjects={activeWorkspace && contextNoteId ? connectedObjects.get(contextNoteId) ?? [] : undefined}
               onFocusElement={requestFocusElementOnActiveCanvas}
               onOpenNoteInSideCards={(noteId) => openNoteInSideCards(noteId, { focusDock: true })}
+              onOpenCardPage={openCardPage}
               onPlaceNote={activeWorkspace
                 ? (noteId) => handlePlaceNote(noteId)
                 : (noteId) => requestPlaceNoteDialog(noteId)}
@@ -316,7 +326,6 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
     }
     return (
       <DockedOutlineView
-        activeWorkspace={activeWorkspace}
         selectedNoteId={contextNoteId}
         onSelectHeading={(noteId, blockId, headingIndex, ancestorToggleIds) => {
           const detail = {
@@ -355,7 +364,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-0 z-[var(--z-shell-backdrop)] bg-black/35"
+          className="fixed inset-0 z-[var(--z-shell-backdrop)] bg-black/30"
           onClick={closeRightDock}
         />
       )}
@@ -364,7 +373,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
         <motion.aside
           key="right-dock-drawer"
           aria-label="Right sidebar drawer"
-          data-notespace-right-drawer={dock.mode}
+          data-notespace-right-drawer={effectiveMode}
           initial={{ width: 0, opacity: 0 }}
           animate={{ width: targetWidth, opacity: 1 }}
           exit={{ width: 0, opacity: 0 }}
@@ -384,13 +393,13 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           />
         )}
         {resizingWidth !== null && (
-          <span className="pointer-events-none absolute left-2 top-2 z-[var(--z-popover)] rounded bg-button px-1.5 py-0.5 text-xs font-medium tabular-nums text-button-text">
+          <span className="pointer-events-none absolute left-2 top-2 z-[var(--z-popover)] rounded-md bg-button px-1.5 py-0.5 text-xs font-medium tabular-nums text-button-text">
             {resizingWidth}px
           </span>
         )}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-2.5"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5"
             style={{ height: isWindowsCustom ? 72 : 40, paddingTop: isWindowsCustom ? 32 : 0 }}
           >
             <nav
@@ -398,34 +407,29 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
               data-notespace-right-rail=""
               className="flex items-center gap-1"
             >
-              {RAIL_ITEMS.map((item) => {
+              {visibleRailItems.map((item) => {
                 const Icon = item.icon;
-                const active = dock.mode === item.mode;
-                const showBadge = item.mode === "sidecards" && dock.sideCardIds.length > 0;
+                const active = effectiveMode === item.mode;
                 return (
                   <div key={item.mode} className="relative">
-                    <IconButton
+                    <button
                       ref={(el) => { railRefs.current[item.mode] = el; }}
                       type="button"
-                      size="xs"
-                      active={active}
                       data-right-rail-mode={item.mode}
                       aria-label={item.label}
                       aria-pressed={active}
                       title={`${item.label} · ${item.shortcut}`}
-                      className={active ? undefined : "text-muted hover:bg-ink/[0.05] hover:text-ink"}
+                      className={cn(
+                        "inline-flex h-7 items-center justify-center gap-1.5 rounded-md transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                        active
+                          ? "bg-tint px-2 text-xs font-medium text-accent"
+                          : "w-7 text-muted hover:bg-tint hover:text-ink",
+                      )}
                       onClick={() => openRightDockMode(item.mode)}
                     >
-                      <Icon size={14} aria-hidden="true" />
-                    </IconButton>
-                    {showBadge && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-button px-1 text-2xs font-semibold tabular-nums text-button-text"
-                      >
-                        {dock.sideCardIds.length}
-                      </span>
-                    )}
+                      <Icon size={14} aria-hidden="true" className="shrink-0" />
+                      {active && <span className="truncate">{item.label}</span>}
+                    </button>
                   </div>
                 );
               })}
@@ -435,7 +439,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
               size="xs"
               aria-label="Close right drawer"
               title="Hide side panel · Esc"
-              className="text-muted hover:bg-ink/[0.05] hover:text-ink"
+              className="text-muted hover:bg-tint hover:text-ink"
               onClick={closeRightDock}
             >
               <PanelRightClose size={14} aria-hidden="true" />

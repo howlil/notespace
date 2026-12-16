@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, ExternalLink, FileText, Film, Highlighter, MapPin, Music, Pencil, Trash2, X } from "lucide-react";
+import { Check, ExternalLink, FileText, Film, Highlighter, MapPin, MoreHorizontal, Music, Pencil, Trash2, X } from "lucide-react";
 import { NOTE_HIGHLIGHT_TONES, type NoteHighlightTone } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import { useLibraryRevision } from "../../modules/library";
@@ -21,11 +21,13 @@ import {
   type NoteHighlight,
 } from "../../modules/note-editor";
 import {
+  AnchoredPopover,
   AsyncStateView,
-  Button,
   ConfirmDialog,
   EmptyState,
   IconButton,
+  MenuDivider,
+  MenuItem,
   SearchInput,
   cn,
 } from "../../shared/ui";
@@ -34,6 +36,137 @@ import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialo
 import { pruneDeletedCard } from "../shell/browser-nav-store";
 import { pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
+
+function HighlightCardActionsMenu({
+  item,
+  canChangeColor,
+  updatingColor,
+  canDelete,
+  deleting,
+  onChangeColor,
+  onEditAnnotation,
+  onPlace,
+  onOpenCard,
+  onDelete,
+}: {
+  item: NoteHighlight;
+  canChangeColor: boolean;
+  updatingColor: boolean;
+  canDelete: boolean;
+  deleting: boolean;
+  onChangeColor: (tone: NoteHighlightTone) => void;
+  onEditAnnotation: () => void;
+  onPlace: () => void;
+  onOpenCard: () => void;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <>
+      <IconButton
+        ref={triggerRef}
+        type="button"
+        size="xs"
+        variant="ghost"
+        active={open}
+        aria-label="Highlight actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Actions"
+        className={cn(
+          "transition-opacity",
+          open ? "opacity-100" : "opacity-60 hover:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+        )}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <MoreHorizontal className="size-3.5" aria-hidden="true" />
+      </IconButton>
+      <AnchoredPopover
+        open={open}
+        anchorRef={triggerRef}
+        onClose={() => setOpen(false)}
+        width={192}
+        height={canChangeColor ? (canDelete ? 196 : 156) : (canDelete ? 152 : 112)}
+        horizontalAlignment="end"
+        role="menu"
+        aria-label="Highlight actions"
+        className="p-1"
+      >
+        {canChangeColor && (
+          <>
+            <div className="flex items-center justify-between gap-1 px-2 py-1.5" role="group" aria-label="Highlight color">
+              {NOTE_HIGHLIGHT_TONES.map((tone) => {
+                const toneSwatch = PDF_HIGHLIGHT_SWATCHES[tone];
+                const selected = item.color === tone;
+                return (
+                  <button
+                    key={tone}
+                    type="button"
+                    aria-label={`Set highlight color ${toneSwatch.label}`}
+                    aria-pressed={selected}
+                    disabled={updatingColor}
+                    onClick={() => {
+                      onChangeColor(tone);
+                      setOpen(false);
+                    }}
+                    className={cn(
+                      "size-4 rounded-full border transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                      selected && "ring-1 ring-accent ring-offset-1",
+                    )}
+                    style={{ backgroundColor: toneSwatch.swatch, borderColor: toneSwatch.border }}
+                    title={toneSwatch.label}
+                  />
+                );
+              })}
+            </div>
+            <MenuDivider />
+          </>
+        )}
+        <MenuItem
+          icon={<Pencil size={13} aria-hidden="true" />}
+          label="Edit annotation"
+          onClick={() => {
+            setOpen(false);
+            onEditAnnotation();
+          }}
+        />
+        <MenuItem
+          icon={<MapPin size={13} aria-hidden="true" />}
+          label="Place in workspace"
+          onClick={() => {
+            setOpen(false);
+            onPlace();
+          }}
+        />
+        <MenuItem
+          icon={<ExternalLink size={13} aria-hidden="true" />}
+          label="Open as card"
+          onClick={() => {
+            setOpen(false);
+            onOpenCard();
+          }}
+        />
+        {canDelete && (
+          <>
+            <MenuDivider />
+            <MenuItem
+              icon={<Trash2 size={13} aria-hidden="true" />}
+              label="Delete highlight"
+              danger
+              disabled={deleting}
+              onClick={() => {
+                setOpen(false);
+                onDelete();
+              }}
+            />
+          </>
+        )}
+      </AnchoredPopover>
+    </>
+  );
+}
 
 function applyAnnotationToHighlightExcerpt(item: NoteHighlight, nextAnnotation: string): string {
   const trimmed = nextAnnotation.trim();
@@ -335,10 +468,13 @@ export function HighlightsPage({
     return map;
   }, [sources]);
 
+  const hasAnyHighlights = sources.length > 0 || highlights.length > 0;
+  const isInitialEmpty = !loading && !error && !hasAnyHighlights && !selectedSourceId && !colorFilter && !query.trim();
+
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-surface">
       <header
-        className="sticky top-0 z-[var(--z-sticky)] flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-3 max-[760px]:pl-11"
+        className="sticky top-0 z-[var(--z-sticky)] flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3 max-[760px]:pl-11"
         style={{
           paddingLeft: "calc(12px + var(--desktop-top-left-inset, 0px))",
           paddingRight: "calc(12px + var(--desktop-top-right-inset, 0px))",
@@ -349,16 +485,28 @@ export function HighlightsPage({
           <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
           <h1 className="m-0 px-1 text-sm font-medium text-ink">Highlights</h1>
         </div>
-        <div className="w-56 max-[560px]:w-40">
-          <SearchInput
-            value={query}
-            onChange={setQuery}
-            placeholder="Filter highlights…"
-            aria-label="Filter highlights"
-          />
-        </div>
+        {hasAnyHighlights && (
+          <div className="w-56 max-[560px]:w-40">
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              clearable
+              placeholder="Filter highlights…"
+              aria-label="Filter highlights"
+            />
+          </div>
+        )}
       </header>
 
+      {isInitialEmpty ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <EmptyState
+            icon={<Highlighter className="size-6" aria-hidden="true" />}
+            title="No highlights yet"
+            message="Highlights you create in PDF or video sources will appear here."
+          />
+        </div>
+      ) : (
       <div className="grid min-h-0 flex-1 grid-cols-[240px_minmax(0,1fr)] max-[700px]:grid-cols-1">
         <aside className="min-h-0 overflow-y-auto border-r border-line bg-sidebar/40 p-2 no-scrollbar max-[700px]:max-h-48 max-[700px]:border-r-0 max-[700px]:border-b">
           <button
@@ -377,6 +525,7 @@ export function HighlightsPage({
               <button
                 key={src.sourceNoteId}
                 type="button"
+                title={src.state === "trashed" ? `${src.label} (in Trash)` : src.label}
                 onClick={() => setSelectedSourceId(src.sourceNoteId)}
                 className={cn(
                   "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
@@ -385,7 +534,10 @@ export function HighlightsPage({
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   {sourceIcon(src.mediaType)}
-                  <span className="truncate">{src.label}</span>
+                  <span className={cn("truncate", src.state === "trashed" && "text-muted line-through")}>{src.label}</span>
+                  {src.state === "trashed" && (
+                    <span className="shrink-0 text-2xs font-medium text-warning">Trash</span>
+                  )}
                 </span>
                 <span className="shrink-0 tabular-nums text-2xs text-muted">{src.highlightCount}</span>
               </button>
@@ -393,7 +545,7 @@ export function HighlightsPage({
           </div>
         </aside>
 
-        <main className="min-h-0 overflow-y-auto p-4 no-scrollbar">
+        <div className="min-h-0 overflow-y-auto p-4 no-scrollbar">
           <div className="mb-3 flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -440,7 +592,6 @@ export function HighlightsPage({
             ) : (
               <div className="grid gap-2.5">
                 {filteredHighlights.map((item) => {
-                  const swatch = PDF_HIGHLIGHT_SWATCHES[item.color];
                   const sourceLabel = sourceTitleMap.get(item.sourceNoteId) ?? "Source";
                   const annotationText = extractAnnotationFromHighlightSummary(item) ?? "";
                   const isEditing = editingAnnotationId === item.id;
@@ -451,15 +602,8 @@ export function HighlightsPage({
                     <article
                       key={item.id}
                       data-highlight-card-tone={item.color}
-                      className="relative rounded-lg border border-line bg-surface py-3 pr-3 pl-4"
+                      className="group relative rounded-lg border border-line/80 bg-surface p-3.5"
                     >
-                      {swatch && (
-                        <span
-                          className="pointer-events-none absolute inset-y-2.5 left-0 w-[3px] rounded-r-full"
-                          style={{ backgroundColor: swatch.border }}
-                          aria-hidden="true"
-                        />
-                      )}
                       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                         {item.sourceState === "missing" ? (
                           <span
@@ -489,6 +633,14 @@ export function HighlightsPage({
                           <MapPin className="size-3 shrink-0" aria-hidden="true" />
                           <span className="truncate">{sourceLabel}</span>
                           {item.sourceState === "trashed" && <span className="shrink-0 text-warning">· in Trash</span>}
+                          {item.sourceRevision === "changed" && (
+                            <span
+                              title="The source file was updated after this highlight was created."
+                              className="shrink-0 rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-2xs font-medium text-warning"
+                            >
+                              Source changed
+                            </span>
+                          )}
                           {item.page > 0 && <span className="shrink-0 text-muted">· p. {item.page}</span>}
                           {item.kind === "timestamp" && (
                             <span className="shrink-0 tabular-nums text-muted">
@@ -498,88 +650,33 @@ export function HighlightsPage({
                         </button>
                         )}
 
-                        <div className="flex shrink-0 items-center gap-1">
-                          {updateHighlight && item.sourceState !== "missing" && (
-                            <div className="mr-1 flex items-center gap-1" role="group" aria-label="Highlight color">
-                              {NOTE_HIGHLIGHT_TONES.map((tone) => {
-                                const toneSwatch = PDF_HIGHLIGHT_SWATCHES[tone];
-                                const selected = item.color === tone;
-                                return (
-                                  <button
-                                    key={tone}
-                                    type="button"
-                                    aria-label={`Set highlight color ${toneSwatch.label}`}
-                                    aria-pressed={selected}
-                                    disabled={updatingColorId === item.id}
-                                    onClick={() => void handleChangeColor(item, tone)}
-                                    className={cn(
-                                      "size-3.5 rounded-full border transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-                                      selected && "ring-1 ring-accent ring-offset-1",
-                                    )}
-                                    style={{ backgroundColor: toneSwatch.swatch, borderColor: toneSwatch.border }}
-                                    title={toneSwatch.label}
-                                  />
-                                );
-                              })}
-                            </div>
-                          )}
-                          <IconButton
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            aria-label="Edit annotation"
-                            title="Edit annotation"
-                            onClick={() => handleStartEditAnnotation(item)}
-                          >
-                            <Pencil className="size-3" aria-hidden="true" />
-                          </IconButton>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => setPlacingItem(item)}
-                          >
-                            Place
-                          </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => {
-                              void navigate({
-                                to: "/cards/$noteId",
-                                params: { noteId: item.highlightNoteId },
-                              });
-                            }}
-                          >
-                            <ExternalLink className="size-3" aria-hidden="true" />
-                            <span>Open</span>
-                          </Button>
-                          {deleteHighlight && item.sourceState !== "missing" && (
-                            <IconButton
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              disabled={isDeleting}
-                              aria-label="Delete highlight"
-                              title="Delete highlight"
-                              className="text-muted hover:text-danger"
-                              onClick={() => setDeletingTarget(item)}
-                            >
-                              <Trash2 className="size-3" aria-hidden="true" />
-                            </IconButton>
-                          )}
-                        </div>
+                        <HighlightCardActionsMenu
+                          item={item}
+                          canChangeColor={Boolean(updateHighlight && item.sourceState !== "missing")}
+                          updatingColor={updatingColorId === item.id}
+                          canDelete={Boolean(deleteHighlight && item.sourceState !== "missing")}
+                          deleting={isDeleting}
+                          onChangeColor={(tone) => void handleChangeColor(item, tone)}
+                          onEditAnnotation={() => handleStartEditAnnotation(item)}
+                          onPlace={() => setPlacingItem(item)}
+                          onOpenCard={() => {
+                            void navigate({
+                              to: "/cards/$noteId",
+                              params: { noteId: item.highlightNoteId },
+                            });
+                          }}
+                          onDelete={() => setDeletingTarget(item)}
+                        />
                       </div>
 
                       {item.cropAssetSrc ? (
                         <img
                           src={item.cropAssetSrc}
                           alt={item.label}
-                          className="max-h-40 rounded border border-line object-contain"
+                          className="max-h-40 rounded-md border border-line object-contain"
                         />
                       ) : (
-                        <p className="m-0 text-sm leading-relaxed text-ink">{item.quote || item.label}</p>
+                        <p className="m-0 line-clamp-6 text-sm leading-relaxed text-ink">{item.quote || item.label}</p>
                       )}
 
                       {isEditing ? (
@@ -609,7 +706,7 @@ export function HighlightsPage({
                             placeholder="Add annotation note… (Enter to save, Shift+Enter for newline)"
                             disabled={isSaving}
                             aria-label="Highlight annotation"
-                            className="flex-1 resize-none rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs leading-relaxed text-ink outline-none placeholder:text-muted focus:border-accent disabled:opacity-50"
+                            className="flex-1 resize-none rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs leading-relaxed text-ink placeholder:text-muted focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50"
                           />
                           <div className="flex shrink-0 items-center gap-1 pt-0.5">
                             <IconButton
@@ -644,8 +741,9 @@ export function HighlightsPage({
               </div>
             )}
           </AsyncStateView>
-        </main>
+        </div>
       </div>
+      )}
 
       <PlaceCardInWorkspaceDialog
         note={placingItem

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowDown,
@@ -6,31 +6,46 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
   Columns3,
   Copy,
   Download,
   ExternalLink,
   Filter,
   Kanban,
+  LayoutGrid,
+  LayoutTemplate,
+  List,
   MapPin,
   MoreHorizontal,
   PanelLeft,
   Pencil,
   Plus,
+  SlidersHorizontal,
   Table2,
   Tags,
   Trash2,
   X,
 } from "lucide-react";
+import type { NoteDocument } from "../../entities/note";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import {
+  BUILTIN_CARD_TEMPLATES,
   KANBAN_NONE_COLUMN,
+  ROLLUP_AGGREGATIONS,
+  SYSTEM_FILTER_FIELDS,
+  TABLE_SUMMARY_MODES,
+  TAG_DB_MEMBERSHIP_FILTER_FIELDS,
   TAG_OPTION_COLORS,
   TAG_PROPERTY_KINDS,
+  TAG_SYSTEM_COLUMNS,
   TagPropertyValueCell,
   applyCardOrderToGroup,
   buildTagTree,
+  coercePastedPropertyValue,
   collectTagDescendantIds,
+  computeColumnSummary,
   computeUpdatedCardOrder,
   formatPropertyDisplayValue,
   groupCardsByKanbanColumn,
@@ -39,9 +54,13 @@ import {
   kanbanColumnsForProperty,
   kanbanOrderGroupKey,
   kanbanValueAfterMove,
+  markdownToNoteDocument,
   moveCardInOrder,
+  normalizeTagViewDisplayConfig,
   operatorNeedsValue,
   operatorsForField,
+  parseClipboardGrid,
+  resolveCardPropertyValue,
   NO_SELECTION,
   TITLE_FIELD,
   enterSelection,
@@ -61,6 +80,8 @@ import {
   type CellAddress,
   type Note,
   type NoteSummary,
+  type RollupAggregation,
+  type TableSummaryMode,
   type Tag,
   type TableGrid,
   type TableSelection,
@@ -68,16 +89,25 @@ import {
   type TagFilterGroup,
   type TagFilterOperator,
   type TagProperty,
+  type TagPropertyConfig,
   type TagPropertyKind,
   type TagPropertyOption,
   type TagSortRule,
+  type TagSystemColumnId,
   type TagTreeNode,
   type TagView,
+  type TagViewDisplayConfig,
+  type TagViewKind,
 } from "../../modules/note-editor";
 import {
   AsyncStateView,
+  Badge,
   Button,
   ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
   EmptyState,
   IconButton,
   Input,
@@ -89,10 +119,20 @@ import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialo
 import { openNoteInSideCards } from "../shell/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 import { TagBulkActionBar } from "./TagBulkActionBar";
+import { TagGalleryView } from "./TagGalleryView";
+import { TagListView } from "./TagListView";
 import { TagTreeList, type TagRow } from "./TagTreeList";
 
 const TAG_DATABASE_PAGE_SIZE = 100;
 const FILTER_DEBOUNCE_MS = 300;
+const TAG_DB_CACHE_STALE_MS = 10_000;
+
+const CARD_KIND_FILTER_OPTIONS = [
+  { value: "note", label: "Note" },
+  { value: "journal", label: "Journal" },
+  { value: "source", label: "Source" },
+  { value: "highlight", label: "Highlight" },
+] as const;
 
 type TagDatabaseQuery = {
   limit?: number;
@@ -107,7 +147,10 @@ type TagsPageProps = {
   listTags: () => Promise<Tag[]>;
   createTag: (name: string, parentId?: string | null) => Promise<Tag>;
   renameTag: (tagId: string, name: string) => Promise<Tag>;
-  updateTag: (tagId: string, patch: { name?: string; parentId?: string | null }) => Promise<Tag>;
+  updateTag: (
+    tagId: string,
+    patch: { name?: string; parentId?: string | null; defaultTemplateId?: string | null },
+  ) => Promise<Tag>;
   deleteTag: (tagId: string) => Promise<void>;
   getTagDatabase: (tagId: string, options?: TagDatabaseQuery) => Promise<TagDatabase>;
   batchUpdateNoteTags: (noteIds: string[], addTagIds: string[], removeTagIds: string[]) => Promise<void>;
@@ -118,29 +161,36 @@ type TagsPageProps = {
   batchTrashNotes: (noteIds: string[]) => Promise<void>;
   createTagProperty: (
     tagId: string,
-    input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[] },
+    input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[]; config?: TagPropertyConfig },
   ) => Promise<TagProperty>;
   updateTagProperty: (
     tagId: string,
     propId: string,
-    patch: { name?: string; kind?: TagPropertyKind; options?: TagPropertyOption[]; sortOrder?: number },
+    patch: {
+      name?: string;
+      kind?: TagPropertyKind;
+      options?: TagPropertyOption[];
+      config?: TagPropertyConfig;
+      sortOrder?: number;
+    },
   ) => Promise<TagProperty>;
   deleteTagProperty: (tagId: string, propId: string) => Promise<void>;
   createTagView: (
     tagId: string,
-    input: { name: string; kind: "table" | "kanban"; groupByPropertyId?: string },
+    input: { name: string; kind: TagViewKind; groupByPropertyId?: string; displayConfig?: TagViewDisplayConfig },
   ) => Promise<TagView>;
   updateTagView: (
     tagId: string,
     viewId: string,
     patch: {
       name?: string;
-      kind?: "table" | "kanban";
+      kind?: TagViewKind;
       groupByPropertyId?: string;
       filter?: TagFilterGroup;
       sort?: TagSortRule[];
       hiddenColumns?: string[];
       cardOrder?: Record<string, string[]>;
+      displayConfig?: TagViewDisplayConfig;
       sortOrder?: number;
     },
   ) => Promise<TagView>;
@@ -150,10 +200,23 @@ type TagsPageProps = {
     propId: string,
     value: unknown,
   ) => Promise<CardPropertyValue>;
-  createNoteWithTitle: (title: string) => Promise<Note>;
+  createNoteWithTitle: (title: string, initialDocument?: NoteDocument) => Promise<Note>;
   assignNoteTag: (noteId: string, tagId: string) => Promise<void>;
   loadWorkspaces: () => Promise<WorkspaceSummary[]>;
 };
+
+function buildTemplateNoteDocument(
+  title: string,
+  templateMarkdown?: string,
+): NoteDocument | undefined {
+  const tpl = templateMarkdown?.trim() ?? "";
+  if (!tpl) return undefined;
+  const trimmed = title.trim();
+  const md = trimmed
+    ? `# ${trimmed}\n\n${tpl.replace(/^#\s+[^\n]*\n?/, "").trimStart()}`
+    : tpl;
+  return markdownToNoteDocument(md);
+}
 
 function optionColorClasses(colorId: string): string {
   const found = TAG_OPTION_COLORS.find((c) => c.id === colorId) ?? TAG_OPTION_COLORS[0];
@@ -205,6 +268,7 @@ export function TagsPage({
   const [selectedTagId, setSelectedTagId] = useState<string | null>(initialTagId ?? null);
   const [tagQuery, setTagQuery] = useState("");
   const [newTagName, setNewTagName] = useState("");
+  const [showNewTagInput, setShowNewTagInput] = useState(false);
   const [creatingTag, setCreatingTag] = useState(false);
 
   const [database, setDatabase] = useState<TagDatabase | null>(null);
@@ -215,7 +279,7 @@ export function TagsPage({
   const [error, setError] = useState<string | null>(null);
 
   const [openMenu, setOpenMenu] = useState<
-    "filter" | "sort" | "columns" | "export" | "addView" | "addProp" | null
+    "filter" | "sort" | "columns" | "display" | "export" | "addView" | "addProp" | null
   >(null);
   const [mobileTagsOpen, setMobileTagsOpen] = useState(false);
   const [editingViewId, setEditingViewId] = useState<string | null>(null);
@@ -223,9 +287,16 @@ export function TagsPage({
 
   const [newPropName, setNewPropName] = useState("");
   const [newPropKind, setNewPropKind] = useState<TagPropertyKind>("text");
+  const [newPropConfig, setNewPropConfig] = useState<TagPropertyConfig>({});
+  const [configuringProp, setConfiguringProp] = useState<TagProperty | null>(null);
+  const [configuringPropConfig, setConfiguringPropConfig] = useState<TagPropertyConfig>({});
   const [editingPropId, setEditingPropId] = useState<string | null>(null);
   const [editingPropName, setEditingPropName] = useState("");
 
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [collapsedTableGroups, setCollapsedTableGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [colWidthDrafts, setColWidthDrafts] = useState<Record<string, number>>({});
   const [newCardTitle, setNewCardTitle] = useState("");
   const [kanbanDraftByCol, setKanbanDraftByCol] = useState<Record<string, string>>({});
   const [newOptionLabel, setNewOptionLabel] = useState("");
@@ -254,9 +325,31 @@ export function TagsPage({
   const loadSeqRef = useRef(0);
   const loadedTagIdRef = useRef<string | null>(null);
   const queryScopeRef = useRef("");
-  const [placingNote, setPlacingNote] = useState<{ id: string; title: string } | null>(null);
+  const initialTagIdRef = useRef(initialTagId);
+  initialTagIdRef.current = initialTagId;
+  const selectedTagIdRef = useRef(selectedTagId);
+  selectedTagIdRef.current = selectedTagId;
+  const tagsCountRef = useRef(0);
+  tagsCountRef.current = tags.length;
+  const dbCacheRef = useRef<Map<string, { db: TagDatabase; cachedAt: number }>>(new Map());
+  const lastQueryByTagRef = useRef<Map<string, { viewId: string | null; query: TagDatabaseQuery }>>(new Map());
+  const inFlightDbRef = useRef<Map<string, Promise<TagDatabase>>>(new Map());
+  const [placingNotes, setPlacingNotes] = useState<Array<{ id: string; title: string }>>([]);
   const [deletingTag, setDeletingTag] = useState<Tag | null>(null);
   const [deletingProperty, setDeletingProperty] = useState<TagProperty | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadWorkspaces()
+      .then((items) => { if (active) setWorkspaces(items); })
+      .catch(() => { if (active) setWorkspaces([]); });
+    return () => { active = false; };
+  }, [loadWorkspaces]);
+
+  const workspaceTitleById = useMemo(
+    () => new Map(workspaces.map((ws) => [ws.id, ws.title])),
+    [workspaces],
+  );
 
   const [filterDraft, setFilterDraft] = useState<TagFilterGroup | null>(null);
   const filterDebounceRef = useRef<number | null>(null);
@@ -301,14 +394,56 @@ export function TagsPage({
     };
   }, [openKanbanOptionId, openMenu]);
 
+  const fetchTagDatabaseDedup = useCallback(
+    (tagId: string, query: TagDatabaseQuery, opts?: { bypassInFlight?: boolean }) => {
+      const cacheKey = `${tagId}|${queryKeyOf(query)}`;
+      if (!opts?.bypassInFlight) {
+        const existing = inFlightDbRef.current.get(cacheKey);
+        if (existing) return existing;
+      }
+      const promise = getTagDatabase(tagId, {
+        ...query,
+        offset: 0,
+        limit: TAG_DATABASE_PAGE_SIZE,
+      })
+        .then((db) => {
+          dbCacheRef.current.set(cacheKey, { db, cachedAt: Date.now() });
+          return db;
+        })
+        .finally(() => {
+          if (inFlightDbRef.current.get(cacheKey) === promise) {
+            inFlightDbRef.current.delete(cacheKey);
+          }
+        });
+      inFlightDbRef.current.set(cacheKey, promise);
+      return promise;
+    },
+    [getTagDatabase],
+  );
+
+  const prefetchTag = useCallback(
+    (tagId: string) => {
+      if (tagId === selectedTagIdRef.current) return;
+      const saved = lastQueryByTagRef.current.get(tagId);
+      const query = saved?.query ?? { includeDescendants: false };
+      const cacheKey = `${tagId}|${queryKeyOf(query)}`;
+      const cached = dbCacheRef.current.get(cacheKey);
+      if (cached && Date.now() - cached.cachedAt < TAG_DB_CACHE_STALE_MS) return;
+      void fetchTagDatabaseDedup(tagId, query).catch(() => {
+        // Silent prefetch failure; real selection handles error reporting.
+      });
+    },
+    [fetchTagDatabaseDedup],
+  );
+
   const refreshTags = useCallback(async (preferredId?: string | null) => {
-    setLoadingTags(true);
+    if (tagsCountRef.current === 0) setLoadingTags(true);
     setError(null);
     try {
       const list = await listTags();
       setTags(list);
       setSelectedTagId((prev) => {
-        const candidate = preferredId ?? prev ?? initialTagId ?? null;
+        const candidate = preferredId ?? prev ?? initialTagIdRef.current ?? null;
         if (candidate && list.some((t) => t.id === candidate)) return candidate;
         return list[0]?.id ?? null;
       });
@@ -317,54 +452,64 @@ export function TagsPage({
     } finally {
       setLoadingTags(false);
     }
-  }, [initialTagId, listTags]);
+  }, [listTags]);
 
-  const refreshDatabase = useCallback(async (tagId: string, opts?: { fresh?: boolean }) => {
-    const fresh = opts?.fresh === true;
-    const seq = ++loadSeqRef.current;
-    if (fresh) {
-      appliedQueryRef.current = { includeDescendants: false };
-      setLoadingDb(true);
-      setError(null);
-    } else {
-      setRefetching(true);
-    }
-    try {
-      const db = await getTagDatabase(tagId, {
-        ...appliedQueryRef.current,
-        offset: 0,
-        limit: TAG_DATABASE_PAGE_SIZE,
-      });
-      if (seq !== loadSeqRef.current) return;
-      setDatabase((prev) => {
-        if (fresh || !prev || prev.tag.id !== db.tag.id) return db;
-        // Views are patched locally (filter, sort, card order); keep them authoritative.
-        return {
-          ...prev,
-          tag: db.tag,
-          properties: db.properties,
-          cards: db.cards,
-          values: db.values,
-          totalCards: db.totalCards,
-          hasMore: db.hasMore,
-        };
-      });
-      setActiveViewId((prev) => {
-        if (prev && db.views.some((v) => v.id === prev)) return prev;
-        return db.views[0]?.id ?? null;
-      });
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return;
-      const message = err instanceof Error ? err.message : "Failed to load tag database";
-      if (fresh) setError(message);
-      else showToast({ kind: "error", message });
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoadingDb(false);
-        setRefetching(false);
+  const refreshDatabase = useCallback(
+    async (
+      tagId: string,
+      opts?: { fresh?: boolean; silent?: boolean; query?: TagDatabaseQuery; bypassInFlight?: boolean },
+    ) => {
+      const fresh = opts?.fresh === true;
+      const silent = opts?.silent === true;
+      const seq = ++loadSeqRef.current;
+      const query = opts?.query ?? (fresh ? { includeDescendants: false } : appliedQueryRef.current);
+      if (fresh) {
+        appliedQueryRef.current = query;
+        if (!silent) {
+          setLoadingDb(true);
+          setError(null);
+        }
+      } else if (!silent) {
+        setRefetching(true);
       }
-    }
-  }, [getTagDatabase, showToast]);
+      try {
+        const db = await fetchTagDatabaseDedup(tagId, query, {
+          bypassInFlight: opts?.bypassInFlight ?? !fresh,
+        });
+        if (seq !== loadSeqRef.current) return;
+        setDatabase((prev) => {
+          if (fresh || !prev || prev.tag.id !== db.tag.id) return db;
+          // Views are patched locally (filter, sort, card order); keep them authoritative.
+          return {
+            ...prev,
+            tag: db.tag,
+            properties: db.properties,
+            cards: db.cards,
+            values: db.values,
+            totalCards: db.totalCards,
+            hasMore: db.hasMore,
+          };
+        });
+        setActiveViewId((prev) => {
+          if (prev && db.views.some((v) => v.id === prev)) return prev;
+          const savedViewId = lastQueryByTagRef.current.get(tagId)?.viewId;
+          if (savedViewId && db.views.some((v) => v.id === savedViewId)) return savedViewId;
+          return db.views[0]?.id ?? null;
+        });
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        const message = err instanceof Error ? err.message : "Failed to load tag database";
+        if (fresh && !silent) setError(message);
+        else if (!silent) showToast({ kind: "error", message });
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoadingDb(false);
+          setRefetching(false);
+        }
+      }
+    },
+    [fetchTagDatabaseDedup, showToast],
+  );
 
   const handleLoadMoreCards = useCallback(async () => {
     if (!database || !database.hasMore || loadingMore) return;
@@ -413,6 +558,22 @@ export function TagsPage({
   }, [refreshTags]);
 
   useEffect(() => {
+    if (!initialTagId || initialTagId === selectedTagIdRef.current) return;
+    if (tags.length > 0 && !tags.some((t) => t.id === initialTagId)) return;
+    setSelectedTagId(initialTagId);
+  }, [initialTagId, tags]);
+
+  useEffect(() => {
+    if (!database) return;
+    const cacheKey = `${database.tag.id}|${queryKeyOf(appliedQueryRef.current)}`;
+    const existing = dbCacheRef.current.get(cacheKey);
+    dbCacheRef.current.set(cacheKey, {
+      db: database,
+      cachedAt: existing?.db === database ? existing.cachedAt : Date.now(),
+    });
+  }, [database]);
+
+  useEffect(() => {
     if (!selectedTagId) {
       loadedTagIdRef.current = null;
       setDatabase(null);
@@ -420,17 +581,43 @@ export function TagsPage({
       return;
     }
     loadedTagIdRef.current = selectedTagId;
-    setIncludeSubtags(false);
     setSelectedNoteIds(new Set());
-    void refreshDatabase(selectedTagId, { fresh: true });
+    const saved = lastQueryByTagRef.current.get(selectedTagId);
+    const initialQuery = saved?.query ?? { includeDescendants: false };
+    setIncludeSubtags(Boolean(initialQuery.includeDescendants));
+    appliedQueryRef.current = initialQuery;
+    const cacheKey = `${selectedTagId}|${queryKeyOf(initialQuery)}`;
+    const cached = dbCacheRef.current.get(cacheKey);
+    if (cached) {
+      loadSeqRef.current += 1;
+      setError(null);
+      setLoadingDb(false);
+      setRefetching(false);
+      setDatabase(cached.db);
+      setActiveViewId((prev) => {
+        if (saved?.viewId && cached.db.views.some((v) => v.id === saved.viewId)) return saved.viewId;
+        if (prev && cached.db.views.some((v) => v.id === prev)) return prev;
+        return cached.db.views[0]?.id ?? null;
+      });
+      if (Date.now() - cached.cachedAt >= TAG_DB_CACHE_STALE_MS) {
+        void refreshDatabase(selectedTagId, { fresh: true, silent: true, query: initialQuery });
+      }
+      return;
+    }
+    void refreshDatabase(selectedTagId, { fresh: true, query: initialQuery });
   }, [refreshDatabase, selectedTagId]);
-  const selectTag = (tagId: string) => {
+
+  const selectTag = useCallback((tagId: string) => {
+    if (tagId === selectedTagIdRef.current) {
+      setMobileTagsOpen(false);
+      return;
+    }
     setSelectedTagId(tagId);
     setOpenMenu(null);
     setOpenKanbanOptionId(null);
     setMobileTagsOpen(false);
     void navigate({ to: "/tags" as "/", search: { tagId } as Record<string, unknown> });
-  };
+  }, [navigate]);
 
   const tagTree = useMemo(() => buildTagTree(tags), [tags]);
 
@@ -539,6 +726,36 @@ export function TagsPage({
     return groupableProperties[0] ?? null;
   }, [activeView, database, groupableProperties]);
 
+  const tableGroupProperty = useMemo(() => {
+    if (!database || activeView?.kind !== "table" || !activeView.groupByPropertyId) return null;
+    return groupableProperties.find((p) => p.id === activeView.groupByPropertyId) ?? null;
+  }, [activeView, database, groupableProperties]);
+
+  const displayConfig = useMemo(
+    () => normalizeTagViewDisplayConfig(activeView?.displayConfig),
+    [activeView?.displayConfig],
+  );
+
+  const relationProperties = useMemo(
+    () => (database?.properties ?? []).filter((p) => p.kind === "relation"),
+    [database],
+  );
+
+  const cardDisplayProperties = useMemo(() => {
+    if (!database) return [];
+    if (displayConfig.visibleCardProperties.length === 0) {
+      return database.properties.slice(0, 3);
+    }
+    const wanted = new Set(displayConfig.visibleCardProperties);
+    return database.properties.filter((p) => wanted.has(p.id));
+  }, [database, displayConfig.visibleCardProperties]);
+
+  const activeDefaultTemplate = useMemo(() => {
+    const id = database?.tag.defaultTemplateId?.trim();
+    if (!id) return null;
+    return BUILTIN_CARD_TEMPLATES.find((t) => t.id === id) ?? null;
+  }, [database?.tag.defaultTemplateId]);
+
   const effectiveFilter = useMemo<TagFilterGroup>(
     () => filterDraft ?? activeView?.filter ?? { conjunction: "and", rules: [] },
     [activeView?.filter, filterDraft],
@@ -579,10 +796,11 @@ export function TagsPage({
       filter: debouncedQuery.filter,
       sort: debouncedQuery.sort,
     };
+    lastQueryByTagRef.current.set(selectedTagId, { viewId: activeViewKey, query: next });
     if (queryKeyOf(next) === queryKeyOf(appliedQueryRef.current)) return;
     appliedQueryRef.current = next;
-    void refreshDatabase(selectedTagId);
-  }, [dbTagId, debouncedQuery, includeSubtags, queryScope, refreshDatabase, selectedTagId]);
+    void refreshDatabase(selectedTagId, { query: next, bypassInFlight: true });
+  }, [activeViewKey, dbTagId, debouncedQuery, includeSubtags, queryScope, refreshDatabase, selectedTagId]);
 
   // The server already filtered and sorted the full set; the page renders it as-is.
   const displayedCards = useMemo(() => database?.cards ?? [], [database]);
@@ -778,12 +996,13 @@ export function TagsPage({
     targetViewId: string,
     patch: Partial<{
       name: string;
-      kind: "table" | "kanban";
+      kind: TagViewKind;
       groupByPropertyId: string;
       filter: TagFilterGroup;
       sort: TagSortRule[];
       hiddenColumns: string[];
       cardOrder: Record<string, string[]>;
+      displayConfig: TagViewDisplayConfig;
       sortOrder: number;
     }>,
   ) => {
@@ -808,12 +1027,13 @@ export function TagsPage({
   const patchActiveView = async (
     patch: Partial<{
       name: string;
-      kind: "table" | "kanban";
+      kind: TagViewKind;
       groupByPropertyId: string;
       filter: TagFilterGroup;
       sort: TagSortRule[];
       hiddenColumns: string[];
       cardOrder: Record<string, string[]>;
+      displayConfig: TagViewDisplayConfig;
       sortOrder: number;
     }>,
   ) => {
@@ -824,6 +1044,65 @@ export function TagsPage({
     }
     await patchViewById(database.tag.id, activeView.id, patch);
   };
+
+  const patchDisplayConfig = (patch: Partial<TagViewDisplayConfig>) => {
+    const next: TagViewDisplayConfig = {
+      ...displayConfig,
+      ...patch,
+    };
+    void patchActiveView({ displayConfig: next });
+  };
+
+  const handleUpdateDefaultTemplate = async (templateId: string | null) => {
+    if (!database) return;
+    try {
+      const updated = await updateTag(database.tag.id, { defaultTemplateId: templateId });
+      setTags((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setDatabase((prev) => (prev ? { ...prev, tag: updated } : prev));
+      showToast({
+        kind: "success",
+        message: templateId ? "Default card template saved" : "Default card template cleared",
+      });
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to update default template",
+      });
+    }
+  };
+
+  const handleStartColumnResize = (colKey: string, initialWidth: number, startClientX: number) => {
+    let latestWidth = initialWidth;
+    const onMove = (event: PointerEvent) => {
+      latestWidth = Math.max(110, Math.min(560, Math.round(initialWidth + (event.clientX - startClientX))));
+      setColWidthDrafts((prev) => ({ ...prev, [colKey]: latestWidth }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setColWidthDrafts((prev) => {
+        const next = { ...prev };
+        delete next[colKey];
+        return next;
+      });
+      patchDisplayConfig({
+        columnWidths: {
+          ...displayConfig.columnWidths,
+          [colKey]: latestWidth,
+        },
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const resolveCardValue = useCallback(
+    (card: NoteSummary, prop: TagProperty): unknown => {
+      if (!database) return null;
+      return resolveCardPropertyValue(card, prop, database.properties, valuesByCardId, cardTitleById);
+    },
+    [cardTitleById, database, valuesByCardId],
+  );
 
   const scheduleFilterPatch = (nextFilter: TagFilterGroup) => {
     if (!database || !activeView) return;
@@ -837,13 +1116,18 @@ export function TagsPage({
     }, FILTER_DEBOUNCE_MS);
   };
 
-  const handleCreateView = async (kind: "table" | "kanban") => {
+  const handleCreateView = async (kind: TagViewKind) => {
     if (!database) return;
     setOpenMenu(null);
-    const name = kind === "kanban" ? "Kanban" : "Table";
+    const nameMap: Record<TagViewKind, string> = {
+      table: "Table",
+      kanban: "Kanban",
+      gallery: "Gallery",
+      list: "List",
+    };
     try {
       const created = await createTagView(database.tag.id, {
-        name,
+        name: nameMap[kind],
         kind,
         groupByPropertyId: kind === "kanban" ? groupableProperties[0]?.id : undefined,
       });
@@ -888,20 +1172,53 @@ export function TagsPage({
               { id: "opt_3", label: "Done", color: "green" },
             ]
           : [];
+      const config: TagPropertyConfig | undefined =
+        newPropKind === "rollup"
+          ? {
+              relationPropertyId: newPropConfig.relationPropertyId || relationProperties[0]?.id || "",
+              targetPropertyId: newPropConfig.targetPropertyId || "title",
+              aggregation: newPropConfig.aggregation || "count",
+            }
+          : newPropKind === "formula"
+            ? { expression: newPropConfig.expression ?? "" }
+            : undefined;
       const created = await createTagProperty(database.tag.id, {
         name: trimmed,
         kind: newPropKind,
         options: defaultOptions,
+        config,
       });
       setDatabase((prev) =>
         prev ? { ...prev, properties: [...prev.properties, created] } : prev,
       );
       setNewPropName("");
+      setNewPropConfig({});
       setOpenMenu(null);
     } catch (err) {
       showToast({
         kind: "error",
         message: err instanceof Error ? err.message : "Failed to add property",
+      });
+    }
+  };
+
+  const handleSavePropertyConfig = async () => {
+    if (!database || !configuringProp) return;
+    try {
+      const updated = await updateTagProperty(database.tag.id, configuringProp.id, {
+        config: configuringPropConfig,
+      });
+      setDatabase((prev) =>
+        prev
+          ? { ...prev, properties: prev.properties.map((p) => (p.id === updated.id ? updated : p)) }
+          : prev,
+      );
+      setConfiguringProp(null);
+      showToast({ kind: "success", message: `Updated ${updated.name}` });
+    } catch (err) {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to update property configuration",
       });
     }
   };
@@ -997,10 +1314,14 @@ export function TagsPage({
     titleInput: string,
     initialProp?: { propertyId: string; value: unknown },
   ) => {
-    if (!database) return;
+    if (!database || creatingCard) return;
     const title = titleInput.trim() || "Untitled";
+    setCreatingCard(true);
     try {
-      const created = await createNoteWithTitle(title);
+      const created = await createNoteWithTitle(
+        title,
+        buildTemplateNoteDocument(title, activeDefaultTemplate?.content),
+      );
       await assignNoteTag(created.id, database.tag.id);
       if (initialProp && initialProp.value !== null && initialProp.value !== "") {
         await putCardPropertyValue(created.id, initialProp.propertyId, initialProp.value);
@@ -1011,6 +1332,8 @@ export function TagsPage({
         kind: "error",
         message: err instanceof Error ? err.message : "Failed to create card",
       });
+    } finally {
+      setCreatingCard(false);
     }
   };
 
@@ -1206,7 +1529,12 @@ export function TagsPage({
     if (address.fieldId === TITLE_FIELD) return cardTitleById.get(address.rowId) ?? "";
     const prop = propertiesById.get(address.fieldId);
     if (!prop) return "";
-    return formatPropertyDisplayValue(prop, valuesByCardId.get(address.rowId)?.get(address.fieldId) ?? null, cardTitleById);
+    const card = displayedCards.find((c) => c.id === address.rowId);
+    const val = card ? resolveCardValue(card, prop) : (valuesByCardId.get(address.rowId)?.get(address.fieldId) ?? null);
+    if (prop.kind === "rollup" || prop.kind === "formula") {
+      return val === null || val === undefined ? "" : String(val);
+    }
+    return formatPropertyDisplayValue(prop, val, cardTitleById);
   };
 
   const findCellElement = (address: CellAddress): HTMLElement | null => {
@@ -1328,6 +1656,62 @@ export function TagsPage({
     event.clipboardData.setData("text/plain", serializeSelectedCells(tableGrid, cellSelection, cellText));
   };
 
+  const handleGridPaste = (event: React.ClipboardEvent<HTMLTableElement>) => {
+    if (!database || event.target !== event.currentTarget || cellSelection.kind !== "cells") return;
+    const raw = event.clipboardData.getData("text/plain");
+    const grid = parseClipboardGrid(raw);
+    if (grid.length === 0) return;
+    event.preventDefault();
+    const startRowIdx = tableGrid.rowIds.indexOf(cellSelection.active.rowId);
+    const startColIdx = tableGrid.fieldIds.indexOf(cellSelection.active.fieldId);
+    if (startRowIdx < 0 || startColIdx < 0) return;
+
+    void (async () => {
+      let updatedCells = 0;
+      let createdCards = 0;
+      for (let r = 0; r < grid.length; r += 1) {
+        const rowCells = grid[r]!;
+        const targetRowIdx = startRowIdx + r;
+        let targetCardId: string | null = tableGrid.rowIds[targetRowIdx] ?? null;
+
+        if (!targetCardId) {
+          const titleCell = startColIdx === 0 ? (rowCells[0] ?? "").trim() : "";
+          const resolvedTitle = titleCell || "Untitled";
+          const created = await createNoteWithTitle(
+            resolvedTitle,
+            buildTemplateNoteDocument(resolvedTitle, activeDefaultTemplate?.content),
+          );
+          await assignNoteTag(created.id, database.tag.id);
+          targetCardId = created.id;
+          createdCards += 1;
+        }
+
+        for (let c = 0; c < rowCells.length; c += 1) {
+          const fieldId = tableGrid.fieldIds[startColIdx + c];
+          if (!fieldId || fieldId === TITLE_FIELD) continue;
+          const prop = propertiesById.get(fieldId);
+          if (!prop || prop.kind === "rollup" || prop.kind === "formula") continue;
+          const coerced = coercePastedPropertyValue(prop, rowCells[c] ?? "");
+          if (coerced === undefined) continue;
+          await putCardPropertyValue(targetCardId, prop.id, coerced);
+          updatedCells += 1;
+        }
+      }
+      if (updatedCells > 0 || createdCards > 0) {
+        await refreshDatabase(database.tag.id);
+        const parts: string[] = [];
+        if (createdCards > 0) parts.push(`created ${createdCards} card${createdCards === 1 ? "" : "s"}`);
+        if (updatedCells > 0) parts.push(`updated ${updatedCells} cell${updatedCells === 1 ? "" : "s"}`);
+        showToast({ kind: "success", message: `Pasted: ${parts.join(", ")}` });
+      }
+    })().catch((err) => {
+      showToast({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Failed to paste rows",
+      });
+    });
+  };
+
   const isCellSelected = (rowId: string, fieldId: string) =>
     cellSelection.kind === "cells" && cellSelection.rowIds.includes(rowId) && cellSelection.fieldIds.includes(fieldId);
   const isCellActive = (rowId: string, fieldId: string) =>
@@ -1338,12 +1722,15 @@ export function TagsPage({
   const buildExportGrid = () => {
     const headers = ["Title", ...visibleProperties.map((p) => p.name)];
     const rows = displayedCards.map((card) => {
-      const cardValues = valuesByCardId.get(card.id);
       return [
         card.label || "Untitled",
-        ...visibleProperties.map((prop) =>
-          formatPropertyDisplayValue(prop, cardValues?.get(prop.id) ?? null, cardTitleById),
-        ),
+        ...visibleProperties.map((prop) => {
+          const val = resolveCardValue(card, prop);
+          if (prop.kind === "rollup" || prop.kind === "formula") {
+            return val === null || val === undefined ? "" : String(val);
+          }
+          return formatPropertyDisplayValue(prop, val, cardTitleById);
+        }),
       ];
     });
     return { headers, rows };
@@ -1407,52 +1794,101 @@ export function TagsPage({
         )}
       >
         <div
-          className="flex h-10 shrink-0 items-center justify-between border-b border-line px-3 max-[760px]:pl-11"
+          className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 px-3 max-[760px]:pl-11"
           style={{ paddingLeft: "calc(12px + var(--desktop-top-left-inset, 0px))" }}
         >
           <div className="flex items-center gap-2">
             <TabHistoryControls />
             <h1 className="text-sm font-semibold text-ink">Tags</h1>
+            <span className="text-xs tabular-nums text-muted">
+              {tagQuery.trim() ? `${visibleTagRows.length}/${tags.length}` : tags.length}
+            </span>
           </div>
-          <span className="text-xs tabular-nums text-muted">{tags.length}</span>
+          <IconButton
+            type="button"
+            size="xs"
+            active={showNewTagInput}
+            aria-label="New tag"
+            title="New tag"
+            onClick={() => {
+              setShowNewTagInput((open) => !open);
+              setNewTagName("");
+            }}
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+          </IconButton>
         </div>
 
-        <div className="space-y-2 border-b border-line p-2.5">
+        <div className="space-y-2 border-b border-line/70 p-2">
           <SearchInput
             value={tagQuery}
             onChange={(value) => setTagQuery(value)}
-            placeholder="Filter tags..."
+            clearable
+            placeholder="Filter tags…"
             aria-label="Filter tags"
           />
-          <form onSubmit={handleCreateTag} className="flex items-center gap-1.5">
-            <Input
-              value={newTagName}
-              onChange={(e) => setNewTagName(e.target.value)}
-              placeholder="New tag..."
-              className="h-7 text-xs"
-            />
-            <Button
-              type="submit"
-              size="sm"
-              variant="secondary"
-              disabled={creatingTag || !newTagName.trim()}
+          {showNewTagInput && (
+            <form
+              onSubmit={(event) => {
+                void handleCreateTag(event).then(() => setShowNewTagInput(false));
+              }}
+              className="flex items-center gap-1.5"
             >
-              <Plus className="size-3.5" aria-hidden="true" />
-            </Button>
-          </form>
+              <Input
+                autoFocus
+                value={newTagName}
+                onChange={(e) => setNewTagName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setShowNewTagInput(false);
+                    setNewTagName("");
+                  }
+                }}
+                placeholder="Tag name…"
+                aria-label="New tag name"
+                className="h-7 text-xs"
+              />
+              <Button
+                type="submit"
+                size="xs"
+                variant="primary"
+                disabled={creatingTag || !newTagName.trim()}
+              >
+                Add
+              </Button>
+            </form>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-1.5 no-scrollbar">
           {loadingTags ? (
-            <p className="px-2 py-3 text-xs text-muted">Loading tags...</p>
+            <p className="px-2 py-3 text-xs text-muted">Loading tags…</p>
           ) : visibleTagRows.length === 0 ? (
-            <p className="px-2 py-3 text-xs text-muted">No tags found.</p>
+            <div className="px-2 py-4 text-center">
+              <p className="m-0 text-xs text-muted">
+                {tagQuery.trim() ? "No matching tags." : "No tags yet."}
+              </p>
+              {!tagQuery.trim() && !showNewTagInput && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  className="mt-2"
+                  onClick={() => setShowNewTagInput(true)}
+                >
+                  <Plus className="size-3" aria-hidden="true" />
+                  <span>New tag</span>
+                </Button>
+              )}
+            </div>
           ) : (
             <TagTreeList
               rows={visibleTagRows}
               selectedTagId={selectedTagId}
               moveTargetsFor={moveTargetsFor}
               onSelect={selectTag}
+              onPrefetch={prefetchTag}
               onToggle={toggleTagCollapsed}
               onRename={(tagId, name) => void handleRenameTag(tagId, name)}
               onCreateSubtag={(parentId, name) => void handleCreateSubtag(parentId, name)}
@@ -1464,7 +1900,7 @@ export function TagsPage({
       </aside>
 
       {/* Main Tag Database Workspace */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {!selectedTagId ? (
           <div className="flex min-h-0 flex-1 flex-col">
             <header
@@ -1526,12 +1962,18 @@ export function TagsPage({
                       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-tint text-accent">
                         <Tags className="size-4" aria-hidden="true" />
                       </span>
-                      <h2 className="truncate text-lg font-semibold text-ink">#{database.tag.name}</h2>
-                      <span className="shrink-0 rounded-full border border-line bg-canvas px-2 py-0.5 text-xs tabular-nums text-muted">
+                      <h2 className="truncate text-title font-semibold text-ink">#{database.tag.name}</h2>
+                      <Badge variant="outline" className="shrink-0 tabular-nums">
                         {database.hasMore || displayedCards.length !== database.cards.length
                           ? `${displayedCards.length} of ${totalCardCount} cards`
                           : `${totalCardCount} ${totalCardCount === 1 ? "card" : "cards"}`}
-                      </span>
+                      </Badge>
+                      {activeDefaultTemplate ? (
+                        <Badge variant="outline" className="shrink-0 gap-1" title={`Default template: ${activeDefaultTemplate.label}`}>
+                          <LayoutTemplate className="size-3" aria-hidden="true" />
+                          <span>{activeDefaultTemplate.label}</span>
+                        </Badge>
+                      ) : null}
                     </div>
 
                     <div className="relative flex flex-wrap items-center gap-1.5">
@@ -1593,6 +2035,7 @@ export function TagsPage({
                                 return (
                                   <div key={rule.id || `${rule.field}-${idx}`} className="flex items-center gap-1.5">
                                     <select
+                                      aria-label="Filter field"
                                       value={rule.field}
                                       onChange={(e) => {
                                         const nextField = e.target.value;
@@ -1606,7 +2049,7 @@ export function TagsPage({
                                                 ...r,
                                                 field: nextField,
                                                 operator: nextOp,
-                                                value: operatorNeedsValue(nextOp) ? (r.value ?? "") : "",
+                                                value: "",
                                               }
                                             : r,
                                         );
@@ -1616,14 +2059,28 @@ export function TagsPage({
                                       }}
                                       className="w-28 rounded-md border border-line bg-canvas px-1.5 py-1 text-xs text-ink"
                                     >
-                                      <option value="title">Title</option>
-                                      {database.properties.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.name}
-                                        </option>
-                                      ))}
+                                      <optgroup label="Card">
+                                        {SYSTEM_FILTER_FIELDS.map((f) => (
+                                          <option key={f.field} value={f.field}>{f.label}</option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label="Membership">
+                                        {TAG_DB_MEMBERSHIP_FILTER_FIELDS.map((f) => (
+                                          <option key={f.field} value={f.field}>{f.label}</option>
+                                        ))}
+                                      </optgroup>
+                                      {database.properties.length > 0 && (
+                                        <optgroup label="Properties">
+                                          {database.properties.map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                              {p.name}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
                                     </select>
                                     <select
+                                      aria-label="Filter operator"
                                       value={activeOp}
                                       onChange={(e) => {
                                         const nextOp = e.target.value as TagFilterOperator;
@@ -1649,8 +2106,60 @@ export function TagsPage({
                                       ))}
                                     </select>
                                     {operatorNeedsValue(activeOp) ? (
-                                      selectedProp?.kind === "select" && selectedProp.options.length > 0 ? (
+                                      rule.field === "workspace_id" ? (
                                         <select
+                                          aria-label="Filter whiteboard"
+                                          value={String(rule.value ?? "")}
+                                          onChange={(e) => {
+                                            const next = effectiveFilter.rules.map((r, i) =>
+                                              i === idx ? { ...r, value: e.target.value } : r,
+                                            );
+                                            void patchActiveView({ filter: { ...effectiveFilter, rules: next } });
+                                          }}
+                                          className="h-7 flex-1 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink"
+                                        >
+                                          <option value="">Choose whiteboard…</option>
+                                          {workspaces.map((ws) => (
+                                            <option key={ws.id} value={ws.id}>{ws.title}</option>
+                                          ))}
+                                        </select>
+                                      ) : rule.field === "tag_id" ? (
+                                        <select
+                                          aria-label="Filter tag"
+                                          value={String(rule.value ?? "")}
+                                          onChange={(e) => {
+                                            const next = effectiveFilter.rules.map((r, i) =>
+                                              i === idx ? { ...r, value: e.target.value } : r,
+                                            );
+                                            void patchActiveView({ filter: { ...effectiveFilter, rules: next } });
+                                          }}
+                                          className="h-7 flex-1 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink"
+                                        >
+                                          <option value="">Choose tag…</option>
+                                          {tags.map((t) => (
+                                            <option key={t.id} value={t.id}>#{t.name}</option>
+                                          ))}
+                                        </select>
+                                      ) : rule.field === "kind" ? (
+                                        <select
+                                          aria-label="Filter card type"
+                                          value={String(rule.value ?? "")}
+                                          onChange={(e) => {
+                                            const next = effectiveFilter.rules.map((r, i) =>
+                                              i === idx ? { ...r, value: e.target.value } : r,
+                                            );
+                                            void patchActiveView({ filter: { ...effectiveFilter, rules: next } });
+                                          }}
+                                          className="h-7 flex-1 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink"
+                                        >
+                                          <option value="">Choose type…</option>
+                                          {CARD_KIND_FILTER_OPTIONS.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                          ))}
+                                        </select>
+                                      ) : (selectedProp?.kind === "select" || selectedProp?.kind === "multi_select") && selectedProp.options.length > 0 ? (
+                                        <select
+                                          aria-label="Filter option"
                                           value={String(rule.value ?? "")}
                                           onChange={(e) => {
                                             const next = effectiveFilter.rules.map((r, i) =>
@@ -1672,7 +2181,7 @@ export function TagsPage({
                                       ) : (
                                         <Input
                                           type={
-                                            selectedProp?.kind === "date"
+                                            rule.field === "created_at" || rule.field === "updated_at" || selectedProp?.kind === "date"
                                               ? "date"
                                               : selectedProp?.kind === "number"
                                                 ? "number"
@@ -1846,7 +2355,7 @@ export function TagsPage({
                         ) : null}
                       </div>
 
-                      {/* Columns (Table) or Group by (Kanban) */}
+                      {/* Columns / Group by / Display options per View */}
                       {activeView.kind === "table" ? (
                         <div className="relative" data-tag-popover-root="columns">
                           <Button
@@ -1858,63 +2367,197 @@ export function TagsPage({
                             <span>Columns</span>
                           </Button>
                           {openMenu === "columns" ? (
-                            <div className="absolute right-0 top-9 z-[var(--z-popover)] w-56 rounded-lg border border-line bg-surface p-2.5">
-                              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-ink">
-                                <span>Visible columns</span>
+                            <div className="absolute right-0 top-9 z-[var(--z-popover)] max-h-[min(70vh,420px)] w-64 space-y-2.5 overflow-y-auto rounded-lg border border-line bg-surface p-3">
+                              <div className="flex items-center justify-between text-xs font-medium text-ink">
+                                <span>Table options</span>
                                 <IconButton size="sm" aria-label="Close columns" onClick={() => setOpenMenu(null)}>
                                   <X className="size-3.5" aria-hidden="true" />
                                 </IconButton>
                               </div>
-                              {database.properties.length === 0 ? (
-                                <p className="py-1 text-xs text-muted">No properties yet.</p>
-                              ) : (
-                                <ul className="space-y-1">
-                                  {database.properties.map((prop) => {
-                                    const hidden = activeView.hiddenColumns ?? [];
-                                    const checked = !hidden.includes(prop.id);
-                                    return (
-                                      <li key={prop.id}>
-                                        <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
-                                          <input
-                                            type="checkbox"
-                                            checked={checked}
-                                            onChange={() => {
-                                              const nextHidden = checked
-                                                ? [...hidden, prop.id]
-                                                : hidden.filter((id) => id !== prop.id);
-                                              void patchActiveView({ hiddenColumns: nextHidden });
-                                            }}
-                                          />
-                                          <span className="truncate">{prop.name}</span>
-                                        </label>
-                                      </li>
-                                    );
-                                  })}
-                                </ul>
+
+                              {groupableProperties.length > 0 && (
+                                <label className="flex items-center justify-between gap-2 text-xs text-muted">
+                                  <span>Group by</span>
+                                  <select
+                                    aria-label="Group table by property"
+                                    value={activeView.groupByPropertyId ?? ""}
+                                    onChange={(e) => void patchActiveView({ groupByPropertyId: e.target.value })}
+                                    className="h-6 max-w-36 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink"
+                                  >
+                                    <option value="">None</option>
+                                    {groupableProperties.map((p) => (
+                                      <option key={p.id} value={p.id}>{p.name}</option>
+                                    ))}
+                                  </select>
+                                </label>
                               )}
+
+                              <div className="space-y-1 border-t border-line/70 pt-2">
+                                <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                  <input
+                                    type="checkbox"
+                                    checked={displayConfig.stickyTitle}
+                                    onChange={(e) => patchDisplayConfig({ stickyTitle: e.target.checked })}
+                                    className="accent-accent"
+                                  />
+                                  <span>Freeze Title column</span>
+                                </label>
+                                <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                  <input
+                                    type="checkbox"
+                                    checked={displayConfig.wrapCells}
+                                    onChange={(e) => patchDisplayConfig({ wrapCells: e.target.checked })}
+                                    className="accent-accent"
+                                  />
+                                  <span>Wrap cell text</span>
+                                </label>
+                              </div>
+
+                              <div className="space-y-1 border-t border-line/70 pt-2">
+                                <div className="px-1.5 text-2xs font-medium text-muted">System columns</div>
+                                {TAG_SYSTEM_COLUMNS.map((col) => {
+                                  const active = displayConfig.systemColumns.includes(col.id);
+                                  return (
+                                    <label key={col.id} className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                      <input
+                                        type="checkbox"
+                                        checked={active}
+                                        onChange={() => {
+                                          const next: TagSystemColumnId[] = active
+                                            ? displayConfig.systemColumns.filter((id) => id !== col.id)
+                                            : [...displayConfig.systemColumns, col.id];
+                                          patchDisplayConfig({ systemColumns: next });
+                                        }}
+                                        className="accent-accent"
+                                      />
+                                      <span>{col.label}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+
+                              <div className="space-y-1 border-t border-line/70 pt-2">
+                                <div className="px-1.5 text-2xs font-medium text-muted">Properties</div>
+                                {database.properties.length === 0 ? (
+                                  <p className="px-1.5 py-1 text-xs text-muted">No properties yet.</p>
+                                ) : (
+                                  <ul className="max-h-40 space-y-0.5 overflow-y-auto no-scrollbar">
+                                    {database.properties.map((prop) => {
+                                      const hidden = activeView.hiddenColumns ?? [];
+                                      const checked = !hidden.includes(prop.id);
+                                      return (
+                                        <li key={prop.id}>
+                                          <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                            <input
+                                              type="checkbox"
+                                              checked={checked}
+                                              onChange={() => {
+                                                const nextHidden = checked
+                                                  ? [...hidden, prop.id]
+                                                  : hidden.filter((id) => id !== prop.id);
+                                                void patchActiveView({ hiddenColumns: nextHidden });
+                                              }}
+                                              className="accent-accent"
+                                            />
+                                            <span className="truncate">{prop.name}</span>
+                                          </label>
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                )}
+                              </div>
                             </div>
                           ) : null}
                         </div>
-                      ) : groupableProperties.length > 0 ? (
-                        <label className="flex items-center gap-1.5 text-xs text-muted">
-                          <span>Group by</span>
-                          <select
-                            value={kanbanGroupProperty?.id ?? ""}
-                            onChange={(e) =>
-                              void patchActiveView({ groupByPropertyId: e.target.value })
-                            }
-                            className="rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
-                          >
-                            {groupableProperties.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      ) : null}
+                      ) : (
+                        <>
+                          {activeView.kind === "kanban" && groupableProperties.length > 0 ? (
+                            <label className="flex items-center gap-1.5 text-xs text-muted">
+                              <span>Group by</span>
+                              <select
+                                value={kanbanGroupProperty?.id ?? ""}
+                                onChange={(e) =>
+                                  void patchActiveView({ groupByPropertyId: e.target.value })
+                                }
+                                className="rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
+                              >
+                                {groupableProperties.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : null}
+                          <div className="relative" data-tag-popover-root="display">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setOpenMenu((m) => (m === "display" ? null : "display"))}
+                            >
+                              <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                              <span>Display</span>
+                            </Button>
+                            {openMenu === "display" ? (
+                              <div className="absolute right-0 top-9 z-[var(--z-popover)] w-60 space-y-2 rounded-lg border border-line bg-surface p-3">
+                                <div className="flex items-center justify-between text-xs font-medium text-ink">
+                                  <span>Card display</span>
+                                  <IconButton size="sm" aria-label="Close display options" onClick={() => setOpenMenu(null)}>
+                                    <X className="size-3.5" aria-hidden="true" />
+                                  </IconButton>
+                                </div>
+                                {activeView.kind === "kanban" && (
+                                  <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                    <input
+                                      type="checkbox"
+                                      checked={displayConfig.hideEmptyColumns}
+                                      onChange={(e) => patchDisplayConfig({ hideEmptyColumns: e.target.checked })}
+                                      className="accent-accent"
+                                    />
+                                    <span>Hide empty columns</span>
+                                  </label>
+                                )}
+                                <div className="space-y-1 border-t border-line/70 pt-2">
+                                  <div className="px-1.5 text-2xs font-medium text-muted">Properties on cards</div>
+                                  {database.properties.length === 0 ? (
+                                    <p className="px-1.5 py-1 text-xs text-muted">No properties yet.</p>
+                                  ) : (
+                                    <ul className="max-h-44 space-y-0.5 overflow-y-auto no-scrollbar">
+                                      {database.properties.map((prop) => {
+                                        const effective = displayConfig.visibleCardProperties.length > 0
+                                          ? displayConfig.visibleCardProperties
+                                          : database.properties.slice(0, 3).map((p) => p.id);
+                                        const checked = effective.includes(prop.id);
+                                        return (
+                                          <li key={prop.id}>
+                                            <label className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-tint">
+                                              <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={() => {
+                                                  const next = checked
+                                                    ? effective.filter((id) => id !== prop.id)
+                                                    : [...effective, prop.id];
+                                                  patchDisplayConfig({ visibleCardProperties: next });
+                                                }}
+                                                className="accent-accent"
+                                              />
+                                              <span className="truncate">{prop.name}</span>
+                                            </label>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </div>
+                              </div>
+                            ) : null}
+                          </div>
+                        </>
+                      )}
 
-                      {/* Export / More Menu */}
+                      {/* Export / Default Template / More Menu */}
                       <div className="relative" data-tag-popover-root="export">
                         <IconButton
                           size="sm"
@@ -1924,7 +2567,28 @@ export function TagsPage({
                           <MoreHorizontal className="size-4" aria-hidden="true" />
                         </IconButton>
                         {openMenu === "export" ? (
-                          <div className="absolute right-0 top-9 z-[var(--z-popover)] w-48 rounded-lg border border-line bg-surface p-1.5">
+                          <div className="absolute right-0 top-9 z-[var(--z-popover)] w-60 space-y-1 rounded-lg border border-line bg-surface p-2">
+                            <div className="space-y-1 border-b border-line/70 pb-2">
+                              <label className="flex items-center gap-1.5 px-1 text-2xs font-medium text-muted">
+                                <LayoutTemplate className="size-3" aria-hidden="true" />
+                                <span>Default card template</span>
+                              </label>
+                              <select
+                                aria-label="Default card template"
+                                value={database.tag.defaultTemplateId ?? ""}
+                                onChange={(e) => {
+                                  const next = e.target.value || null;
+                                  setOpenMenu(null);
+                                  void handleUpdateDefaultTemplate(next);
+                                }}
+                                className="h-7 w-full rounded-md border border-line bg-canvas px-2 text-xs text-ink"
+                              >
+                                <option value="">None (blank card)</option>
+                                {BUILTIN_CARD_TEMPLATES.map((tpl) => (
+                                  <option key={tpl.id} value={tpl.id}>{tpl.label}</option>
+                                ))}
+                              </select>
+                            </div>
                             <button
                               type="button"
                               onClick={() => void handleCopyTsv()}
@@ -2014,6 +2678,10 @@ export function TagsPage({
                           >
                             {view.kind === "kanban" ? (
                               <Kanban className="size-3.5" aria-hidden="true" />
+                            ) : view.kind === "gallery" ? (
+                              <LayoutGrid className="size-3.5" aria-hidden="true" />
+                            ) : view.kind === "list" ? (
+                              <List className="size-3.5" aria-hidden="true" />
                             ) : (
                               <Table2 className="size-3.5" aria-hidden="true" />
                             )}
@@ -2043,7 +2711,7 @@ export function TagsPage({
                         <span>View</span>
                       </Button>
                       {openMenu === "addView" ? (
-                        <div className="absolute left-0 top-8 z-[var(--z-popover)] w-40 rounded-lg border border-line bg-surface p-1.5">
+                        <div className="absolute left-0 top-8 z-[var(--z-popover)] w-44 rounded-lg border border-line bg-surface p-1.5">
                           <button
                             type="button"
                             onClick={() => void handleCreateView("table")}
@@ -2059,6 +2727,22 @@ export function TagsPage({
                           >
                             <Kanban className="size-3.5 text-muted" aria-hidden="true" />
                             <span>New Kanban</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCreateView("gallery")}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                          >
+                            <LayoutGrid className="size-3.5 text-muted" aria-hidden="true" />
+                            <span>New Gallery</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCreateView("list")}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-ink hover:bg-tint"
+                          >
+                            <List className="size-3.5 text-muted" aria-hidden="true" />
+                            <span>New List</span>
                           </button>
                         </div>
                       ) : null}
@@ -2076,6 +2760,12 @@ export function TagsPage({
                     busy={bulkBusy}
                     onSelectAll={selectAllLoaded}
                     onClear={() => setSelectedNoteIds(new Set())}
+                    onPlace={() => {
+                      const chosen = displayedCards
+                        .filter((c) => selectedNoteIds.has(c.id))
+                        .map((c) => ({ id: c.id, title: c.label || "Untitled" }));
+                      if (chosen.length > 0) setPlacingNotes(chosen);
+                    }}
                     onChangeTags={(add, remove) =>
                       void runBulk(
                         (noteIds) => batchUpdateNoteTags(noteIds, add, remove),
@@ -2093,9 +2783,163 @@ export function TagsPage({
                 ) : null}
 
                 {/* Active View Body */}
-                {activeView.kind === "table" ? (
-                  <div className="min-h-0 flex-1 overflow-auto p-4">
-                    <div className="inline-block min-w-full rounded-lg border border-line bg-surface">
+                {activeView.kind === "table" ? (() => {
+                  const titleColWidth = colWidthDrafts[TITLE_FIELD] ?? displayConfig.columnWidths[TITLE_FIELD] ?? 260;
+                  const titleColStyle = { width: titleColWidth, minWidth: titleColWidth, maxWidth: titleColWidth };
+                  const activeSystemCols = displayConfig.systemColumns;
+                  const totalColSpan = 2 + visibleProperties.length + activeSystemCols.length;
+                  const formatShortDate = (iso: string) => {
+                    const d = new Date(iso);
+                    return Number.isNaN(d.getTime()) ? iso.slice(0, 10) : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+                  };
+                  const renderCardRow = (card: NoteSummary) => (
+                    <tr
+                      key={card.id}
+                      aria-selected={selectedNoteIds.has(card.id) || undefined}
+                      className={cn(
+                        "border-b border-line transition-colors hover:bg-tint/40",
+                        selectedNoteIds.has(card.id) && "bg-accent/10",
+                      )}
+                    >
+                      <td
+                        data-cell-row={card.id}
+                        data-cell-field={TITLE_FIELD}
+                        aria-selected={isCellSelected(card.id, TITLE_FIELD) || undefined}
+                        onMouseDownCapture={(e) => handleCellPointerDown(e, { rowId: card.id, fieldId: TITLE_FIELD })}
+                        style={titleColStyle}
+                        className={cn(
+                          "border-r border-line px-3 py-1.5",
+                          displayConfig.stickyTitle && "sticky left-0 z-[var(--z-base)] bg-surface",
+                          selectedNoteIds.has(card.id) && displayConfig.stickyTitle && "bg-tint",
+                          cellClass(card.id, TITLE_FIELD),
+                        )}
+                      >
+                        <div className="group/row flex min-w-0 items-center gap-2 overflow-hidden">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${card.label || "Untitled"}`}
+                            checked={selectedNoteIds.has(card.id)}
+                            data-row-select=""
+                            onChange={(e) => {
+                              // Shift+Click selects the consecutive rows from the anchor; a plain click toggles one row.
+                              const anchor = rowAnchorRef.current;
+                              if ((e.nativeEvent as MouseEvent).shiftKey && anchor) {
+                                applyTableSelection(selectRowRange(tableGrid, anchor.anchorId, card.id));
+                                return;
+                              }
+                              toggleCardSelected(card.id);
+                            }}
+                            className="size-3.5 shrink-0 accent-accent"
+                          />
+                          <button
+                            type="button"
+                            onClick={(e) => handleOpenCard(e, card)}
+                            title="Click to open, Alt+Click to open in Side Panel"
+                            className={cn(
+                              "min-w-0 flex-1 text-left font-medium text-ink hover:text-accent",
+                              displayConfig.wrapCells ? "whitespace-normal break-words" : "truncate",
+                            )}
+                          >
+                            {card.label || "Untitled"}
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+                            <IconButton
+                              size="xs"
+                              aria-label={`Open ${card.label || "Untitled"} in side panel`}
+                              onClick={() =>
+                                openNoteInSideCards(card.id, { focusDock: true })
+                              }
+                            >
+                              <ExternalLink className="size-3" aria-hidden="true" />
+                            </IconButton>
+                            <IconButton
+                              size="xs"
+                              aria-label={`Place ${card.label || "Untitled"} in workspace`}
+                              onClick={() =>
+                                setPlacingNotes([{
+                                  id: card.id,
+                                  title: card.label || "Untitled",
+                                }])
+                              }
+                            >
+                              <MapPin className="size-3" aria-hidden="true" />
+                            </IconButton>
+                          </div>
+                        </div>
+                      </td>
+                      {visibleProperties.map((prop) => {
+                        const colW = colWidthDrafts[prop.id] ?? displayConfig.columnWidths[prop.id];
+                        return (
+                          <td
+                            key={prop.id}
+                            data-cell-row={card.id}
+                            data-cell-field={prop.id}
+                            aria-selected={isCellSelected(card.id, prop.id) || undefined}
+                            onMouseDownCapture={(e) => handleCellPointerDown(e, { rowId: card.id, fieldId: prop.id })}
+                            style={colW ? { width: colW, minWidth: colW } : undefined}
+                            className={cn("border-r border-line px-2 py-1", cellClass(card.id, prop.id))}
+                          >
+                            <TagPropertyValueCell
+                              property={prop}
+                              value={resolveCardValue(card, prop)}
+                              wrap={displayConfig.wrapCells}
+                              cardTitles={cardTitleById}
+                              onCommit={(nextVal) =>
+                                void handleChangePropertyValue(card.id, prop.id, nextVal)
+                              }
+                              onUpdatePropertyOptions={(nextOpts) =>
+                                void handleUpdatePropertyOptions(prop, nextOpts)
+                              }
+                            />
+                          </td>
+                        );
+                      })}
+                      {activeSystemCols.map((sysCol) => (
+                        <td key={sysCol} className="border-r border-line px-2.5 py-1 text-xs text-muted">
+                          {sysCol === "workspaces" ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {(card.workspaceIds ?? []).length === 0 ? (
+                                <span className="text-muted/60">—</span>
+                              ) : (
+                                (card.workspaceIds ?? []).map((wsId) => (
+                                  <button
+                                    key={wsId}
+                                    type="button"
+                                    onClick={() => void navigate({ to: "/workspaces/$workspaceId", params: { workspaceId: wsId } })}
+                                    className="max-w-[120px] truncate rounded border border-line bg-canvas px-1.5 py-0.5 text-2xs text-ink hover:border-accent/50 hover:text-accent"
+                                  >
+                                    {workspaceTitleById.get(wsId) ?? "Workspace"}
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          ) : sysCol === "tags" ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {(card.tags ?? []).map((t) => (
+                                <Badge key={t.id} variant="neutral">#{t.name}</Badge>
+                              ))}
+                            </div>
+                          ) : sysCol === "created_at" ? (
+                            <span className="tabular-nums">{formatShortDate(card.createdAt)}</span>
+                          ) : (
+                            <span className="tabular-nums">{formatShortDate(card.updatedAt)}</span>
+                          )}
+                        </td>
+                      ))}
+                      <td className="px-2 py-1" />
+                    </tr>
+                  );
+
+                  const tableGroups = tableGroupProperty
+                    ? kanbanColumnsForProperty(tableGroupProperty).map((col) => {
+                        const groupedMap = groupCardsByKanbanColumn(displayedCards, tableGroupProperty, valuesByCardId, tableGroupProperty.id);
+                        return { col, cards: groupedMap.get(col.id) ?? [] };
+                      })
+                    : null;
+
+                  return (
+                  <div className="flex min-h-0 flex-1 flex-col p-4">
+                    <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-surface">
                       <table
                         ref={gridRef}
                         role="grid"
@@ -2104,12 +2948,19 @@ export function TagsPage({
                         tabIndex={0}
                         onKeyDown={handleGridKeyDown}
                         onCopy={handleGridCopy}
-                        className="w-full border-collapse text-left text-xs focus:outline-none"
+                        onPaste={handleGridPaste}
+                        className="w-max min-w-full border-collapse text-left text-xs focus:outline-none"
                       >
                         <thead>
                           <tr className="border-b border-line bg-canvas text-muted">
-                            <th className="min-w-56 border-r border-line px-3 py-2 font-medium">
-                              <label className="flex items-center gap-2">
+                            <th
+                              style={titleColStyle}
+                              className={cn(
+                                "relative border-r border-line bg-canvas px-3 py-2 font-medium",
+                                displayConfig.stickyTitle && "sticky left-0 z-[var(--z-sticky)]",
+                              )}
+                            >
+                              <label className="flex items-center gap-2 pr-2">
                                 <input
                                   type="checkbox"
                                   aria-label="Select all loaded cards"
@@ -2121,11 +2972,26 @@ export function TagsPage({
                                 />
                                 <span>Title</span>
                               </label>
+                              <div
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-label="Resize Title column"
+                                onPointerDown={(e) => {
+                                  e.preventDefault();
+                                  const thWidth = e.currentTarget.parentElement?.getBoundingClientRect().width ?? 224;
+                                  handleStartColumnResize(TITLE_FIELD, thWidth, e.clientX);
+                                }}
+                                className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-accent/40"
+                              />
                             </th>
-                            {visibleProperties.map((prop) => (
+                            {visibleProperties.map((prop) => {
+                              const colW = colWidthDrafts[prop.id] ?? displayConfig.columnWidths[prop.id];
+                              const isComputed = prop.kind === "rollup" || prop.kind === "formula";
+                              return (
                               <th
                                 key={prop.id}
-                                className="group min-w-40 border-r border-line px-3 py-2 font-medium"
+                                style={colW ? { width: colW, minWidth: colW } : undefined}
+                                className="group relative min-w-40 border-r border-line px-3 py-2 font-medium"
                               >
                                 {editingPropId === prop.id ? (
                                   <form
@@ -2143,7 +3009,7 @@ export function TagsPage({
                                     />
                                   </form>
                                 ) : (
-                                  <div className="flex items-center justify-between gap-1.5">
+                                  <div className="flex items-center justify-between gap-1.5 pr-1">
                                     <button
                                       type="button"
                                       onDoubleClick={() => {
@@ -2155,16 +3021,49 @@ export function TagsPage({
                                     >
                                       {prop.name}
                                     </button>
-                                    <button
-                                      type="button"
-                                      aria-label={`Delete property ${prop.name}`}
-                                      onClick={() => setDeletingProperty(prop)}
-                                      className="rounded-md opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
-                                    >
-                                      <Trash2 className="size-3" aria-hidden="true" />
-                                    </button>
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                      {isComputed ? (
+                                        <button
+                                          type="button"
+                                          aria-label={`Configure ${prop.name}`}
+                                          title={`Configure ${prop.kind}`}
+                                          onClick={() => {
+                                            setConfiguringProp(prop);
+                                            setConfiguringPropConfig(prop.config ?? {});
+                                          }}
+                                          className="rounded-md p-0.5 text-muted hover:bg-tint hover:text-ink"
+                                        >
+                                          <SlidersHorizontal className="size-3" aria-hidden="true" />
+                                        </button>
+                                      ) : null}
+                                      <button
+                                        type="button"
+                                        aria-label={`Delete property ${prop.name}`}
+                                        onClick={() => setDeletingProperty(prop)}
+                                        className="rounded-md opacity-0 transition-opacity hover:text-ink group-hover:opacity-100"
+                                      >
+                                        <Trash2 className="size-3" aria-hidden="true" />
+                                      </button>
+                                    </div>
                                   </div>
                                 )}
+                                <div
+                                  role="separator"
+                                  aria-orientation="vertical"
+                                  aria-label={`Resize ${prop.name} column`}
+                                  onPointerDown={(e) => {
+                                    e.preventDefault();
+                                    const thWidth = e.currentTarget.parentElement?.getBoundingClientRect().width ?? 160;
+                                    handleStartColumnResize(prop.id, thWidth, e.clientX);
+                                  }}
+                                  className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-accent/40"
+                                />
+                              </th>
+                              );
+                            })}
+                            {activeSystemCols.map((sysCol) => (
+                              <th key={sysCol} className="min-w-36 border-r border-line px-3 py-2 font-medium text-muted">
+                                {TAG_SYSTEM_COLUMNS.find((c) => c.id === sysCol)?.label ?? sysCol}
                               </th>
                             ))}
                             <th className="relative w-36 px-2 py-1.5" data-tag-popover-root="addProp">
@@ -2179,7 +3078,7 @@ export function TagsPage({
                               {openMenu === "addProp" ? (
                                 <form
                                   onSubmit={handleCreateProperty}
-                                  className="absolute right-0 top-9 z-[var(--z-popover)] w-60 space-y-2 rounded-lg border border-line bg-surface p-3 font-normal"
+                                  className="absolute right-0 top-9 z-[var(--z-popover)] w-68 space-y-2 rounded-lg border border-line bg-surface p-3 font-normal"
                                 >
                                   <Input
                                     autoFocus
@@ -2189,10 +3088,19 @@ export function TagsPage({
                                     className="h-7 text-xs"
                                   />
                                   <select
+                                    aria-label="New property kind"
                                     value={newPropKind}
-                                    onChange={(e) =>
-                                      setNewPropKind(e.target.value as TagPropertyKind)
-                                    }
+                                    onChange={(e) => {
+                                      const nextKind = e.target.value as TagPropertyKind;
+                                      setNewPropKind(nextKind);
+                                      setNewPropConfig(
+                                        nextKind === "rollup"
+                                          ? { relationPropertyId: relationProperties[0]?.id ?? "", targetPropertyId: "title", aggregation: "count" }
+                                          : nextKind === "formula"
+                                            ? { expression: "" }
+                                            : {},
+                                      );
+                                    }}
                                     className="w-full rounded-md border border-line bg-canvas px-2 py-1 text-xs text-ink"
                                   >
                                     {TAG_PROPERTY_KINDS.map((kind) => (
@@ -2201,6 +3109,58 @@ export function TagsPage({
                                       </option>
                                     ))}
                                   </select>
+                                  {newPropKind === "rollup" && (
+                                    <div className="space-y-1.5 rounded-md border border-line/70 bg-canvas p-2">
+                                      <select
+                                        aria-label="Rollup relation property"
+                                        value={newPropConfig.relationPropertyId ?? ""}
+                                        onChange={(e) => setNewPropConfig((prev) => ({ ...prev, relationPropertyId: e.target.value }))}
+                                        className="w-full rounded border border-line bg-surface px-1.5 py-1 text-xs text-ink"
+                                      >
+                                        <option value="">Relation property…</option>
+                                        {relationProperties.map((rp) => (
+                                          <option key={rp.id} value={rp.id}>{rp.name}</option>
+                                        ))}
+                                      </select>
+                                      <select
+                                        aria-label="Rollup target property"
+                                        value={newPropConfig.targetPropertyId ?? "title"}
+                                        onChange={(e) => setNewPropConfig((prev) => ({ ...prev, targetPropertyId: e.target.value }))}
+                                        className="w-full rounded border border-line bg-surface px-1.5 py-1 text-xs text-ink"
+                                      >
+                                        <option value="title">Related Title</option>
+                                        {database.properties
+                                          .filter((p) => p.kind !== "rollup" && p.kind !== "formula")
+                                          .map((p) => (
+                                            <option key={p.id} value={p.id}>{p.name}</option>
+                                          ))}
+                                      </select>
+                                      <select
+                                        aria-label="Rollup aggregation"
+                                        value={newPropConfig.aggregation ?? "count"}
+                                        onChange={(e) => setNewPropConfig((prev) => ({ ...prev, aggregation: e.target.value as RollupAggregation }))}
+                                        className="w-full rounded border border-line bg-surface px-1.5 py-1 text-xs text-ink"
+                                      >
+                                        {ROLLUP_AGGREGATIONS.map((agg) => (
+                                          <option key={agg.value} value={agg.value}>{agg.label}</option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                  {newPropKind === "formula" && (
+                                    <div className="space-y-1">
+                                      <Input
+                                        value={newPropConfig.expression ?? ""}
+                                        onChange={(e) => setNewPropConfig({ expression: e.target.value })}
+                                        placeholder='e.g. prop("Score") * 2'
+                                        aria-label="Formula expression"
+                                        className="h-7 font-mono text-xs"
+                                      />
+                                      <p className="m-0 text-2xs text-muted">
+                                        Supports prop("Name"), title, + - * /, if(), round(), concat(), len(), min(), max()
+                                      </p>
+                                    </div>
+                                  )}
                                   <div className="flex justify-end gap-1.5">
                                     <Button
                                       type="button"
@@ -2224,102 +3184,70 @@ export function TagsPage({
                           </tr>
                         </thead>
                         <tbody>
-                          {displayedCards.map((card) => (
-                            <tr
-                              key={card.id}
-                              aria-selected={selectedNoteIds.has(card.id) || undefined}
-                              className={cn(
-                                "border-b border-line transition-colors hover:bg-tint/40",
-                                selectedNoteIds.has(card.id) && "bg-accent/10",
-                              )}
-                            >
-                              <td
-                                data-cell-row={card.id}
-                                data-cell-field={TITLE_FIELD}
-                                aria-selected={isCellSelected(card.id, TITLE_FIELD) || undefined}
-                                onMouseDownCapture={(e) => handleCellPointerDown(e, { rowId: card.id, fieldId: TITLE_FIELD })}
-                                className={cn("border-r border-line px-3 py-1.5", cellClass(card.id, TITLE_FIELD))}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Select ${card.label || "Untitled"}`}
-                                    checked={selectedNoteIds.has(card.id)}
-                                    data-row-select=""
-                                    onChange={(e) => {
-                                      // Shift+Click selects the consecutive rows from the anchor; a plain click toggles one row.
-                                      const anchor = rowAnchorRef.current;
-                                      if ((e.nativeEvent as MouseEvent).shiftKey && anchor) {
-                                        applyTableSelection(selectRowRange(tableGrid, anchor.anchorId, card.id));
-                                        return;
-                                      }
-                                      toggleCardSelected(card.id);
-                                    }}
-                                    className="size-3.5 shrink-0 accent-accent"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={(e) => handleOpenCard(e, card)}
-                                    title="Click to open, Alt+Click to open in Side Panel"
-                                    className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:text-accent"
-                                  >
-                                    {card.label || "Untitled"}
-                                  </button>
-                                  <div className="flex shrink-0 items-center gap-0.5">
-                                    <IconButton
-                                      size="sm"
-                                      aria-label={`Open ${card.label || "Untitled"} in side panel`}
-                                      onClick={() =>
-                                        openNoteInSideCards(card.id, { focusDock: true })
-                                      }
-                                    >
-                                      <ExternalLink className="size-3" aria-hidden="true" />
-                                    </IconButton>
-                                    <IconButton
-                                      size="sm"
-                                      aria-label={`Place ${card.label || "Untitled"} in workspace`}
-                                      onClick={() =>
-                                        setPlacingNote({
-                                          id: card.id,
-                                          title: card.label || "Untitled",
-                                        })
-                                      }
-                                    >
-                                      <MapPin className="size-3" aria-hidden="true" />
-                                    </IconButton>
-                                  </div>
-                                </div>
-                              </td>
-                              {visibleProperties.map((prop) => (
-                                <td
-                                  key={prop.id}
-                                  data-cell-row={card.id}
-                                  data-cell-field={prop.id}
-                                  aria-selected={isCellSelected(card.id, prop.id) || undefined}
-                                  onMouseDownCapture={(e) => handleCellPointerDown(e, { rowId: card.id, fieldId: prop.id })}
-                                  className={cn("border-r border-line px-2 py-1", cellClass(card.id, prop.id))}
-                                >
-                                  <TagPropertyValueCell
-                                    property={prop}
-                                    value={valuesByCardId.get(card.id)?.get(prop.id) ?? null}
-                                    onCommit={(nextVal) =>
-                                      void handleChangePropertyValue(card.id, prop.id, nextVal)
-                                    }
-                                    onUpdatePropertyOptions={(nextOpts) =>
-                                      void handleUpdatePropertyOptions(prop, nextOpts)
-                                    }
-                                  />
-                                </td>
-                              ))}
-                              <td className="px-2 py-1" />
-                            </tr>
-                          ))}
+                          {tableGroups ? (
+                            tableGroups.map(({ col, cards: groupCards }) => {
+                              const collapsed = collapsedTableGroups.has(col.id);
+                              return (
+                                <Fragment key={col.id}>
+                                  <tr className="border-b border-line bg-canvas/70">
+                                    <td colSpan={totalColSpan} className="px-3 py-1.5">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setCollapsedTableGroups((prev) => {
+                                              const next = new Set(prev);
+                                              if (next.has(col.id)) next.delete(col.id);
+                                              else next.add(col.id);
+                                              return next;
+                                            });
+                                          }}
+                                          className="flex items-center gap-1.5 text-xs font-medium text-ink"
+                                        >
+                                          {collapsed ? <ChevronRight className="size-3.5 text-muted" /> : <ChevronDown className="size-3.5 text-muted" />}
+                                          <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium", optionColorClasses(col.color))}>
+                                            {col.label}
+                                          </span>
+                                          <span className="text-2xs tabular-nums text-muted">{groupCards.length}</span>
+                                        </button>
+                                        {tableGroupProperty ? (
+                                          <Button
+                                            type="button"
+                                            size="xs"
+                                            variant="ghost"
+                                            onClick={() =>
+                                              void handleCreateCardInTag("Untitled", {
+                                                propertyId: tableGroupProperty.id,
+                                                value: kanbanValueAfterMove(tableGroupProperty, null, KANBAN_NONE_COLUMN, col.id),
+                                              })
+                                            }
+                                          >
+                                            <Plus className="size-3" aria-hidden="true" />
+                                            <span>Add</span>
+                                          </Button>
+                                        ) : null}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                  {!collapsed ? groupCards.map(renderCardRow) : null}
+                                </Fragment>
+                              );
+                            })
+                          ) : (
+                            displayedCards.map(renderCardRow)
+                          )}
 
                           {/* + New card inline row */}
                           <tr>
-                            <td colSpan={visibleProperties.length + 2} className="px-3 py-1.5">
+                            <td
+                              style={titleColStyle}
+                              className={cn(
+                                "border-r border-line bg-surface px-3 py-1.5",
+                                displayConfig.stickyTitle && "sticky left-0 z-[var(--z-base)]",
+                              )}
+                            >
                               <form
-                                className="flex items-center gap-2"
+                                className="flex min-w-0 items-center gap-2"
                                 onSubmit={(e) => {
                                   e.preventDefault();
                                   const title = newCardTitle;
@@ -2327,18 +3255,82 @@ export function TagsPage({
                                   void handleCreateCardInTag(title);
                                 }}
                               >
-                                <Plus className="size-3.5 text-muted" aria-hidden="true" />
+                                <Plus className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
                                 <input
                                   type="text"
                                   value={newCardTitle}
                                   onChange={(e) => setNewCardTitle(e.target.value)}
-                                  placeholder="New card title... (press Enter)"
-                                  className="w-full bg-transparent text-xs text-ink placeholder:text-muted focus:outline-none"
+                                  placeholder="New card title... (Enter to add)"
+                                  className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-muted focus:outline-none"
                                 />
                               </form>
                             </td>
+                            {totalColSpan > 1 && <td colSpan={totalColSpan - 1} className="px-3 py-1.5" />}
                           </tr>
                         </tbody>
+                        <tfoot>
+                          <tr className="border-t border-line bg-canvas/60 text-2xs text-muted">
+                            <td
+                              style={titleColStyle}
+                              className={cn(
+                                "border-r border-line px-3 py-1.5 tabular-nums",
+                                displayConfig.stickyTitle && "sticky left-0 z-[var(--z-base)] bg-canvas",
+                              )}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span>{computeColumnSummary(displayConfig.summaries[TITLE_FIELD] ?? "count", displayedCards.map((c) => c.label))}</span>
+                                <select
+                                  aria-label="Title column summary"
+                                  value={displayConfig.summaries[TITLE_FIELD] ?? "count"}
+                                  onChange={(e) =>
+                                    patchDisplayConfig({
+                                      summaries: { ...displayConfig.summaries, [TITLE_FIELD]: e.target.value as TableSummaryMode },
+                                    })
+                                  }
+                                  className="max-w-24 rounded border border-transparent bg-transparent text-right text-2xs text-muted hover:border-line hover:bg-surface focus:border-accent focus:outline-none"
+                                >
+                                  {TABLE_SUMMARY_MODES.filter((m) => !m.numericOnly && !m.checkboxOnly).map((m) => (
+                                    <option key={m.mode} value={m.mode}>{m.label}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </td>
+                            {visibleProperties.map((prop) => {
+                              const mode = displayConfig.summaries[prop.id] ?? "none";
+                              const isNum = prop.kind === "number" || prop.kind === "rollup" || prop.kind === "formula";
+                              const isCheck = prop.kind === "checkbox";
+                              const rawVals = displayedCards.map((c) => resolveCardValue(c, prop));
+                              const summaryText = computeColumnSummary(mode, rawVals);
+                              return (
+                                <td key={prop.id} className="border-r border-line px-2 py-1.5 tabular-nums">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="truncate font-medium text-ink">{summaryText}</span>
+                                    <select
+                                      aria-label={`${prop.name} summary`}
+                                      value={mode}
+                                      onChange={(e) =>
+                                        patchDisplayConfig({
+                                          summaries: { ...displayConfig.summaries, [prop.id]: e.target.value as TableSummaryMode },
+                                        })
+                                      }
+                                      className="max-w-24 rounded border border-transparent bg-transparent text-right text-2xs text-muted hover:border-line hover:bg-surface focus:border-accent focus:outline-none"
+                                    >
+                                      {TABLE_SUMMARY_MODES.filter(
+                                        (m) => (!m.numericOnly || isNum) && (!m.checkboxOnly || isCheck),
+                                      ).map((m) => (
+                                        <option key={m.mode} value={m.mode}>{m.mode === "none" ? "Calculate" : m.label}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </td>
+                              );
+                            })}
+                            {activeSystemCols.map((sysCol) => (
+                              <td key={sysCol} className="border-r border-line px-2 py-1.5" />
+                            ))}
+                            <td className="px-2 py-1.5" />
+                          </tr>
+                        </tfoot>
                       </table>
                     </div>
 
@@ -2354,6 +3346,63 @@ export function TagsPage({
                           {loadingMore
                             ? "Loading…"
                             : `Load more cards (${database.cards.length} of ${totalCardCount})`}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  );
+                })() : activeView.kind === "gallery" ? (
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    <TagGalleryView
+                      cards={displayedCards}
+                      visibleProperties={cardDisplayProperties}
+                      resolveValue={resolveCardValue}
+                      cardTitleById={cardTitleById}
+                      selectedIds={selectedNoteIds}
+                      onToggleSelect={toggleCardSelected}
+                      onOpenCard={(cardId) => void navigate({ to: "/cards/$noteId", params: { noteId: cardId } })}
+                      onPlaceCard={(card) => setPlacingNotes([{ id: card.id, title: card.label || "Untitled" }])}
+                      onCreateCard={(title) => handleCreateCardInTag(title ?? "Untitled")}
+                      creatingCard={creatingCard}
+                    />
+                    {database.hasMore && (
+                      <div className="flex justify-center pb-6">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={loadingMore}
+                          onClick={() => void handleLoadMoreCards()}
+                        >
+                          {loadingMore ? "Loading…" : `Load more cards (${database.cards.length} of ${totalCardCount})`}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : activeView.kind === "list" ? (
+                  <div className="min-h-0 flex-1 overflow-y-auto">
+                    <TagListView
+                      cards={displayedCards}
+                      visibleProperties={cardDisplayProperties}
+                      resolveValue={resolveCardValue}
+                      cardTitleById={cardTitleById}
+                      selectedIds={selectedNoteIds}
+                      onToggleSelect={toggleCardSelected}
+                      onOpenCard={(cardId) => void navigate({ to: "/cards/$noteId", params: { noteId: cardId } })}
+                      onPlaceCard={(card) => setPlacingNotes([{ id: card.id, title: card.label || "Untitled" }])}
+                      onCreateCard={(title) => handleCreateCardInTag(title ?? "Untitled")}
+                      creatingCard={creatingCard}
+                    />
+                    {database.hasMore && (
+                      <div className="flex justify-center pb-6">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={loadingMore}
+                          onClick={() => void handleLoadMoreCards()}
+                        >
+                          {loadingMore ? "Loading…" : `Load more cards (${database.cards.length} of ${totalCardCount})`}
                         </Button>
                       </div>
                     )}
@@ -2389,12 +3438,18 @@ export function TagsPage({
                     ) : (
                       <div className="flex min-h-0 flex-1 flex-col gap-3">
                         <div className="flex min-h-0 flex-1 items-start gap-3">
-                          {kanbanColumns.map((col) => {
+                          {(displayConfig.hideEmptyColumns
+                            ? kanbanColumns.filter((c) => (kanbanColumnCards.get(c.id)?.length ?? 0) > 0)
+                            : kanbanColumns
+                          ).map((col) => {
                             const colCards = kanbanColumnCards.get(col.id) ?? [];
                             const isRealOption = col.isOption;
                             const optionIndex = kanbanGroupProperty.options.findIndex((o) => o.id === col.id);
                             const isEditingOption = isRealOption && editingOptionId === col.id;
                             const isMenuOpen = isRealOption && openKanbanOptionId === col.id;
+                            const kanbanCardProps = cardDisplayProperties.filter(
+                              (p) => p.id !== kanbanGroupProperty.id,
+                            );
 
                             return (
                               <section
@@ -2565,7 +3620,7 @@ export function TagsPage({
                                         setDragOverColId(null);
                                       }}
                                       className={cn(
-                                        "cursor-grab rounded-md border border-line bg-canvas p-2.5 transition-colors hover:border-accent/50 active:cursor-grabbing",
+                                        "group/kcard cursor-grab rounded-lg border border-line bg-canvas p-2.5 transition-colors hover:border-accent/50 active:cursor-grabbing",
                                         draggingCardId === card.id && "opacity-60",
                                       )}
                                     >
@@ -2584,9 +3639,9 @@ export function TagsPage({
                                         >
                                           {card.label || "Untitled"}
                                         </button>
-                                        <div className="flex shrink-0 items-center gap-0.5">
+                                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/kcard:opacity-100 group-focus-within/kcard:opacity-100">
                                           <IconButton
-                                            size="sm"
+                                            size="xs"
                                             aria-label={`Open ${card.label || "Untitled"} in side panel`}
                                             onClick={() =>
                                               openNoteInSideCards(card.id, { focusDock: true })
@@ -2595,23 +3650,95 @@ export function TagsPage({
                                             <ExternalLink className="size-3" aria-hidden="true" />
                                           </IconButton>
                                           <IconButton
-                                            size="sm"
+                                            size="xs"
                                             aria-label={`Place ${card.label || "Untitled"} in workspace`}
                                             onClick={() =>
-                                              setPlacingNote({
-                                                id: card.id,
-                                                title: card.label || "Untitled",
-                                              })
+                                              setPlacingNotes([
+                                                {
+                                                  id: card.id,
+                                                  title: card.label || "Untitled",
+                                                },
+                                              ])
                                             }
                                           >
                                             <MapPin className="size-3" aria-hidden="true" />
                                           </IconButton>
                                         </div>
                                       </div>
-                                      {card.excerpt ? (
-                                        <p className="mt-1 line-clamp-2 text-2xs text-muted">
-                                          {card.excerpt}
-                                        </p>
+                                      {(() => {
+                                        const rawExcerpt = (card.excerpt ?? "").trim();
+                                        const label = (card.label ?? "").trim();
+                                        const snippet = label && rawExcerpt.startsWith(label)
+                                          ? rawExcerpt.slice(label.length).replace(/^\s+/, "")
+                                          : rawExcerpt;
+                                        return snippet ? (
+                                          <p className="mt-1 line-clamp-2 text-2xs text-muted">{snippet}</p>
+                                        ) : null;
+                                      })()}
+                                      {kanbanCardProps.length > 0 ? (
+                                        <div className="mt-2 space-y-1 border-t border-line/60 pt-1.5">
+                                          {kanbanCardProps.map((prop) => {
+                                            const rawVal = resolveCardValue(card, prop);
+                                            if (prop.kind === "multi_select" && Array.isArray(rawVal) && rawVal.length > 0) {
+                                              const opts = rawVal
+                                                .map((id) => prop.options.find((o) => o.id === String(id)))
+                                                .filter((o): o is TagPropertyOption => Boolean(o));
+                                              if (opts.length === 0) return null;
+                                              return (
+                                                <div key={prop.id} className="flex flex-wrap items-center gap-1">
+                                                  {opts.slice(0, 4).map((opt) => {
+                                                    const tone = TAG_OPTION_COLORS.find((c) => c.id === opt.color) ?? TAG_OPTION_COLORS[0];
+                                                    return (
+                                                      <span
+                                                        key={opt.id}
+                                                        className={cn("max-w-[104px] truncate rounded px-1.5 py-0.5 text-2xs font-medium", tone.bg, tone.text)}
+                                                      >
+                                                        {opt.label}
+                                                      </span>
+                                                    );
+                                                  })}
+                                                  {opts.length > 4 && (
+                                                    <span className="text-2xs text-muted">+{opts.length - 4}</span>
+                                                  )}
+                                                </div>
+                                              );
+                                            }
+                                            if (prop.kind === "select" && typeof rawVal === "string" && rawVal) {
+                                              const opt = prop.options.find((o) => o.id === rawVal);
+                                              if (!opt) return null;
+                                              const tone = TAG_OPTION_COLORS.find((c) => c.id === opt.color) ?? TAG_OPTION_COLORS[0];
+                                              return (
+                                                <div key={prop.id} className="flex items-center justify-between gap-2 text-2xs">
+                                                  <span className="truncate text-muted">{prop.name}</span>
+                                                  <span className={cn("max-w-[120px] truncate rounded px-1.5 py-0.5 text-2xs font-medium", tone.bg, tone.text)}>
+                                                    {opt.label}
+                                                  </span>
+                                                </div>
+                                              );
+                                            }
+                                            const formatted = formatPropertyDisplayValue(
+                                              prop,
+                                              rawVal,
+                                              cardTitleById,
+                                            );
+                                            if (!formatted && prop.kind !== "checkbox") return null;
+                                            return (
+                                              <div
+                                                key={prop.id}
+                                                className="flex items-center justify-between gap-2 text-2xs"
+                                              >
+                                                <span className="truncate text-muted">{prop.name}</span>
+                                                <span className="truncate font-medium text-ink tabular-nums">
+                                                  {prop.kind === "checkbox"
+                                                    ? rawVal
+                                                      ? "Yes"
+                                                      : "No"
+                                                    : formatted}
+                                                </span>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
                                       ) : null}
                                       <div className="mt-2 flex items-center justify-end">
                                         <select
@@ -2729,13 +3856,152 @@ export function TagsPage({
             ) : null}
           </AsyncStateView>
         )}
-      </main>
+      </div>
 
       <PlaceCardInWorkspaceDialog
-        note={placingNote}
+        notes={placingNotes}
         loadWorkspaces={loadWorkspaces}
-        onClose={() => setPlacingNote(null)}
+        onClose={() => setPlacingNotes([])}
       />
+
+      <Dialog
+        open={Boolean(configuringProp)}
+        onOpenChange={(open) => {
+          if (!open) setConfiguringProp(null);
+        }}
+      >
+        <DialogContent size="sm" padded={false}>
+          <DialogDescription className="sr-only">
+            Configure computed property settings.
+          </DialogDescription>
+          <DialogHeader
+            title={
+              configuringProp?.kind === "rollup"
+                ? `Configure Rollup · ${configuringProp.name}`
+                : `Configure Formula · ${configuringProp?.name ?? ""}`
+            }
+            subtitle={
+              configuringProp?.kind === "rollup"
+                ? "Aggregate values from linked cards in a Relation property."
+                : 'Compute values using prop("Name"), title, arithmetic, and helpers.'
+            }
+            closeLabel="Close property configuration"
+            onClose={() => setConfiguringProp(null)}
+          />
+          {configuringProp ? (
+            <form
+              className="space-y-3 p-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSavePropertyConfig();
+              }}
+            >
+              {configuringProp.kind === "rollup" ? (
+                <>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-ink">Relation property</label>
+                    <select
+                      aria-label="Rollup relation property"
+                      value={configuringPropConfig.relationPropertyId ?? ""}
+                      onChange={(e) =>
+                        setConfiguringPropConfig((prev) => ({
+                          ...prev,
+                          relationPropertyId: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink"
+                    >
+                      <option value="">Select a Relation property…</option>
+                      {relationProperties.map((rel) => (
+                        <option key={rel.id} value={rel.id}>
+                          {rel.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-ink">Target property</label>
+                    <select
+                      aria-label="Rollup target property"
+                      value={configuringPropConfig.targetPropertyId ?? "title"}
+                      onChange={(e) =>
+                        setConfiguringPropConfig((prev) => ({
+                          ...prev,
+                          targetPropertyId: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink"
+                    >
+                      <option value="title">Related Title</option>
+                      {(database?.properties ?? [])
+                        .filter((p) => p.kind !== "rollup" && p.kind !== "formula")
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-ink">Aggregation</label>
+                    <select
+                      aria-label="Rollup aggregation"
+                      value={configuringPropConfig.aggregation ?? "count"}
+                      onChange={(e) =>
+                        setConfiguringPropConfig((prev) => ({
+                          ...prev,
+                          aggregation: e.target.value as RollupAggregation,
+                        }))
+                      }
+                      className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink"
+                    >
+                      {ROLLUP_AGGREGATIONS.map((agg) => (
+                        <option key={agg.value} value={agg.value}>
+                          {agg.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-ink">Formula expression</label>
+                  <Input
+                    autoFocus
+                    value={configuringPropConfig.expression ?? ""}
+                    onChange={(e) =>
+                      setConfiguringPropConfig({ expression: e.target.value })
+                    }
+                    placeholder='e.g. if(prop("Score") >= 80, "High", "Normal")'
+                    aria-label="Formula expression"
+                    className="font-mono text-xs"
+                  />
+                  <p className="m-0 text-2xs text-muted">
+                    Available: <code>prop("Name")</code>, <code>title</code>,{" "}
+                    <code>+ - * / == != &lt; &gt;</code>, <code>if()</code>,{" "}
+                    <code>round()</code>, <code>concat()</code>, <code>len()</code>,{" "}
+                    <code>min()</code>, <code>max()</code>, <code>abs()</code>,{" "}
+                    <code>empty()</code>.
+                  </p>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setConfiguringProp(null)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm">
+                  Save
+                </Button>
+              </div>
+            </form>
+          ) : null}
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={Boolean(deletingTag)}

@@ -32,7 +32,7 @@ import {
   type NoteHighlight as ApiNoteHighlight,
   type NoteHighlightKind,
 } from "../../platform/api/note-highlight-api";
-import { AnchoredPopover, Button, IconButton, Input, cn } from "../../shared/ui";
+import { AnchoredPopover, Button, IconButton, Input, MenuDivider, MenuItem, cn } from "../../shared/ui";
 import {
   emitHighlightSyncEvent,
   hydrateHighlightTones,
@@ -120,8 +120,7 @@ type DisplayHighlight = {
   timestampSeconds?: number;
 };
 
-type SplitPaneTab = "highlights" | "notes";
-type CompactPdfTab = "reader" | "highlights" | "notes";
+type CompactPdfTab = "reader" | "highlights";
 type HighlightGroupMode = "page" | "color";
 
 const PDF_SPLIT_WIDTH_STORAGE_KEY = "notespace-pdf-split-width";
@@ -185,6 +184,7 @@ type HighlightListItemProps = {
   isSplit: boolean;
   canLocate: boolean;
   isLocated: boolean;
+  allowNotes: boolean;
   isEditingNote: boolean;
   editingAnnotationDraft: string;
   isSavingNote: boolean;
@@ -217,6 +217,7 @@ function HighlightListItem({
   isSplit,
   canLocate,
   isLocated,
+  allowNotes,
   isEditingNote,
   editingAnnotationDraft,
   isSavingNote,
@@ -239,9 +240,8 @@ function HighlightListItem({
   const menuAnchorRef = useRef<HTMLButtonElement>(null);
   const annotationTextareaRef = useRef<HTMLTextAreaElement>(null);
   const didDragRef = useRef(false);
-  const swatch = highlight.color ? PDF_HIGHLIGHT_SWATCHES[highlight.color] : null;
   const locationBadge = highlight.page !== undefined
-    ? `p. ${highlight.page}`
+    ? `Page ${highlight.page}`
     : highlight.timestampSeconds !== undefined
       ? formatTimestamp(highlight.timestampSeconds)
       : null;
@@ -304,34 +304,31 @@ function HighlightListItem({
         }
       }}
       className={cn(
-        "group relative rounded-lg border bg-surface transition-colors hover:border-accent/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-        swatch
-          ? (compact || isSplit ? "py-2 pr-2.5 pl-3.5" : "py-2.5 pr-3 pl-4")
-          : (compact || isSplit ? "p-2.5" : "p-3"),
+        "group relative rounded-lg border bg-surface transition-colors hover:border-line focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        compact || isSplit ? "px-3 py-2.5" : "px-3.5 py-3",
         (canLocate || canDragToCanvas) && "cursor-pointer",
         canDragToCanvas && !isEditingNote && "select-none",
-        isLocated ? "border-accent" : "border-line",
+        isLocated ? "border-accent/60" : "border-line/80",
       )}
     >
-      {swatch && (
-        <span
-          className="pointer-events-none absolute inset-y-2 left-0 w-[3px] rounded-r-full"
-          style={{ backgroundColor: swatch.border }}
-          aria-hidden="true"
-        />
-      )}
+      <div className="min-w-0">
+        {highlight.cropAssetSrc ? (
+          <img
+            src={highlight.cropAssetSrc}
+            alt={highlight.label}
+            className="max-h-32 rounded-md border border-line/70 object-contain"
+          />
+        ) : (
+          <p className="m-0 line-clamp-4 text-nav leading-relaxed font-normal text-ink">
+            {highlight.label}
+          </p>
+        )}
+      </div>
 
-      <div className="flex min-h-6 items-center justify-between gap-1.5">
+      <div className="mt-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          {swatch && (
-            <span
-              className="size-2 shrink-0 rounded-full border"
-              style={{ backgroundColor: swatch.swatch, borderColor: swatch.border }}
-              aria-hidden="true"
-            />
-          )}
           {locationBadge && (
-            <span className="shrink-0 rounded bg-canvas px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted">
+            <span className="text-2xs font-medium tabular-nums text-muted">
               {locationBadge}
             </span>
           )}
@@ -388,41 +385,33 @@ function HighlightListItem({
             aria-label="Highlight actions"
             className="p-1"
           >
-            <div className="grid gap-0.5 text-xs">
-              <button
-                type="button"
-                role="menuitem"
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink transition-colors hover:bg-tint"
+            <div className="grid gap-0.5">
+              <MenuItem
+                icon={<ExternalLink size={13} aria-hidden="true" />}
+                label="Open as card"
                 onClick={() => {
                   onCloseMenu();
                   onOpenCard(highlight.noteId);
                 }}
-              >
-                <ExternalLink className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-                <span>Open as card</span>
-              </button>
+              />
               {onInsertToNotes && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink transition-colors hover:bg-tint"
+                <MenuItem
+                  icon={<FilePlus2 size={13} aria-hidden="true" />}
+                  label="Insert into Notes"
                   onClick={() => {
                     onCloseMenu();
                     onInsertToNotes(highlight);
                   }}
-                >
-                  <FilePlus2 className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
-                  <span>Insert into Notes</span>
-                </button>
+                />
               )}
               {highlight.highlightId && (
                 <>
-                  <div className="my-0.5 h-px bg-line/70" role="separator" />
-                  <button
-                    type="button"
-                    role="menuitem"
+                  <MenuDivider />
+                  <MenuItem
+                    icon={<Trash2 size={13} aria-hidden="true" />}
+                    label="Delete highlight"
+                    danger
                     disabled={isDeleting}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-danger transition-colors hover:bg-danger/10 disabled:opacity-50"
                     onClick={() => {
                       const targetId = highlight.highlightId;
                       onCloseMenu();
@@ -430,10 +419,7 @@ function HighlightListItem({
                         void onDeleteHighlight(targetId).catch(() => undefined);
                       }
                     }}
-                  >
-                    <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>Delete highlight</span>
-                  </button>
+                  />
                 </>
               )}
             </div>
@@ -441,19 +427,7 @@ function HighlightListItem({
         </div>
       </div>
 
-      {highlight.cropAssetSrc ? (
-        <img
-          src={highlight.cropAssetSrc}
-          alt={highlight.label}
-          className="mt-1.5 max-h-28 rounded border border-line object-contain"
-        />
-      ) : (
-        <p className="mt-1 mb-0 line-clamp-3 text-nav leading-snug font-medium text-ink">
-          {highlight.label}
-        </p>
-      )}
-
-      {!isEditingNote && highlight.highlightId && (
+      {allowNotes && !isEditingNote && highlight.highlightId && (
         highlight.annotation ? (
           <button
             type="button"
@@ -479,13 +453,13 @@ function HighlightListItem({
         )
       )}
 
-      {!isEditingNote && !highlight.highlightId && highlight.excerpt && (
+      {allowNotes && !isEditingNote && !highlight.highlightId && highlight.excerpt && (
         <p className="mt-1.5 mb-0 line-clamp-3 text-xs leading-relaxed text-muted">
           {highlight.excerpt}
         </p>
       )}
 
-      {isEditingNote && highlight.highlightId && (
+      {allowNotes && isEditingNote && highlight.highlightId && (
         <div
           className="mt-2 space-y-1.5"
           onClick={(event) => event.stopPropagation()}
@@ -561,7 +535,6 @@ export function NoteSourcePanel({
   layout = "stacked",
   headerLeftSlot,
   headerRightSlot,
-  notesSlot,
   highlights,
   onHighlightCreated,
   onHighlightDeleted,
@@ -588,7 +561,6 @@ export function NoteSourcePanel({
 
   const [colorFilter, setColorFilter] = useState<NoteHighlightTone | null>(null);
   const [groupMode, setGroupMode] = useState<HighlightGroupMode>("page");
-  const [splitTab, setSplitTab] = useState<SplitPaneTab>("highlights");
   const [mediaTab, setMediaTab] = useState<"highlights" | "transcript">("highlights");
   const [rightPaneCollapsed, setRightPaneCollapsed] = useState<boolean>(false);
   const [splitWidth, setSplitWidth] = useState<number>(readSavedPdfSplitWidth);
@@ -1209,11 +1181,7 @@ export function NoteSourcePanel({
     );
     if (!markdown.trim()) return;
     onInsertHighlightsToNotes(markdown);
-    if (notesSlot) {
-      if (layout === "split") setSplitTab("notes");
-      else if (compact) setCompactTab("notes");
-    }
-  }, [compact, layout, notesSlot, onInsertHighlightsToNotes, sourceNoteId, sourceTitle]);
+  }, [onInsertHighlightsToNotes, sourceNoteId, sourceTitle]);
 
   const handleCreateMindmap = useCallback(() => {
     if (!onCreateMindmapFromHighlights || filteredHighlights.length === 0) return;
@@ -1268,9 +1236,9 @@ export function NoteSourcePanel({
     let dragging = false;
 
     const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
     };
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -1298,9 +1266,9 @@ export function NoteSourcePanel({
       }
     };
 
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
   }, [onPlaceNote]);
 
   const handleCardPointerDown = useCallback((
@@ -1316,9 +1284,9 @@ export function NoteSourcePanel({
     let dragging = false;
 
     const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
     };
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -1350,9 +1318,9 @@ export function NoteSourcePanel({
       }
     };
 
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
   }, [onPlaceNote]);
 
   const handleSaveHighlight = async () => {
@@ -1396,8 +1364,8 @@ export function NoteSourcePanel({
 
   const basePdfSrc = media.src.split("#")[0];
   const effectiveLocateToken = (locateToken ?? 0) + internalLocateToken;
-  const effectiveSplitTab: SplitPaneTab = splitTab === "notes" && notesSlot ? "notes" : "highlights";
-  const effectiveCompactTab: CompactPdfTab = compactTab === "notes" && !notesSlot ? "reader" : compactTab;
+  const effectiveInsertHighlightsToNotes = isPdf ? undefined : onInsertHighlightsToNotes;
+  const effectiveCompactTab: CompactPdfTab = compactTab;
   const placeHighlightAction = onPlaceNote
     ? (noteId: string) => onPlaceNote(noteId)
     : onPlaceOnWorkspace;
@@ -1421,7 +1389,6 @@ export function NoteSourcePanel({
       onCreateAreaHighlight={handleCreateAreaHighlight}
       onSelectHighlight={(highlight) => setLocatedHighlightId(highlight.id)}
       onUpdateHighlightColor={handleUpdateHighlightColor}
-      onUpdateHighlightNote={handleUpdateHighlightNote}
       onDeleteHighlight={handleDeleteHighlight}
       onOpenHighlightCard={onOpenCard}
       onPlaceHighlightOnCanvas={onPlaceNote ? (noteId) => onPlaceNote(noteId) : undefined}
@@ -1537,7 +1504,8 @@ export function NoteSourcePanel({
         isSplit={layout === "split"}
         canLocate={canLocate}
         isLocated={isLocated}
-        isEditingNote={isEditingNote}
+        allowNotes={!isPdf}
+        isEditingNote={!isPdf && isEditingNote}
         editingAnnotationDraft={editingAnnotationDraft}
         isSavingNote={isSavingNote}
         isDeleting={isDeleting}
@@ -1547,22 +1515,22 @@ export function NoteSourcePanel({
         onCloseMenu={() => setOpenMenuKey((prev) => (prev === highlight.key ? null : prev))}
         onLocate={handleLocateHighlight}
         onStartEditNote={(target) => {
-          if (!target.highlightId) return;
+          if (isPdf || !target.highlightId) return;
           setEditingHighlightId(target.highlightId);
           setEditingAnnotationDraft(target.annotation ?? "");
         }}
         onChangeAnnotationDraft={setEditingAnnotationDraft}
         onCancelEditNote={() => setEditingHighlightId(null)}
         onSaveEditNote={(target) => {
-          if (!target.highlightId) return;
+          if (isPdf || !target.highlightId) return;
           void handleUpdateHighlightNote(
             { id: target.highlightId, highlightNoteId: target.noteId },
             editingAnnotationDraft,
           ).then(() => setEditingHighlightId(null)).catch(() => undefined);
         }}
-        onPlaceCard={placeHighlightAction}
+        onPlaceCard={isPdf ? undefined : placeHighlightAction}
         onOpenCard={onOpenCard}
-        onInsertToNotes={onInsertHighlightsToNotes ? (target) => handleInsertHighlightsToNotes([target]) : undefined}
+        onInsertToNotes={effectiveInsertHighlightsToNotes ? (target) => handleInsertHighlightsToNotes([target]) : undefined}
         onDeleteHighlight={handleDeleteHighlight}
         onCardPointerDown={onPlaceNote ? handleCardPointerDown : undefined}
       />
@@ -1570,13 +1538,13 @@ export function NoteSourcePanel({
   };
 
   const hasBulkActions = filteredHighlights.length > 0
-    && Boolean(onInsertHighlightsToNotes || onCreateMindmapFromHighlights);
+    && Boolean(effectiveInsertHighlightsToNotes || onCreateMindmapFromHighlights);
 
   const renderHighlightsActions = () => {
     if (!hasBulkActions) return null;
     return (
       <div className="flex flex-wrap items-center gap-1">
-        {onInsertHighlightsToNotes && (
+        {effectiveInsertHighlightsToNotes && (
           <Button
             type="button"
             variant="secondary"
@@ -1606,17 +1574,17 @@ export function NoteSourcePanel({
     );
   };
 
-  const renderHighlightsList = (showHeading: boolean) => (
-    <div className="space-y-2.5">
+  const renderHighlightsList = (showHeading: boolean, options?: { hideBulkActions?: boolean }) => (
+    <div className="space-y-3">
       {showHeading ? (
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <h3 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted">
             Highlights ({displayHighlights.length})
           </h3>
-          {renderHighlightsActions()}
+          {!options?.hideBulkActions && renderHighlightsActions()}
         </div>
       ) : (
-        hasBulkActions && (
+        !options?.hideBulkActions && hasBulkActions && (
           <div className="flex flex-wrap items-center justify-end gap-1">
             {renderHighlightsActions()}
           </div>
@@ -1632,31 +1600,34 @@ export function NoteSourcePanel({
       {renderColorFilterRow()}
 
       {displayHighlights.length === 0 ? (
-        <p className="m-0 rounded-lg border border-dashed border-line px-3 py-4 text-center text-xs text-muted">
-          {isPdf
-            ? "Select text or drag an area on the PDF to create a highlight card."
-            : "No highlights captured from this source yet."}
-        </p>
+        <div className="py-10 text-center">
+          <p className="m-0 text-xs font-medium text-ink">No highlights yet</p>
+          <p className="mt-1 mb-0 text-xs text-muted">
+            {isPdf
+              ? "Select text or drag an area on the PDF to save a highlight."
+              : "Capture highlights while reviewing this source."}
+          </p>
+        </div>
       ) : filteredHighlights.length === 0 ? (
-        <p className="m-0 rounded-lg border border-dashed border-line px-3 py-4 text-center text-xs text-muted">
+        <p className="m-0 py-8 text-center text-xs text-muted">
           No highlights match this color filter.
         </p>
       ) : colorGroupedHighlights ? (
-        <div className="space-y-3">
+        <div className="space-y-4">
           {colorGroupedHighlights.map((group) => {
             const swatch = group.tone ? PDF_HIGHLIGHT_SWATCHES[group.tone] : null;
             return (
               <section key={group.key} className="space-y-2" aria-label={`${group.label} highlights`}>
-                <div className="flex items-center gap-1.5 px-0.5 text-2xs font-semibold uppercase tracking-wide text-muted">
+                <div className="flex items-center gap-1.5 px-0.5 text-2xs font-medium text-muted">
                   {swatch && (
                     <span
-                      className="size-2 shrink-0 rounded-full border"
-                      style={{ backgroundColor: swatch.swatch, borderColor: swatch.border }}
+                      className="size-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: swatch.border }}
                       aria-hidden="true"
                     />
                   )}
                   <span>{group.label}</span>
-                  <span className="tabular-nums opacity-75">({group.items.length})</span>
+                  <span className="tabular-nums opacity-70">{group.items.length}</span>
                 </div>
                 <div className="space-y-2">
                   {group.items.map(renderHighlightCard)}
@@ -1700,7 +1671,7 @@ export function NoteSourcePanel({
               size="xs"
               onClick={() => setRightPaneCollapsed(false)}
               aria-label="Open Highlights panel"
-              className="absolute top-12 right-3 z-20"
+              className="absolute top-12 right-3 z-[var(--z-sticky)]"
             >
               <PanelRightOpen className="size-3.5" aria-hidden="true" />
               <span>Highlights ({displayHighlights.length})</span>
@@ -1727,61 +1698,44 @@ export function NoteSourcePanel({
               </span>
             )}
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-              <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-line px-2">
-                <div
-                  role="tablist"
-                  aria-label="PDF workspace side pane"
-                  className="flex min-w-0 items-center gap-1"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={effectiveSplitTab === "highlights"}
-                    onClick={() => setSplitTab("highlights")}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
-                      effectiveSplitTab === "highlights"
-                        ? "bg-tint text-accent"
-                        : "text-muted hover:bg-tint hover:text-ink",
-                    )}
-                  >
-                    Highlights ({displayHighlights.length})
-                  </button>
-                  {notesSlot && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={effectiveSplitTab === "notes"}
-                      onClick={() => setSplitTab("notes")}
-                      className={cn(
-                        "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
-                        effectiveSplitTab === "notes"
-                          ? "bg-tint text-accent"
-                          : "text-muted hover:bg-tint hover:text-ink",
-                      )}
-                    >
-                      Notes
-                    </button>
+              <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 px-3">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="text-xs font-semibold text-ink">Highlights</span>
+                  {displayHighlights.length > 0 && (
+                    <span className="rounded-full bg-canvas px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
+                      {displayHighlights.length}
+                    </span>
                   )}
                 </div>
-                <IconButton
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  aria-label="Collapse side panel"
-                  title="Collapse side panel"
-                  onClick={() => setRightPaneCollapsed(true)}
-                >
-                  <PanelRightClose className="size-3.5" aria-hidden="true" />
-                </IconButton>
+                <div className="flex shrink-0 items-center gap-1">
+                  {filteredHighlights.length > 0 && onCreateMindmapFromHighlights && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      aria-label="Create Mindmap from highlights"
+                      title="Create a Mindmap on the active Whiteboard from these highlights"
+                      onClick={handleCreateMindmap}
+                    >
+                      <GitBranch className="size-3" aria-hidden="true" />
+                      <span>Mindmap</span>
+                    </Button>
+                  )}
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Collapse side panel"
+                    title="Collapse side panel"
+                    onClick={() => setRightPaneCollapsed(true)}
+                  >
+                    <PanelRightClose className="size-3.5" aria-hidden="true" />
+                  </IconButton>
+                </div>
               </div>
 
               <div className="min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar">
-                {effectiveSplitTab === "notes" && notesSlot ? (
-                  notesSlot
-                ) : (
-                  renderHighlightsList(false)
-                )}
+                {renderHighlightsList(false, { hideBulkActions: true })}
               </div>
             </div>
           </aside>
@@ -1795,65 +1749,76 @@ export function NoteSourcePanel({
   // Compact PDF Workspace (Side Cards next to Whiteboard)
   if (isPdf && compact) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div
-          role="tablist"
-          aria-label="PDF side card views"
-          className="flex h-8 shrink-0 items-center gap-1 border-b border-line bg-surface"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveCompactTab === "reader"}
-            onClick={() => setCompactTab("reader")}
-            className={cn(
-              "relative flex h-full items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
-              effectiveCompactTab === "reader"
-                ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent"
-                : "text-muted hover:text-ink",
-            )}
-          >
-            Reader
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={effectiveCompactTab === "highlights"}
-            onClick={() => setCompactTab("highlights")}
-            className={cn(
-              "relative flex h-full items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
-              effectiveCompactTab === "highlights"
-                ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent"
-                : "text-muted hover:text-ink",
-            )}
-          >
-            Highlights ({displayHighlights.length})
-          </button>
-          {notesSlot && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveCompactTab === "notes"}
-              onClick={() => setCompactTab("notes")}
-              className={cn(
-                "relative flex h-full items-center px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
-                effectiveCompactTab === "notes"
-                  ? "text-ink after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-accent"
-                  : "text-muted hover:text-ink",
-              )}
+      <div className="flex h-full min-h-0 flex-1 flex-col bg-surface">
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            {headerLeftSlot}
+            <div
+              role="tablist"
+              aria-label="PDF side card views"
+              className="inline-flex shrink-0 items-center rounded-md border border-line/70 bg-canvas p-0.5"
             >
-              Notes
-            </button>
-          )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveCompactTab === "reader"}
+                onClick={() => setCompactTab("reader")}
+                className={cn(
+                  "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  effectiveCompactTab === "reader"
+                    ? "bg-surface text-ink"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                Reader
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveCompactTab === "highlights"}
+                onClick={() => setCompactTab("highlights")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  effectiveCompactTab === "highlights"
+                    ? "bg-surface text-ink"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                <span>Highlights</span>
+                {displayHighlights.length > 0 && (
+                  <span className="text-2xs tabular-nums text-muted">
+                    {displayHighlights.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            {effectiveCompactTab === "highlights" && filteredHighlights.length > 0 && onCreateMindmapFromHighlights && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label="Create Mindmap from highlights"
+                title="Create a Mindmap on the active Whiteboard from these highlights"
+                onClick={handleCreateMindmap}
+              >
+                <GitBranch className="size-3" aria-hidden="true" />
+                <span>Mindmap</span>
+              </Button>
+            )}
+            {headerRightSlot}
+          </div>
         </div>
 
         {effectiveCompactTab === "reader" && (
-          <div className="flex h-[calc(100vh-148px)] min-h-[420px] flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="min-h-0 flex-1 overflow-hidden">
               {renderPdfReader()}
             </div>
             {error && (
-              <p role="alert" className="m-0 shrink-0 border-t border-line bg-surface px-2.5 py-1.5 text-xs text-danger">
+              <p role="alert" className="m-0 shrink-0 border-t border-line bg-surface px-3 py-1.5 text-xs text-danger">
                 {error}
               </p>
             )}
@@ -1861,14 +1826,8 @@ export function NoteSourcePanel({
         )}
 
         {effectiveCompactTab === "highlights" && (
-          <div className="pt-2.5">
-            {renderHighlightsList(false)}
-          </div>
-        )}
-
-        {effectiveCompactTab === "notes" && (
-          <div className="pt-2.5">
-            {notesSlot}
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 no-scrollbar">
+            {renderHighlightsList(false, { hideBulkActions: true })}
           </div>
         )}
 

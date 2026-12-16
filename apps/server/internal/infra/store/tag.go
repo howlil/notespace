@@ -14,7 +14,7 @@ import (
 func (s *Store) ListTags(ctx context.Context) ([]domain.Tag, error) {
 	tags := []domain.Tag{}
 	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,name,normalized_key,created_at,updated_at FROM tags ORDER BY normalized_key ASC, id ASC`)
+		rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,name,normalized_key,default_template_id,created_at,updated_at FROM tags ORDER BY normalized_key ASC, id ASC`)
 		if err != nil {
 			return err
 		}
@@ -29,6 +29,20 @@ func (s *Store) ListTags(ctx context.Context) ([]domain.Tag, error) {
 		return rows.Err()
 	})
 	return tags, err
+}
+
+func normalizeOptionalTemplateID(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if len(trimmed) > domain.MaxNoteIDLength || strings.ContainsRune(trimmed, 0) {
+		return nil, domain.ErrTagInvalid
+	}
+	return &trimmed, nil
 }
 
 func normalizeTagParentID(parentID *string) (*string, error) {
@@ -119,7 +133,7 @@ func (s *Store) UpdateTag(ctx context.Context, id string, req domain.UpdateTagRe
 	if !domain.ValidID(id, domain.MaxIDLength) {
 		return domain.Tag{}, domain.ErrTagInvalid
 	}
-	if req.Name == nil && !req.ParentID.Set {
+	if req.Name == nil && !req.ParentID.Set && !req.DefaultTemplateID.Set {
 		return domain.Tag{}, domain.ErrTagInvalid
 	}
 	var newName, newKey string
@@ -134,6 +148,14 @@ func (s *Store) UpdateTag(ctx context.Context, id string, req domain.UpdateTagRe
 	if req.ParentID.Set {
 		var err error
 		newParent, err = normalizeTagParentID(req.ParentID.Value)
+		if err != nil {
+			return domain.Tag{}, err
+		}
+	}
+	var newTemplate *string
+	if req.DefaultTemplateID.Set {
+		var err error
+		newTemplate, err = normalizeOptionalTemplateID(req.DefaultTemplateID.Value)
 		if err != nil {
 			return domain.Tag{}, err
 		}
@@ -177,14 +199,22 @@ func (s *Store) UpdateTag(ctx context.Context, id string, req domain.UpdateTagRe
 			}
 			targetParent = newParent
 		}
+		targetTemplate := current.DefaultTemplateID
+		if req.DefaultTemplateID.Set {
+			targetTemplate = newTemplate
+		}
 		var parentArg any
 		if targetParent != nil {
 			parentArg = *targetParent
 		}
+		var templateArg any
+		if targetTemplate != nil {
+			templateArg = *targetTemplate
+		}
 		now := sqlite.NowUTC()
 		updated, err := scanTagRow(tx.QueryRowContext(ctx,
-			`UPDATE tags SET name=?,normalized_key=?,parent_id=?,updated_at=? WHERE id=? RETURNING id,parent_id,name,normalized_key,created_at,updated_at`,
-			targetName, targetKey, parentArg, now, id,
+			`UPDATE tags SET name=?,normalized_key=?,parent_id=?,default_template_id=?,updated_at=? WHERE id=? RETURNING id,parent_id,name,normalized_key,default_template_id,created_at,updated_at`,
+			targetName, targetKey, parentArg, templateArg, now, id,
 		))
 		if errors.Is(err, domain.ErrTagNotFound) {
 			return domain.ErrTagNotFound
@@ -346,7 +376,8 @@ func normalizeIDList(values []string, maxLen int) ([]string, bool) {
 func scanTagRow(row sqlite.Scanner) (domain.Tag, error) {
 	var tag domain.Tag
 	var parent sql.NullString
-	err := row.Scan(&tag.ID, &parent, &tag.Name, &tag.NormalizedKey, &tag.CreatedAt, &tag.UpdatedAt)
+	var defaultTpl sql.NullString
+	err := row.Scan(&tag.ID, &parent, &tag.Name, &tag.NormalizedKey, &defaultTpl, &tag.CreatedAt, &tag.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Tag{}, domain.ErrTagNotFound
 	}
@@ -357,15 +388,19 @@ func scanTagRow(row sqlite.Scanner) (domain.Tag, error) {
 		val := parent.String
 		tag.ParentID = &val
 	}
+	if defaultTpl.Valid && strings.TrimSpace(defaultTpl.String) != "" {
+		val := defaultTpl.String
+		tag.DefaultTemplateID = &val
+	}
 	return tag, nil
 }
 
 func getTagTx(ctx context.Context, db sqlite.DBTX, id string) (domain.Tag, error) {
-	return scanTagRow(db.QueryRowContext(ctx, `SELECT id,parent_id,name,normalized_key,created_at,updated_at FROM tags WHERE id=?`, id))
+	return scanTagRow(db.QueryRowContext(ctx, `SELECT id,parent_id,name,normalized_key,default_template_id,created_at,updated_at FROM tags WHERE id=?`, id))
 }
 
 func getTagByKeyTx(ctx context.Context, db sqlite.DBTX, key string) (domain.Tag, error) {
-	return scanTagRow(db.QueryRowContext(ctx, `SELECT id,parent_id,name,normalized_key,created_at,updated_at FROM tags WHERE normalized_key=?`, key))
+	return scanTagRow(db.QueryRowContext(ctx, `SELECT id,parent_id,name,normalized_key,default_template_id,created_at,updated_at FROM tags WHERE normalized_key=?`, key))
 }
 
 func isTagAncestorOfTx(ctx context.Context, tx sqlite.DBTX, ancestorID, candidateID string) (bool, error) {
@@ -425,7 +460,7 @@ func loadTagsByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) 
 		}
 		if err := func() error {
 			rows, err := tx.QueryContext(ctx, `
-				SELECT nt.note_id, t.id, t.parent_id, t.name, t.normalized_key, t.created_at, t.updated_at
+				SELECT nt.note_id, t.id, t.parent_id, t.name, t.normalized_key, t.default_template_id, t.created_at, t.updated_at
 				FROM note_tags nt
 				INNER JOIN tags t ON t.id = nt.tag_id
 				WHERE nt.note_id IN (`+placeholders+`)
@@ -438,12 +473,17 @@ func loadTagsByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) 
 				var noteID string
 				var tag domain.Tag
 				var parent sql.NullString
-				if err := rows.Scan(&noteID, &tag.ID, &parent, &tag.Name, &tag.NormalizedKey, &tag.CreatedAt, &tag.UpdatedAt); err != nil {
+				var defaultTpl sql.NullString
+				if err := rows.Scan(&noteID, &tag.ID, &parent, &tag.Name, &tag.NormalizedKey, &defaultTpl, &tag.CreatedAt, &tag.UpdatedAt); err != nil {
 					return err
 				}
 				if parent.Valid {
 					val := parent.String
 					tag.ParentID = &val
+				}
+				if defaultTpl.Valid && strings.TrimSpace(defaultTpl.String) != "" {
+					val := defaultTpl.String
+					tag.DefaultTemplateID = &val
 				}
 				result[noteID] = append(result[noteID], tag)
 			}
@@ -456,7 +496,7 @@ func loadTagsByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) 
 }
 
 func snapshotTagsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.Tag, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,name,normalized_key,created_at,updated_at FROM tags ORDER BY normalized_key ASC, id ASC`)
+	rows, err := tx.QueryContext(ctx, `SELECT id,parent_id,name,normalized_key,default_template_id,created_at,updated_at FROM tags ORDER BY normalized_key ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -536,9 +576,13 @@ func restoreTagsTx(ctx context.Context, tx sqlite.DBTX, tags []domain.Tag) error
 		if tag.ParentID != nil {
 			parentArg = *tag.ParentID
 		}
+		var templateArg any
+		if tag.DefaultTemplateID != nil && strings.TrimSpace(*tag.DefaultTemplateID) != "" {
+			templateArg = strings.TrimSpace(*tag.DefaultTemplateID)
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tags(id,parent_id,name,normalized_key,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
-			tag.ID, parentArg, tag.Name, tag.NormalizedKey, tag.CreatedAt, tag.UpdatedAt,
+			`INSERT INTO tags(id,parent_id,name,normalized_key,default_template_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
+			tag.ID, parentArg, tag.Name, tag.NormalizedKey, templateArg, tag.CreatedAt, tag.UpdatedAt,
 		); err != nil {
 			return err
 		}

@@ -1,5 +1,5 @@
 import "katex/dist/katex.min.css";
-import { ChevronRight, ExternalLink, File, Globe, Link2 } from "lucide-react";
+import { ChevronRight, ExternalLink, Globe } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -44,7 +44,7 @@ import { ensureNoteDocument, noteDocumentToMarkdown } from "./model/note-markdow
 import { parseTimestampSeconds, parseYouTubeVideoId } from "./model/note-media";
 import { NoteCodeBlock } from "./NoteCodeBlock";
 import {
-  InlinePdfCardChip,
+  CompactResourceRow,
   MediaSeekProvider,
   NoteMediaEmbed,
   useMediaSeek,
@@ -124,7 +124,7 @@ function extractDomain(url: string): string {
 function blockColorStyle(
   bgColor?: NoteHighlightValue | null,
   textColor?: NoteTextColorValue | null,
-  textAlign?: "left" | "center" | "right",
+  textAlign?: "left" | "center" | "right" | "justify",
 ): { className?: string; style?: CSSProperties } {
   const classes: string[] = [];
   const style: CSSProperties = {};
@@ -449,11 +449,19 @@ function renderMediaBlock(block: NoteMediaBlockNode, ctx: RenderCtx, key: number
             ? "External Embed"
             : "File Attachment");
 
+  const mimeType = block.attrs.mimeType;
+
   if (mediaType === "pdf") {
-    if (targetNoteId && !isNoteAssetSrc(trimmedSrc) && !isSafeHttpUrl(trimmedSrc)) {
+    if (targetNoteId) {
       return (
         <div key={key} data-block-id={id} data-note-block-id={id}>
-          <InlinePdfCardChip title={displayTitle} targetNoteId={targetNoteId} />
+          <CompactResourceRow
+            mediaType="pdf"
+            title={displayTitle}
+            src={trimmedSrc || `/cards/${encodeURIComponent(targetNoteId)}`}
+            mimeType={mimeType || "application/pdf"}
+            targetNoteId={targetNoteId}
+          />
         </div>
       );
     }
@@ -504,19 +512,14 @@ function renderMediaBlock(block: NoteMediaBlockNode, ctx: RenderCtx, key: number
     }
     if (isSafeHttpUrl(trimmedSrc)) {
       return (
-        <a
-          key={key}
-          href={trimmedSrc}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-block-id={id}
-          data-note-block-id={id}
-          onPointerDown={(event) => event.stopPropagation()}
-          className="pointer-events-auto my-1.5 inline-flex items-center gap-2 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink no-underline transition-colors hover:bg-tint"
-        >
-          <ExternalLink size={13} className="shrink-0 text-accent" aria-hidden="true" />
-          <span className="truncate">{displayTitle}</span>
-        </a>
+        <div key={key} data-block-id={id} data-note-block-id={id}>
+          <CompactResourceRow
+            mediaType="embed"
+            title={displayTitle}
+            src={trimmedSrc}
+            mimeType={mimeType || "text/uri-list"}
+          />
+        </div>
       );
     }
     return null;
@@ -535,19 +538,15 @@ function renderMediaBlock(block: NoteMediaBlockNode, ctx: RenderCtx, key: number
 
   if (isNoteAssetSrc(trimmedSrc) || isSafeHttpUrl(trimmedSrc)) {
     return (
-      <a
-        key={key}
-        href={trimmedSrc}
-        target="_blank"
-        rel="noopener noreferrer"
-        data-block-id={id}
-        data-note-block-id={id}
-        onPointerDown={(event) => event.stopPropagation()}
-        className="pointer-events-auto my-1.5 inline-flex items-center gap-2 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink no-underline transition-colors hover:bg-tint"
-      >
-        <File size={13} className="shrink-0 text-muted" aria-hidden="true" />
-        <span className="truncate">{displayTitle}</span>
-      </a>
+      <div key={key} data-block-id={id} data-note-block-id={id}>
+        <CompactResourceRow
+          mediaType="file"
+          title={displayTitle}
+          src={trimmedSrc}
+          mimeType={mimeType}
+          targetNoteId={targetNoteId || undefined}
+        />
+      </div>
     );
   }
 
@@ -729,6 +728,7 @@ function renderBlock(block: NoteBlockNode, ctx: RenderCtx, key: number): ReactNo
       return (
         <Tag
           key={key}
+          dir="auto"
           data-block-id={id}
           data-note-block-id={id}
           data-note-heading-index={headingIndex}
@@ -749,6 +749,7 @@ function renderBlock(block: NoteBlockNode, ctx: RenderCtx, key: number): ReactNo
       return (
         <p
           key={key}
+          dir="auto"
           data-block-id={id}
           data-note-block-id={id}
           className={colorProps.className}
@@ -1035,9 +1036,10 @@ function renderBlock(block: NoteBlockNode, ctx: RenderCtx, key: number): ReactNo
             src={src}
             alt={alt}
             loading="lazy"
+            referrerPolicy="no-referrer"
             draggable={false}
             style={width ? { width, maxWidth: "100%" } : undefined}
-            className="max-h-80 max-w-full rounded-lg object-contain"
+            className="block h-auto max-w-full rounded-lg"
           />
           {caption && (
             <figcaption className="mt-1 text-center text-xs text-muted">{caption}</figcaption>
@@ -1129,7 +1131,6 @@ export function NoteReadView({
   onDocumentChange,
   onUpdateDocument,
   highlightBlockId,
-  onCopyBlockLink,
 }: NoteReadViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const parentEmbedAncestors = useContext(EmbedCycleContext);
@@ -1295,33 +1296,7 @@ export function NoteReadView({
         onToggleDetails: handleDetailsToggle,
         onClickMark: hasMutationCallback ? handleClickMark : undefined,
       };
-      if (!onCopyBlockLink) {
-        return normalizedDoc.content.map((block, key) => renderBlock(block, ctx, key));
-      }
-      return normalizedDoc.content.map((block, key) => {
-        const node = renderBlock(block, ctx, key);
-        if (!node) return null;
-        return (
-          <div key={key} className="group/block relative pr-6">
-            {node}
-            <button
-              type="button"
-              aria-label="Copy link to block"
-              title="Copy link to block"
-              className="pointer-events-auto absolute top-0.5 right-0 rounded p-1 text-muted opacity-0 transition-opacity hover:bg-tint hover:text-ink group-hover/block:opacity-100 focus-visible:opacity-100"
-              onPointerDown={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onCopyBlockLink(key, block.attrs.blockId);
-              }}
-            >
-              <Link2 size={12} aria-hidden="true" />
-            </button>
-          </div>
-        );
-      });
+      return normalizedDoc.content.map((block, key) => renderBlock(block, ctx, key));
     } catch {
       return null;
     }
@@ -1333,7 +1308,6 @@ export function NoteReadView({
     hasMutationCallback,
     normalizedDoc,
     noteId,
-    onCopyBlockLink,
     onDocumentChange,
     onToggleDetails,
     onToggleTask,

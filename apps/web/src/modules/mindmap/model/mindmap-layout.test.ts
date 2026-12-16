@@ -68,8 +68,8 @@ describe("estimateMindmapNodeSize", () => {
         sourceLocationLabel: "p. 14",
       },
     );
-    assert.ok(cardSize.width >= 200 && cardSize.width <= 270);
-    assert.ok(cardSize.height >= 70);
+    assert.equal(cardSize.width, 320);
+    assert.ok(cardSize.height >= 180);
   });
 });
 

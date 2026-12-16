@@ -327,3 +327,77 @@ func TestMigration0047HighlightSourceAnchorKeepsLegacyRows(t *testing.T) {
 		t.Fatalf("legacy row changed: %q %q %q %q %q", quote, assetID, sha, prefix, suffix)
 	}
 }
+
+func TestMigration0049TagDatabaseParityPreservesRowsAndAllowsNewKinds(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "upgrade-0049.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, checksum TEXT, applied_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	names, err := fs.Glob(files, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.Compare(name, TagDatabaseParityMigration) >= 0 {
+			break
+		}
+		contents, err := fs.ReadFile(files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, string(contents)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(name,checksum,applied_at) VALUES (?,?,?)`, name, checksum(contents), "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const ts = "2026-01-01T00:00:00Z"
+	if _, err := db.ExecContext(ctx, `INSERT INTO tags(id,name,normalized_key,created_at,updated_at) VALUES ('t1','Projects','projects',?,?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at) VALUES ('n1',1,'note','{}',1,?,?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO tag_properties(id,tag_id,name,kind,options_json,sort_order,created_at,updated_at) VALUES ('p1','t1','Score','number','[]',0,?,?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO card_property_values(note_id,property_id,value_json,updated_at) VALUES ('n1','p1','42',?)`, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at) VALUES ('v1','t1','Table','table','','{"conjunction":"and","rules":[]}','[]','[]','{}',0,?,?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run(ctx, db); err != nil {
+		t.Fatalf("Run upgrade to 0049: %v", err)
+	}
+
+	var val string
+	if err := db.QueryRowContext(ctx, `SELECT value_json FROM card_property_values WHERE note_id='n1' AND property_id='p1'`).Scan(&val); err != nil || val != "42" {
+		t.Fatalf("card_property_values lost during 0049 rebuild: val=%q err=%v", val, err)
+	}
+	var cfg, displayCfg string
+	if err := db.QueryRowContext(ctx, `SELECT config_json FROM tag_properties WHERE id='p1'`).Scan(&cfg); err != nil || cfg != "{}" {
+		t.Fatalf("tag_properties.config_json = %q, err=%v", cfg, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT display_config_json FROM tag_views WHERE id='v1'`).Scan(&displayCfg); err != nil || displayCfg != "{}" {
+		t.Fatalf("tag_views.display_config_json = %q, err=%v", displayCfg, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at) VALUES ('v2','t1','Gallery','gallery','','{"conjunction":"and","rules":[]}','[]','[]','{}','{"wrapCells":true}',1,?,?)`, ts, ts); err != nil {
+		t.Fatalf("insert gallery view failed: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO tag_properties(id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at) VALUES ('p2','t1','Total','formula','[]','{"expression":"prop(\"Score\") * 2"}',1,?,?)`, ts, ts); err != nil {
+		t.Fatalf("insert formula property failed: %v", err)
+	}
+}

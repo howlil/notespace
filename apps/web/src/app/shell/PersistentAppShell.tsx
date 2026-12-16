@@ -2,7 +2,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, type ReactNod
 import { useMatches, useNavigate } from "@tanstack/react-router";
 import { emptyNoteDocument, noteFirstLine } from "../../entities/note";
 import type { Workspace } from "../../entities/workspace";
-import { subscribeEntityEvents } from "../../platform/api/library-invalidation";
+import { subscribeEntityEvents, subscribeLibraryChanges } from "../../platform/api/library-invalidation";
 import { APIError } from "../../platform/api/client";
 import { createNote, getNote, type Note } from "../../platform/api/note-api";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
@@ -166,6 +166,63 @@ export function PersistentAppShell({ children }: Props) {
     navigateToDestinationRef.current = navigateToDestination;
   }, [navigateToDestination]);
 
+  const reconcileInFlightRef = useRef(false);
+
+  const reconcileLiveNavigationEntities = useCallback(async () => {
+    if (reconcileInFlightRef.current) return;
+    reconcileInFlightRef.current = true;
+    try {
+      const navSnap = browserNavStore.getSnapshot();
+      const dockSnap = rightDockStore.getSnapshot();
+      const workspaceIds = new Set<string>();
+      const noteIds = new Set<string>();
+
+      const collectTarget = (target: TabTarget) => {
+        if (target.kind === "workspace") workspaceIds.add(target.workspaceId);
+        else noteIds.add(target.noteId);
+      };
+
+      for (const tab of navSnap.tabs) collectTarget(tab.target);
+      for (const closed of navSnap.closedTabs) collectTarget(closed.tab.target);
+      for (const noteId of dockSnap.sideCardIds) noteIds.add(noteId);
+      if (dockSnap.selectedNoteId) noteIds.add(dockSnap.selectedNoteId);
+
+      await Promise.allSettled([
+        ...[...workspaceIds].map(async (workspaceId) => {
+          try {
+            const ws = await getWorkspace(workspaceId);
+            syncEntityTitle({ kind: "workspace", workspaceId }, ws.title);
+          } catch (error) {
+            if (error instanceof APIError && error.status === 404) {
+              pruneDeletedWorkspace(workspaceId);
+            }
+          }
+        }),
+        ...[...noteIds].map(async (noteId) => {
+          try {
+            const note = await getNote(noteId);
+            if (note.deletedAt) {
+              pruneDeletedCard(noteId);
+              pruneDeletedDockCard(noteId);
+              pruneCardPopup(noteId);
+            } else {
+              const title = noteFirstLine(note.document).trim() || "Untitled card";
+              syncEntityTitle({ kind: "card", noteId }, title);
+            }
+          } catch (error) {
+            if (error instanceof APIError && error.status === 404) {
+              pruneDeletedCard(noteId);
+              pruneDeletedDockCard(noteId);
+              pruneCardPopup(noteId);
+            }
+          }
+        }),
+      ]);
+    } finally {
+      reconcileInFlightRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     const unsubscribe = subscribeEntityEvents((event) => {
       if (event.kind === "card-deleted") {
@@ -187,10 +244,21 @@ export function PersistentAppShell({ children }: Props) {
         syncEntityTitle({ kind: "workspace", workspaceId: event.workspaceId }, event.title);
       }
     });
+    let timer: number | null = null;
+    const unsubscribeLibrary = subscribeLibraryChanges(() => {
+      if (typeof window === "undefined") return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void reconcileLiveNavigationEntities();
+      }, 150);
+    });
     return () => {
       unsubscribe();
+      unsubscribeLibrary();
+      if (timer !== null && typeof window !== "undefined") window.clearTimeout(timer);
     };
-  }, []);
+  }, [reconcileLiveNavigationEntities]);
 
   useEffect(() => {
     const isHomeRoute =
@@ -206,6 +274,7 @@ export function PersistentAppShell({ children }: Props) {
       hasHydratedRef.current = true;
       hydrateBrowserNavStoreFromStorage();
       hydrateRightDockStoreFromStorage();
+      void reconcileLiveNavigationEntities();
 
       const explicitHome = consumeExplicitHomeNavigation();
       const hasLegacyCategoryRedirect = typeof window !== "undefined"
@@ -264,7 +333,7 @@ export function PersistentAppShell({ children }: Props) {
         syncRouteToNavigation({ kind: "home" }, "Home");
       }
     });
-  }, [activeCard, activeWorkspace, isCanvasRoute, isCardDetailRoute, isCardsRoute, isHighlightsRoute, isJournalRoute, isMapRoute, isTagsRoute]);
+  }, [activeCard, activeWorkspace, isCanvasRoute, isCardDetailRoute, isCardsRoute, isHighlightsRoute, isJournalRoute, isMapRoute, isTagsRoute, reconcileLiveNavigationEntities]);
 
   useEffect(() => {
     if (!isCardDetailRoute || !activeCard?.id || activeCard.deletedAt) return;

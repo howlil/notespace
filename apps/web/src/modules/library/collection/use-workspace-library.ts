@@ -11,7 +11,7 @@ import {
   moveWorkspaceParent,
   renameWorkspace,
 } from "../../../platform/api/workspace-api";
-import { notifyLibraryChanged } from "../../../platform/api/library-invalidation";
+import { notifyEntityEvent, notifyLibraryChanged } from "../../../platform/api/library-invalidation";
 import { useLibraryRevision } from "../use-library-revision";
 import { workspaceRenameTitle } from "../model/naming";
 import { errorMessage } from "../../../shared/lib/error-message";
@@ -240,6 +240,7 @@ export function useWorkspaceLibrary({
       });
       if (editingWorkspaceId === target.id) cancelWorkspaceRename();
       onWorkspaceDeleted?.(target.id);
+      notifyEntityEvent({ kind: "workspace-deleted", workspaceId: target.id });
       notifyLibraryChanged();
       showToast({ kind: "success", message: "Workspace deleted." });
     } catch (err) {

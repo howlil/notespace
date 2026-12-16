@@ -117,6 +117,19 @@ describe("updateHighlightNoteAnnotation", () => {
     assert.equal(updated, "> Quoted claim\n\nSource: [Book · p. 12](/cards/src-2?page=12)");
   });
 
+  it("handles plain-paragraph highlight cards without blockquote prefix", () => {
+    const initial =
+      "Plain highlight claim\n\nOld note\n\nSource: [Book · p. 12](/cards/src-2?page=12)";
+    assert.equal(
+      updateHighlightNoteAnnotation(initial, "Updated note"),
+      "Plain highlight claim\n\nUpdated note\n\nSource: [Book · p. 12](/cards/src-2?page=12)",
+    );
+    assert.equal(
+      updateHighlightNoteAnnotation(initial, "  "),
+      "Plain highlight claim\n\nSource: [Book · p. 12](/cards/src-2?page=12)",
+    );
+  });
+
   it("handles highlight markdown without a leading quote or trailing Source link", () => {
     assert.equal(updateHighlightNoteAnnotation("Old freeform text", "New note"), "New note");
     assert.equal(updateHighlightNoteAnnotation("> Just a quote", "Added note"), "> Just a quote\n\nAdded note");

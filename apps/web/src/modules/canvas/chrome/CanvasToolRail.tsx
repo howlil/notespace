@@ -1,4 +1,4 @@
-import { CalendarDays, CalendarRange, Code2, CornerUpRight, FolderPlus, GitBranch, Network, Search, StickyNote, Upload } from "lucide-react";
+import { CalendarDays, CalendarRange, Code2, CornerUpRight, FolderPlus, GitBranch, Network, StickyNote, Upload } from "lucide-react";
 import type { MouseEvent, ReactNode, Ref } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { createPortal } from "react-dom";
@@ -212,13 +212,12 @@ export function CanvasToolRail(props: {
   onInsertJournal?: () => void;
   onInsertCalendar?: () => void;
   onInsertMindmap?: () => void;
-  onSearchWhiteboard?: () => void;
   onUploadMedia?: () => void;
   onCreateSubBoard?: () => void;
   onInsertShortcut?: () => void;
   diagramPanel?: ReactNode;
 }) {
-  const { api, activeTool, allowedTools, diagramAnchorRef, diagramOpen, onOverlayOpen, onDiagramToggle, onCoreToolSelect, onOpenToolSettings, onInsertCodeBlock, onInsertNote, onInsertJournal, onInsertCalendar, onInsertMindmap, onSearchWhiteboard, onUploadMedia, onCreateSubBoard, onInsertShortcut, diagramPanel } = props;
+  const { api, activeTool, allowedTools, diagramAnchorRef, diagramOpen, onOverlayOpen, onDiagramToggle, onCoreToolSelect, onOpenToolSettings, onInsertCodeBlock, onInsertNote, onInsertJournal, onInsertCalendar, onInsertMindmap, onUploadMedia, onCreateSubBoard, onInsertShortcut, diagramPanel } = props;
   const supported = supportedTools(api);
   const availableTools = allowedTools
     ? new Set(Array.from(supported).filter((tool) => allowedTools.has(tool)))
@@ -324,9 +323,6 @@ export function CanvasToolRail(props: {
         )}
         {onInsertMindmap && (
           <ToolButton toolType="mindmap" icon={<GitBranch className={controlGlyphClass} strokeWidth={1.5} />} label="Mindmap" shortcut="M" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onInsertMindmap(); }} />
-        )}
-        {onSearchWhiteboard && (
-          <ToolButton toolType="search" icon={<Search className={controlGlyphClass} strokeWidth={1.5} />} label="Search this whiteboard" shortcut="⌘F" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onSearchWhiteboard(); }} />
         )}
         {onUploadMedia && (
           <ToolButton icon={<Upload className={controlGlyphClass} strokeWidth={1.5} />} label="Upload files (⌘U)" onClick={() => { setOpenGroupId(null); if (diagramOpen) onDiagramToggle(); onCoreToolSelect(); onUploadMedia(); }} />

@@ -43,7 +43,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
           <button
             type="button"
             aria-label="Clear search"
-            className="grid size-5 shrink-0 place-items-center rounded text-muted hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+            className="grid size-5 shrink-0 place-items-center rounded-md text-muted hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
             onClick={() => {
               onChange("");
               onClear?.();
@@ -72,7 +72,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
         <button
           type="button"
           aria-label="Clear search"
-          className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+          className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded-md text-muted hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
           onClick={() => {
             onChange("");
             onClear?.();

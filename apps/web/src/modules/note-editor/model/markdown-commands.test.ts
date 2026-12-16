@@ -181,7 +181,6 @@ test("SLASH_COMMANDS matches exact 28-item Heptabase order without Callout", () 
     "Table",
     "Image",
     "Video",
-    "Audio",
     "File",
     "PDF",
     "Divider",

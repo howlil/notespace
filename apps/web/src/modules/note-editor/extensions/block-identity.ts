@@ -64,7 +64,7 @@ function parseBlockTextColor(value: string | null): NoteTextColorValue | null {
 function parseTextAlign(value: string | null): NoteTextAlign | null {
   if (!value) return null;
   const trimmed = value.trim().toLowerCase();
-  if (trimmed === "left" || trimmed === "center" || trimmed === "right") return trimmed;
+  if (trimmed === "left" || trimmed === "center" || trimmed === "right" || trimmed === "justify") return trimmed;
   return null;
 }
 
@@ -135,6 +135,16 @@ export const BlockIdentityExtension = Extension.create({
                 ...(isHex ? { style: `color: ${textColor};` } : {}),
               };
             },
+          },
+        },
+      },
+      {
+        types: ["paragraph", "heading"],
+        attributes: {
+          dir: {
+            default: "auto",
+            parseHTML: () => "auto",
+            renderHTML: () => ({ dir: "auto" }),
           },
         },
       },

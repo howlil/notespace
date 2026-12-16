@@ -1982,7 +1982,7 @@ func buildNoteHighlightDocument(sourceNote domain.Note, kind, highlightID string
 	if crop := strings.TrimSpace(req.CropAssetSrc); crop != "" {
 		parts = append(parts, fmt.Sprintf("![Area highlight](%s)", crop))
 	} else if quote := strings.TrimSpace(req.Quote); quote != "" {
-		parts = append(parts, "> "+strings.ReplaceAll(quote, "\n", "\n> "))
+		parts = append(parts, quote)
 	}
 	if annotation := strings.TrimSpace(req.Annotation); annotation != "" {
 		parts = append(parts, annotation)

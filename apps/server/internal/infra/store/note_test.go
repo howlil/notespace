@@ -679,7 +679,8 @@ func TestNoteHighlightsCRUDAndCascade(t *testing.T) {
 		t.Fatalf("highlight note = %+v, want kind=highlight revision=1", textRes.Note)
 	}
 	if !domain.IsDocV2(textRes.Note.Document) ||
-		!strings.Contains(string(textRes.Note.Document), `"type":"blockquote"`) ||
+		strings.Contains(string(textRes.Note.Document), `"type":"blockquote"`) ||
+		!strings.Contains(string(textRes.Note.Document), `"type":"paragraph"`) ||
 		!strings.Contains(string(textRes.Note.Document), "Important claim") ||
 		!strings.Contains(string(textRes.Note.Document), "Check methodology") ||
 		!strings.Contains(string(textRes.Note.Document), `"Paper Title · p. 3"`) ||

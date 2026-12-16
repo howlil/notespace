@@ -30,7 +30,7 @@ export function normalizeNoteHexColor(value: unknown): NoteHexColor | null {
   return HEX_COLOR_RE.test(trimmed) ? (trimmed.toLowerCase() as NoteHexColor) : null;
 }
 
-export type NoteTextAlign = "left" | "center" | "right";
+export type NoteTextAlign = "left" | "center" | "right" | "justify";
 export type NoteListStyle = "decimal" | "lower-alpha" | "lower-roman";
 export type NoteCalloutTone = "note" | "info" | "tip" | "warning" | "danger";
 export type NoteMermaidViewMode = "preview" | "split" | "code";

@@ -95,72 +95,93 @@ export function JournalCalendarDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+      <DialogContent size="sm" padded={false}>
         <DialogDescription className="sr-only">
-          Batch-place daily journal cards (up to {MAX_JOURNAL_CALENDAR_DAYS} days) onto this Whiteboard.
+          Place daily journal cards onto this whiteboard (up to {MAX_JOURNAL_CALENDAR_DAYS} days).
         </DialogDescription>
         <DialogHeader
           title="Place Journal Calendar"
-          subtitle={`Batch-place daily journal cards (up to ${MAX_JOURNAL_CALENDAR_DAYS} days) onto this Whiteboard.`}
+          subtitle={`Up to ${MAX_JOURNAL_CALENDAR_DAYS} daily journal cards on this whiteboard.`}
+          closeLabel="Close dialog"
+          onClose={() => onOpenChange(false)}
         />
-        <form onSubmit={handleSubmit} className="mt-3 space-y-3">
-          <div className="grid grid-cols-2 gap-2">
-            <label className="grid gap-1 text-xs font-medium text-muted">
-              <span>Start date</span>
-              <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
-            </label>
-            <label className="grid gap-1 text-xs font-medium text-muted">
-              <span>End date</span>
-              <Input type="date" value={endDate} min={startDate || undefined} onChange={(e) => setEndDate(e.target.value)} required />
-            </label>
-          </div>
+        <form onSubmit={handleSubmit}>
+          <div className="space-y-4 p-4">
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+                  <span>Start date</span>
+                  <Input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="h-8 text-xs tabular-nums"
+                    required
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+                  <span>End date</span>
+                  <Input
+                    type="date"
+                    value={endDate}
+                    min={startDate || undefined}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="h-8 text-xs tabular-nums"
+                    required
+                  />
+                </label>
+              </div>
+              {validationError ? (
+                <p className="m-0 text-xs font-medium text-danger" role="alert">
+                  {validationError}
+                </p>
+              ) : dayCount !== null ? (
+                <p className="m-0 text-xs text-muted tabular-nums">
+                  {dayCount} day{dayCount === 1 ? "" : "s"} selected · max {MAX_JOURNAL_CALENDAR_DAYS}
+                </p>
+              ) : null}
+            </div>
 
-          {validationError ? (
-            <p className="text-xs font-medium text-danger" role="alert">
-              {validationError}
-            </p>
-          ) : dayCount !== null ? (
-            <p className="text-xs text-muted">
-              {dayCount} day{dayCount === 1 ? "" : "s"} selected (max {MAX_JOURNAL_CALENDAR_DAYS}).
-            </p>
-          ) : null}
-
-          <div className="space-y-1">
-            <span className="text-xs font-medium text-muted">Layout</span>
-            <SegmentedControl
-              aria-label="Calendar layout"
-              value={layout}
-              onChange={(v) => setLayout(v)}
-              options={[
-                { value: "calendar", label: "Calendar (Mon–Sun)" },
-                { value: "grid", label: "Grid" },
-              ]}
-            />
-          </div>
-
-          {layout === "grid" && (
-            <label className="grid gap-1 text-xs font-medium text-muted">
-              <span>Columns (2–7)</span>
-              <Input
-                type="number"
-                min={2}
-                max={7}
-                value={columns}
-                onChange={(e) => setColumns(Math.max(2, Math.min(7, Number.parseInt(e.target.value || "3", 10))))}
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted">Layout</span>
+              <SegmentedControl
+                aria-label="Calendar layout"
+                value={layout}
+                onChange={(v) => setLayout(v)}
+                className="w-full"
+                options={[
+                  { value: "calendar", label: "Calendar (Mon–Sun)" },
+                  { value: "grid", label: "Grid" },
+                ]}
               />
+            </div>
+
+            {layout === "grid" && (
+              <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+                <span>Columns (2–7)</span>
+                <Input
+                  type="number"
+                  min={2}
+                  max={7}
+                  value={columns}
+                  className="h-8 w-24 text-xs tabular-nums"
+                  onChange={(e) => setColumns(Math.max(2, Math.min(7, Number.parseInt(e.target.value || "3", 10))))}
+                />
+              </label>
+            )}
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink">
+              <input
+                type="checkbox"
+                checked={onlyPopulated}
+                onChange={(e) => setOnlyPopulated(e.target.checked)}
+                className="size-3.5 cursor-pointer accent-accent"
+              />
+              <span>Only include journals with content</span>
             </label>
-          )}
+          </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-ink">
-            <input
-              type="checkbox"
-              checked={onlyPopulated}
-              onChange={(e) => setOnlyPopulated(e.target.checked)}
-            />
-            <span>Only include journals with content</span>
-          </label>
-
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex items-center justify-end gap-2 border-t border-line bg-canvas/40 px-4 py-3">
             <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>

@@ -37,11 +37,11 @@ function normalizeHeadingLevel(raw: unknown): ToggleHeadingLevel {
 
 const HEADING_SUMMARY_CLASSES: Readonly<Record<ToggleHeadingLevel, string>> = {
   0: "",
-  1: "[&>[data-type=toggleSummary]]:text-2xl [&>[data-type=toggleSummary]]:font-bold [&>[data-type=toggleSummary]]:leading-tight",
-  2: "[&>[data-type=toggleSummary]]:text-xl [&>[data-type=toggleSummary]]:font-semibold [&>[data-type=toggleSummary]]:leading-snug",
-  3: "[&>[data-type=toggleSummary]]:text-lg [&>[data-type=toggleSummary]]:font-semibold [&>[data-type=toggleSummary]]:leading-snug",
-  4: "[&>[data-type=toggleSummary]]:text-base [&>[data-type=toggleSummary]]:font-semibold",
-  5: "[&>[data-type=toggleSummary]]:text-sm [&>[data-type=toggleSummary]]:font-semibold",
+  1: "[&>[data-type=toggleSummary]]:text-lg [&>[data-type=toggleSummary]]:font-semibold",
+  2: "[&>[data-type=toggleSummary]]:text-base [&>[data-type=toggleSummary]]:font-semibold",
+  3: "[&>[data-type=toggleSummary]]:text-sm [&>[data-type=toggleSummary]]:font-semibold",
+  4: "[&>[data-type=toggleSummary]]:text-sm [&>[data-type=toggleSummary]]:font-medium",
+  5: "[&>[data-type=toggleSummary]]:text-xs [&>[data-type=toggleSummary]]:font-semibold",
   6: "[&>[data-type=toggleSummary]]:text-xs [&>[data-type=toggleSummary]]:font-semibold [&>[data-type=toggleSummary]]:uppercase [&>[data-type=toggleSummary]]:tracking-wide",
 };
 
@@ -62,8 +62,8 @@ function ToggleNodeView({ node, updateAttributes }: NodeViewProps) {
       data-bg-color={bgColor}
       data-text-color={textColor}
       className={cn(
-        "notespace-toggle-block my-1 flex items-start gap-1 rounded-md py-0.5",
-        bgColor && "px-2 py-1",
+        "notespace-toggle-block my-[0.45em] flex items-start gap-[0.3rem]",
+        bgColor && "rounded-md px-2 py-1",
       )}
     >
       <button
@@ -78,9 +78,9 @@ function ToggleNodeView({ node, updateAttributes }: NodeViewProps) {
           updateAttributes({ open: !open });
         }}
         className={cn(
-          "mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted transition-colors hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-          headingLevel === 1 && "mt-1.5",
-          headingLevel === 2 && "mt-1",
+          "mt-[0.1rem] inline-flex size-[1.35rem] shrink-0 items-center justify-center rounded-sm text-muted transition-colors hover:bg-tint hover:text-accent",
+          headingLevel === 1 && "mt-1",
+          headingLevel === 2 && "mt-0.5",
         )}
       >
         <ChevronRight
@@ -141,7 +141,7 @@ export const ToggleContentNode = Node.create({
       "div",
       mergeAttributes(HTMLAttributes, {
         "data-type": "toggleContent",
-        class: "notespace-toggle-content mt-1 pl-2 border-l border-line/70",
+        class: "notespace-toggle-content mt-1",
       }),
       0,
     ];

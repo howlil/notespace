@@ -147,7 +147,7 @@ func Validate(ctx context.Context, q queryContext) error {
 type TransactionHook func(context.Context, *sql.Tx, string) error
 
 func requiresForeignKeysOff(name string) bool {
-	return name == WorkspaceHierarchyMigration
+	return name == WorkspaceHierarchyMigration || name == TagDatabaseParityMigration
 }
 
 func Run(ctx context.Context, db *sql.DB) error {

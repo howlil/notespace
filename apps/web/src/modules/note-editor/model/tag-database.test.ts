@@ -24,6 +24,16 @@ import {
   sortTagCards,
 } from "./tag-database.ts";
 
+import {
+  computeColumnSummary,
+  coercePastedPropertyValue,
+  evaluateFormulaValue,
+  evaluateRollupValue,
+  normalizeTagViewDisplayConfig,
+  parseClipboardGrid,
+  resolveCardPropertyValue,
+} from "./tag-database-computed.ts";
+
 const PROPS: TagProperty[] = [
   {
     id: "p-status",
@@ -62,10 +72,23 @@ const PROPS: TagProperty[] = [
 
 const PROPS_BY_ID = new Map(PROPS.map((p) => [p.id, p]));
 
-test("TAG_PROPERTY_KINDS contains all 10 Heptabase property types", () => {
+test("TAG_PROPERTY_KINDS contains all 12 Heptabase property types", () => {
   assert.deepEqual(
     TAG_PROPERTY_KINDS.map((k) => k.kind),
-    ["text", "number", "select", "multi_select", "date", "checkbox", "url", "phone", "email", "relation"],
+    [
+      "text",
+      "number",
+      "select",
+      "multi_select",
+      "date",
+      "checkbox",
+      "url",
+      "phone",
+      "email",
+      "relation",
+      "rollup",
+      "formula",
+    ],
   );
 });
 
@@ -274,4 +297,217 @@ test("date rules compare calendar days and multi-select rules compare option ids
   assert.deepEqual(operatorsForField("created_at", props).map((op) => op.value), ["is", "lt", "gt"]);
   assert.equal(isCompleteFilterRule({ id: "r", field: "created_at", operator: "is", value: "" }), false);
   assert.equal(isCompleteFilterRule({ id: "r", field: "p-due", operator: "is_empty" }), true);
+});
+
+test("evaluateTagFilter supports membership filters (workspace_id, tag_id, kind)", () => {
+  const card = {
+    id: "c-mem",
+    label: "Paper",
+    kind: "note",
+    workspaceIds: ["ws-1", "ws-2"],
+    tags: [
+      { id: "t-res", name: "research" },
+      { id: "t-ml", name: "ml" },
+    ],
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+  };
+  const emptyVals = new Map<string, unknown>();
+
+  assert.equal(
+    evaluateTagFilter(card, emptyVals, PROPS_BY_ID, {
+      conjunction: "and",
+      rules: [
+        { id: "r1", field: "workspace_id", operator: "is", value: "ws-1" },
+        { id: "r2", field: "tag_id", operator: "is", value: "t-ml" },
+        { id: "r3", field: "kind", operator: "is", value: "note" },
+      ],
+    }),
+    true,
+  );
+  assert.equal(
+    evaluateTagFilter(card, emptyVals, PROPS_BY_ID, {
+      conjunction: "and",
+      rules: [{ id: "r1", field: "workspace_id", operator: "is_not", value: "ws-1" }],
+    }),
+    false,
+  );
+  assert.equal(
+    evaluateTagFilter(
+      { ...card, workspaceIds: [] },
+      emptyVals,
+      PROPS_BY_ID,
+      { conjunction: "and", rules: [{ id: "r1", field: "workspace_id", operator: "is_empty" }] },
+    ),
+    true,
+  );
+  assert.deepEqual(
+    operatorsForField("workspace_id", PROPS_BY_ID).map((o) => o.value),
+    ["is", "is_not", "is_empty", "is_not_empty"],
+  );
+  assert.deepEqual(
+    operatorsForField("kind", PROPS_BY_ID).map((o) => o.value),
+    ["is", "is_not", "is_empty", "is_not_empty"],
+  );
+});
+
+test("normalizeTagViewDisplayConfig applies safe defaults", () => {
+  const empty = normalizeTagViewDisplayConfig(undefined);
+  assert.deepEqual(empty, {
+    columnWidths: {},
+    stickyTitle: true,
+    wrapCells: false,
+    summaries: {},
+    systemColumns: [],
+    visibleCardProperties: [],
+    hideEmptyColumns: false,
+  });
+
+  const populated = normalizeTagViewDisplayConfig({
+    columnWidths: { title: 260, p1: 180 },
+    stickyTitle: false,
+    wrapCells: true,
+    summaries: { title: "count", p1: "sum" },
+    systemColumns: ["workspaces", "tags"],
+    visibleCardProperties: ["p1"],
+    hideEmptyColumns: true,
+  });
+  assert.equal(populated.stickyTitle, false);
+  assert.equal(populated.columnWidths.title, 260);
+  assert.deepEqual(populated.systemColumns, ["workspaces", "tags"]);
+  assert.deepEqual(populated.visibleCardProperties, ["p1"]);
+});
+
+test("computeColumnSummary computes all table footer modes accurately", () => {
+  assert.equal(computeColumnSummary("none", [1, 2, 3]), "");
+  assert.equal(computeColumnSummary("count", [1, null, ""]), "Count 3");
+  assert.equal(computeColumnSummary("empty", [1, null, "", []]), "Empty 3");
+  assert.equal(computeColumnSummary("not_empty", [1, null, "ok"]), "Filled 2");
+  assert.equal(computeColumnSummary("sum", [10, "20.5", null]), "Sum 30.5");
+  assert.equal(computeColumnSummary("avg", [10, 20, 30]), "Avg 20");
+  assert.equal(computeColumnSummary("min", [10, 2, 30]), "Min 2");
+  assert.equal(computeColumnSummary("max", [10, 2, 30]), "Max 30");
+  assert.equal(computeColumnSummary("checked", [true, false, true]), "Checked 2");
+  assert.equal(computeColumnSummary("percent_checked", [true, false, true, false]), "50%");
+});
+
+test("evaluateRollupValue and evaluateFormulaValue compute derived values safely", () => {
+  const relProp: TagProperty = {
+    id: "p-rel",
+    tagId: "t-1",
+    name: "Linked",
+    kind: "relation",
+    options: [],
+    sortOrder: 3,
+    createdAt: "",
+    updatedAt: "",
+  };
+  const rollupSum: TagProperty = {
+    id: "p-rollup-sum",
+    tagId: "t-1",
+    name: "Linked Score Sum",
+    kind: "rollup",
+    options: [],
+    config: { relationPropertyId: "p-rel", targetPropertyId: "p-score", aggregation: "sum" },
+    sortOrder: 4,
+    createdAt: "",
+    updatedAt: "",
+  };
+  const rollupTitles: TagProperty = {
+    id: "p-rollup-titles",
+    tagId: "t-1",
+    name: "Linked Titles",
+    kind: "rollup",
+    options: [],
+    config: { relationPropertyId: "p-rel", targetPropertyId: "title", aggregation: "show_original" },
+    sortOrder: 5,
+    createdAt: "",
+    updatedAt: "",
+  };
+  const formulaProp: TagProperty = {
+    id: "p-formula",
+    tagId: "t-1",
+    name: "Weighted",
+    kind: "formula",
+    options: [],
+    config: { expression: 'if(prop("Score") >= 50, round(prop("Score") * 1.5, 1), 0)' },
+    sortOrder: 6,
+    createdAt: "",
+    updatedAt: "",
+  };
+  const cyclicA: TagProperty = {
+    id: "p-cyc-a",
+    tagId: "t-1",
+    name: "CycA",
+    kind: "formula",
+    options: [],
+    config: { expression: 'prop("CycB") + 1' },
+    sortOrder: 7,
+    createdAt: "",
+    updatedAt: "",
+  };
+  const cyclicB: TagProperty = {
+    id: "p-cyc-b",
+    tagId: "t-1",
+    name: "CycB",
+    kind: "formula",
+    options: [],
+    config: { expression: 'prop("CycA") + 1' },
+    sortOrder: 8,
+    createdAt: "",
+    updatedAt: "",
+  };
+
+  const allProps = [...PROPS, relProp, rollupSum, rollupTitles, formulaProp, cyclicA, cyclicB];
+  const allPropsById = new Map(allProps.map((p) => [p.id, p]));
+  const valuesByCard = new Map<string, Map<string, unknown>>([
+    ["c1", new Map<string, unknown>([["p-score", 60], ["p-rel", ["c2", "c3"]]])],
+    ["c2", new Map<string, unknown>([["p-score", 15]])],
+    ["c3", new Map<string, unknown>([["p-score", 25]])],
+  ]);
+  const titles = new Map<string, string>([
+    ["c1", "Root"],
+    ["c2", "Child A"],
+    ["c3", "Child B"],
+  ]);
+
+  const card1 = { id: "c1", label: "Root", createdAt: "", updatedAt: "" };
+  const c1Vals = valuesByCard.get("c1")!;
+
+  assert.equal(evaluateRollupValue(rollupSum, c1Vals, valuesByCard, allPropsById, titles), 40);
+  assert.equal(evaluateRollupValue(rollupTitles, c1Vals, valuesByCard, allPropsById, titles), "Child A, Child B");
+  assert.equal(resolveCardPropertyValue(card1, formulaProp, allProps, valuesByCard, titles), 90);
+  assert.equal(resolveCardPropertyValue(card1, cyclicA, allProps, valuesByCard, titles), "#CYCLE");
+
+  assert.equal(
+    evaluateFormulaValue('concat(title, " (", len(title), ")")', {
+      card: card1,
+      properties: allProps,
+      cardTitleById: titles,
+      resolvePropValue: (dep) => resolveCardPropertyValue(card1, dep, allProps, valuesByCard, titles),
+    }),
+    "Root (4)",
+  );
+
+  assert.equal(
+    evaluateFormulaValue("1 + (2 *", {
+      card: card1,
+      properties: allProps,
+      cardTitleById: titles,
+      resolvePropValue: (dep) => resolveCardPropertyValue(card1, dep, allProps, valuesByCard, titles),
+    }),
+    "#ERR",
+  );
+});
+
+test("parseClipboardGrid and coercePastedPropertyValue handle TSV paste", () => {
+  assert.deepEqual(parseClipboardGrid("Alpha\t10\ttrue\r\nBeta\t20\tno\n"), [
+    ["Alpha", "10", "true"],
+    ["Beta", "20", "no"],
+  ]);
+  assert.equal(coercePastedPropertyValue(PROPS[0], "Done"), "done");
+  assert.equal(coercePastedPropertyValue(PROPS[1], "42.5"), 42.5);
+  assert.equal(coercePastedPropertyValue(PROPS[2], "yes"), true);
+  assert.equal(coercePastedPropertyValue(PROPS[2], "false"), false);
+  assert.deepEqual(coercePastedPropertyValue(MULTI, "AI, UX"), ["ai", "ux"]);
 });

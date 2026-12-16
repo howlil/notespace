@@ -324,11 +324,12 @@ export function JournalPage({
   }, [calendarMonth]);
 
   const dateControls = (
-    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+    <div className="flex min-w-0 flex-1 items-center gap-2">
       <Button
         type="button"
         size="xs"
-        variant={selectedDate === today ? "primary" : "secondary"}
+        variant={selectedDate === today ? "ghost" : "secondary"}
+        className={selectedDate === today ? "shrink-0 text-accent" : "shrink-0"}
         onClick={() => {
           setSelectedDate(today);
           setCalendarMonth(parseLocalDate(today));
@@ -337,11 +338,12 @@ export function JournalPage({
         Today
       </Button>
 
-      <div className="flex items-center gap-0.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1">
         <IconButton
           type="button"
           size="xs"
           variant="ghost"
+          className="shrink-0"
           aria-label="Previous week"
           title="Previous week"
           onClick={() => setSelectedDate((prev) => stepLocalDate(prev, -7))}
@@ -349,7 +351,7 @@ export function JournalPage({
           <ChevronLeft size={13} aria-hidden="true" />
         </IconButton>
 
-        <div className="flex items-center gap-0.5" role="group" aria-label="Week strip">
+        <div className="grid min-w-0 flex-1 grid-cols-7 gap-1" role="group" aria-label="Week strip">
           {weekDays.map((day) => {
             const entry = entryByDate.get(day.iso);
             const hasContent = Boolean(entry && !entry.isEmpty);
@@ -359,9 +361,10 @@ export function JournalPage({
               <button
                 key={day.iso}
                 type="button"
+                title={formatLongDate(day.iso)}
                 onClick={() => setSelectedDate(day.iso)}
                 className={cn(
-                  "relative flex h-6 min-w-[38px] flex-col items-center justify-center rounded-md px-1.5 text-2xs transition-colors",
+                  "relative flex h-7 min-w-0 items-center justify-center rounded-md px-1.5 text-xs transition-colors",
                   isSelected
                     ? "bg-button text-button-text font-semibold"
                     : isToday
@@ -369,11 +372,11 @@ export function JournalPage({
                       : "text-muted hover:bg-tint hover:text-ink",
                 )}
               >
-                <span className="leading-none">{day.shortDay} {day.dayNum}</span>
+                <span className="truncate leading-none">{day.shortDay} {day.dayNum}</span>
                 {hasContent && (
                   <span
                     className={cn(
-                      "mt-0.5 size-1 rounded-full",
+                      "pointer-events-none absolute bottom-0.5 left-1/2 size-1 -translate-x-1/2 rounded-full",
                       isSelected ? "bg-button-text" : "bg-accent",
                     )}
                     aria-hidden="true"
@@ -388,6 +391,7 @@ export function JournalPage({
           type="button"
           size="xs"
           variant="ghost"
+          className="shrink-0"
           aria-label="Next week"
           title="Next week"
           onClick={() => setSelectedDate((prev) => stepLocalDate(prev, 7))}
@@ -401,6 +405,7 @@ export function JournalPage({
         type="button"
         size="xs"
         variant="ghost"
+        className="shrink-0"
         active={calendarOpen}
         aria-label="Open month calendar"
         title="Month calendar"
@@ -416,7 +421,7 @@ export function JournalPage({
         width={244}
         height={240}
         preferredAxis="vertical"
-        horizontalAlignment="start"
+        horizontalAlignment="end"
         aria-label="Month calendar"
         className="p-2"
       >
@@ -503,8 +508,42 @@ export function JournalPage({
 
   const showingActiveNote = status === "ready" && Boolean(activeNote);
 
+  const dueTodosPanel = todosOpen && dayTodos.length > 0 ? (
+    <div className="mx-auto mt-3 w-full max-w-[740px] px-6">
+      <div className="rounded-lg border border-line bg-canvas p-3">
+        <div className="mb-2 text-xs font-semibold text-ink">
+          Due on {formatLongDate(selectedDate)}
+        </div>
+        <div className="space-y-1.5">
+          {dayTodos.map((todo) => (
+            <div key={`${todo.noteId}-${todo.blockId ?? todo.taskIndex}`} className="flex items-start justify-between gap-2 text-xs">
+              <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={todo.checked}
+                  onChange={() => void handleToggleDueTodo(todo)}
+                  className="mt-0.5 cursor-pointer accent-accent"
+                />
+                <span className={cn("min-w-0 flex-1", todo.checked && "line-through text-muted")}>
+                  {todo.text}
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => void navigate({ to: "/cards/$noteId", params: { noteId: todo.noteId } })}
+                className="max-w-[180px] shrink-0 truncate text-2xs text-accent hover:underline"
+              >
+                {todo.noteLabel}
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <div className="flex min-h-full w-full flex-col bg-surface">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface">
       {!showingActiveNote && (
         <header
           className="sticky top-0 z-[var(--z-sticky)] flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-3 max-[760px]:pl-11"
@@ -513,7 +552,7 @@ export function JournalPage({
             paddingRight: "calc(12px + var(--desktop-top-right-inset, 0px))",
           }}
         >
-          <div className="flex min-w-0 items-center gap-1 text-sm text-muted">
+          <div className="flex min-w-0 flex-1 items-center gap-1 text-sm text-muted">
             <TabHistoryControls />
             <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
             {dateControls}
@@ -522,39 +561,7 @@ export function JournalPage({
         </header>
       )}
 
-      {todosOpen && dayTodos.length > 0 && (
-        <div className="mx-auto mt-3 w-full max-w-[740px] px-6">
-          <div className="rounded-lg border border-line bg-canvas p-3">
-            <div className="mb-2 text-xs font-semibold text-ink">
-              Due on {formatLongDate(selectedDate)}
-            </div>
-            <div className="space-y-1.5">
-              {dayTodos.map((todo) => (
-                <div key={`${todo.noteId}-${todo.blockId ?? todo.taskIndex}`} className="flex items-start justify-between gap-2 text-xs">
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={todo.checked}
-                      onChange={() => void handleToggleDueTodo(todo)}
-                      className="mt-0.5 cursor-pointer"
-                    />
-                    <span className={cn("min-w-0 flex-1", todo.checked && "line-through text-muted")}>
-                      {todo.text}
-                    </span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void navigate({ to: "/cards/$noteId", params: { noteId: todo.noteId } })}
-                    className="shrink-0 text-2xs text-accent hover:underline"
-                  >
-                    {todo.noteLabel}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      {!showingActiveNote && dueTodosPanel}
 
       <AsyncStateView
         status={status}
@@ -569,51 +576,52 @@ export function JournalPage({
         onRetry={() => void refreshOverview()}
       >
         {activeNote ? (
-          <div className="flex flex-1 flex-col">
-            <div className="mx-auto w-full max-w-[740px] px-6 pt-4">
-              <div className="text-xs font-semibold text-danger">{formatWeekday(selectedDate)}</div>
-            </div>
-            <CardDetailView
-              initialNote={activeNote}
-              historyControls={<TabHistoryControls />}
-              headerTitleSlot={dateControls}
-              headerExtraRight={dueTodosBadge}
-              onOpenInSideCards={(id) => openNoteInSideCards(id, { focusDock: true })}
-              onTrashCard={undefined}
-              onPlaceOnWorkspace={(target) => setPlacingNote(target)}
-              onOpenRelatedCard={(relatedNoteId) => {
-                void navigate({ to: "/cards/$noteId", params: { noteId: relatedNoteId } });
-              }}
-              onNavigateToWorkspace={(workspaceId, noteId) => {
-                void navigate({
-                  to: "/workspaces/$workspaceId",
-                  params: { workspaceId },
-                  search: { noteId },
-                });
-              }}
-            />
-          </div>
+          <CardDetailView
+            initialNote={activeNote}
+            historyControls={<TabHistoryControls />}
+            headerTitleSlot={dateControls}
+            headerExtraRight={dueTodosBadge}
+            belowHeaderSlot={dueTodosPanel}
+            titleEyebrow={
+              <div className="mb-1 text-xs font-semibold text-muted">{formatWeekday(selectedDate)}</div>
+            }
+            onOpenInSideCards={(id) => openNoteInSideCards(id, { focusDock: true })}
+            onTrashCard={undefined}
+            onPlaceOnWorkspace={(target) => setPlacingNote(target)}
+            onOpenRelatedCard={(relatedNoteId) => {
+              void navigate({ to: "/cards/$noteId", params: { noteId: relatedNoteId } });
+            }}
+            onNavigateToWorkspace={(workspaceId, noteId) => {
+              void navigate({
+                to: "/workspaces/$workspaceId",
+                params: { workspaceId },
+                search: { noteId },
+              });
+            }}
+          />
         ) : (
-          <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col px-6 pt-8 pb-16">
-            <div className="mb-1 text-xs font-semibold text-danger">{formatWeekday(selectedDate)}</div>
-            <h1 className="m-0 mb-4 text-title leading-tight font-semibold tracking-tight text-ink">
-              {formatLongDate(selectedDate)}
-            </h1>
-            <div className="flex flex-1 flex-col text-sm leading-relaxed">
-              <MarkdownNoteEditor
-                noteId={`journal-draft-${selectedDate}`}
-                workspaceId=""
-                document={draftDoc}
-                minHeight={360}
-                fillContainer
-                autoFocus
-                placeholder={`Write your journal for ${formatLongDate(selectedDate)}…`}
-                onDocumentChange={handleLazyJournalChange}
-                readDocument={() => latestDraftRef.current}
-                onResize={() => undefined}
-                onError={(msg) => showToast({ kind: "error", message: msg })}
-                onEscape={() => undefined}
-              />
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col px-6 pt-8 pb-16">
+              <div className="mb-1 text-xs font-semibold text-muted">{formatWeekday(selectedDate)}</div>
+              <h1 className="m-0 mb-4 text-title leading-tight font-semibold tracking-tight text-ink">
+                {formatLongDate(selectedDate)}
+              </h1>
+              <div className="flex flex-1 flex-col text-sm leading-relaxed">
+                <MarkdownNoteEditor
+                  noteId={`journal-draft-${selectedDate}`}
+                  workspaceId=""
+                  document={draftDoc}
+                  minHeight={360}
+                  fillContainer
+                  autoFocus
+                  placeholder={`Write your journal for ${formatLongDate(selectedDate)}…`}
+                  onDocumentChange={handleLazyJournalChange}
+                  readDocument={() => latestDraftRef.current}
+                  onResize={() => undefined}
+                  onError={(msg) => showToast({ kind: "error", message: msg })}
+                  onEscape={() => undefined}
+                />
+              </div>
             </div>
           </div>
         )}

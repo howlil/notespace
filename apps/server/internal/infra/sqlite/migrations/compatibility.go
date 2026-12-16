@@ -27,6 +27,9 @@ const (
 	BlockDocumentV2Migration = "0045_block_document_v2.sql"
 	// TagHierarchyAndViewOrderMigration adds tags.parent_id and tag_views.card_order_json.
 	TagHierarchyAndViewOrderMigration = "0046_tag_hierarchy_and_view_order.sql"
+	// TagDatabaseParityMigration adds Gallery/List views, display_config_json,
+	// Rollup/Formula property kinds/config_json, and tags.default_template_id.
+	TagDatabaseParityMigration = "0049_tag_database_parity.sql"
 )
 
 // These exact 0025 variants were already applied by local Notespace builds.

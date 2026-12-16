@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from "react";
-import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileText, Film, Music, Upload } from "lucide-react";
+import { ExternalLink, File, FileText, Film, Globe, Music, Trash2, Upload } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useRouter } from "@tanstack/react-router";
 import { emptyNoteDocument } from "../../entities/note";
@@ -85,382 +85,356 @@ function isSameOriginUrl(url: string): boolean {
   }
 }
 
-const PDF_COVER_CACHE_MAX = 60;
-const pdfCoverCache = new Map<string, string>();
-const pdfCoverPagesCache = new Map<string, number>();
+const PDF_DOC_CACHE_MAX = 8;
+type CachedPdfEntry = {
+  promise: Promise<PDFDocumentProxy>;
+  destroy: () => Promise<void>;
+};
+const pdfDocCache = new Map<string, CachedPdfEntry>();
+const pdfAspectRatioCache = new Map<string, number>();
 
-function getCachedPdfCover(url: string): { dataUrl: string; numPages: number } | null {
-  const dataUrl = pdfCoverCache.get(url);
-  if (!dataUrl) return null;
-  pdfCoverCache.delete(url);
-  pdfCoverCache.set(url, dataUrl);
-  return { dataUrl, numPages: pdfCoverPagesCache.get(url) ?? 0 };
-}
+async function loadCachedPdfDocument(baseSrc: string): Promise<PDFDocumentProxy> {
+  const existing = pdfDocCache.get(baseSrc);
+  if (existing) {
+    pdfDocCache.delete(baseSrc);
+    pdfDocCache.set(baseSrc, existing);
+    return existing.promise;
+  }
 
-function setCachedPdfCover(url: string, dataUrl: string, numPages: number): void {
-  if (!url || !dataUrl) return;
-  if (pdfCoverCache.has(url)) {
-    pdfCoverCache.delete(url);
-  } else if (pdfCoverCache.size >= PDF_COVER_CACHE_MAX) {
-    const oldest = pdfCoverCache.keys().next().value;
-    if (oldest !== undefined) {
-      pdfCoverCache.delete(oldest);
-      pdfCoverPagesCache.delete(oldest);
+  let loadingTask: ReturnType<typeof import("pdfjs-dist")["getDocument"]> | null = null;
+  const promise = (async () => {
+    const [{ default: workerUrl }, pdfjs] = await Promise.all([
+      import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
+      import("pdfjs-dist"),
+    ]);
+    pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+    loadingTask = pdfjs.getDocument({ url: baseSrc, withCredentials: isSameOriginUrl(baseSrc) });
+    return loadingTask.promise;
+  })();
+
+  const entry: CachedPdfEntry = {
+    promise,
+    destroy: async () => {
+      if (loadingTask) await loadingTask.destroy();
+    },
+  };
+
+  if (pdfDocCache.size >= PDF_DOC_CACHE_MAX) {
+    const oldestKey = pdfDocCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = pdfDocCache.get(oldestKey);
+      pdfDocCache.delete(oldestKey);
+      void oldest?.destroy().catch(() => undefined);
     }
   }
-  pdfCoverCache.set(url, dataUrl);
-  pdfCoverPagesCache.set(url, numPages);
+  pdfDocCache.set(baseSrc, entry);
+
+  try {
+    return await promise;
+  } catch (err) {
+    if (pdfDocCache.get(baseSrc) === entry) {
+      pdfDocCache.delete(baseSrc);
+    }
+    throw err;
+  }
 }
 
-function PdfCoverTile({
-  item,
-  baseSrc,
-  pdfSrc,
-  onOpenReader,
+function PdfContinuousPage({
+  pdfDoc,
+  pageNumber,
+  scrollRoot,
+  defaultAspectRatio,
+  eager,
+  onVisible,
+  onAspectRatio,
 }: {
-  item: NoteMediaItem;
-  baseSrc: string;
-  pdfSrc: string;
-  onOpenReader: () => void;
+  pdfDoc: PDFDocumentProxy;
+  pageNumber: number;
+  scrollRoot: HTMLDivElement | null;
+  defaultAspectRatio: number;
+  eager: boolean;
+  onVisible: (pageNumber: number, ratio: number) => void;
+  onAspectRatio?: (ratio: number) => void;
 }) {
-  const thumbRef = useRef<HTMLDivElement | null>(null);
+  const slotRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [tileState, setTileState] = useState<{
-    src: string;
-    dataUrl: string | null;
-    numPages: number;
-    status: "loading" | "ready" | "error";
-  }>(() => {
-    const hit = getCachedPdfCover(baseSrc);
-    return hit
-      ? { src: baseSrc, dataUrl: hit.dataUrl, numPages: hit.numPages, status: "ready" }
-      : { src: baseSrc, dataUrl: null, numPages: 0, status: "loading" };
-  });
+  const [inBuffer, setInBuffer] = useState(eager);
+  const [rendered, setRendered] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
 
   useEffect(() => {
-    const hit = getCachedPdfCover(baseSrc);
-    if (hit) {
-      setTileState((prev) => (
-        prev.src === baseSrc && prev.status === "ready" && prev.dataUrl === hit.dataUrl
-          ? prev
-          : { src: baseSrc, dataUrl: hit.dataUrl, numPages: hit.numPages, status: "ready" }
-      ));
+    setAspectRatio((prev) => (prev === defaultAspectRatio ? prev : defaultAspectRatio));
+  }, [defaultAspectRatio]);
+
+  useEffect(() => {
+    const el = slotRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setInBuffer(true);
       return undefined;
     }
 
+    const bufferObserver = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setInBuffer(entry.isIntersecting);
+      },
+      { root: scrollRoot, rootMargin: "600px 0px", threshold: 0 },
+    );
+    bufferObserver.observe(el);
+
+    const visibleObserver = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        onVisible(pageNumber, entry.isIntersecting ? entry.intersectionRatio : 0);
+      },
+      { root: scrollRoot, threshold: [0, 0.25, 0.5, 0.75, 1] },
+    );
+    visibleObserver.observe(el);
+
+    return () => {
+      bufferObserver.disconnect();
+      visibleObserver.disconnect();
+    };
+  }, [onVisible, pageNumber, scrollRoot]);
+
+  useEffect(() => {
+    if (!inBuffer) {
+      setRendered(false);
+      return undefined;
+    }
     let cancelled = false;
-    let loadingTask: ReturnType<typeof import("pdfjs-dist")["getDocument"]> | null = null;
     let renderTask: RenderTask | null = null;
-    setTileState({ src: baseSrc, dataUrl: null, numPages: 0, status: "loading" });
 
     void (async () => {
       try {
-        const [{ default: workerUrl }, pdfjs] = await Promise.all([
-          import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-          import("pdfjs-dist"),
-        ]);
-        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+        const pdfPage = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
-        loadingTask = pdfjs.getDocument({ url: baseSrc, withCredentials: isSameOriginUrl(baseSrc) });
-        const doc = await loadingTask.promise;
-        if (cancelled) {
-          await loadingTask.destroy();
-          return;
-        }
-        const totalPages = doc.numPages;
-        setTileState((prev) => (prev.src === baseSrc ? { ...prev, numPages: totalPages } : prev));
-        const pdfPage = await doc.getPage(1);
-        if (cancelled) {
-          await loadingTask.destroy();
-          return;
-        }
-        const canvas = canvasRef.current;
-        if (!canvas || cancelled) {
-          await loadingTask.destroy();
-          return;
-        }
-        const containerWidth = thumbRef.current?.clientWidth || 280;
-        const targetWidth = Math.max(180, Math.min(360, containerWidth));
         const baseViewport = pdfPage.getViewport({ scale: 1 });
-        const scale = baseViewport.width > 0 ? targetWidth / baseViewport.width : 1;
-        const viewport = pdfPage.getViewport({ scale: Math.max(0.25, Math.min(2, scale)) });
-        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-        canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-        canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        renderTask = pdfPage.render({
-          canvas,
-          viewport,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        });
+        if (baseViewport.width > 0 && baseViewport.height > 0) {
+          const ratio = baseViewport.height / baseViewport.width;
+          setAspectRatio(ratio);
+          if (pageNumber === 1) onAspectRatio?.(ratio);
+        }
+
+        const canvas = canvasRef.current;
+        if (!canvas || cancelled) return;
+
+        // Render at high effective pixel width (1200–1800px) so text stays razor-sharp even on 1x monitors & zoomed canvases.
+        const slotWidth = slotRef.current?.clientWidth || 420;
+        const dpr = typeof window !== "undefined" ? Math.max(2.25, Math.min(window.devicePixelRatio || 1, 2.5) * 1.5) : 2.25;
+        const targetBitmapWidth = Math.max(1200, Math.min(1800, Math.round(slotWidth * dpr)));
+        const renderScale = baseViewport.width > 0 ? targetBitmapWidth / baseViewport.width : 2;
+        const clampedScale = Math.max(1, Math.min(3.5, renderScale));
+        const viewport = pdfPage.getViewport({ scale: clampedScale });
+
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+
+        renderTask = pdfPage.render({ canvas, viewport });
         await renderTask.promise;
-        let dataUrl: string | null = null;
-        try {
-          dataUrl = canvas.toDataURL("image/png");
-        } catch {
-          dataUrl = null;
-        }
-        if (dataUrl) {
-          setCachedPdfCover(baseSrc, dataUrl, totalPages);
-        }
         if (!cancelled) {
-          setTileState({ src: baseSrc, dataUrl, numPages: totalPages, status: "ready" });
+          setRendered(true);
         }
-        await loadingTask.destroy();
-        loadingTask = null;
       } catch {
-        if (!cancelled) {
-          setTileState({ src: baseSrc, dataUrl: null, numPages: 0, status: "error" });
-        }
+        // Ignore cancelled renders or transient page errors
       }
     })();
 
     return () => {
       cancelled = true;
       if (renderTask) renderTask.cancel();
-      if (loadingTask) void loadingTask.destroy();
     };
-  }, [baseSrc]);
-
-  const { dataUrl, numPages, status } = tileState;
+  }, [inBuffer, onAspectRatio, pageNumber, pdfDoc]);
 
   return (
     <div
-      className="my-2 overflow-hidden rounded-lg border border-line bg-surface"
-      data-pdf-cover-tile=""
-      onDoubleClick={(event) => {
-        event.stopPropagation();
-        onOpenReader();
-      }}
+      ref={slotRef}
+      data-pdf-page={pageNumber}
+      className="relative w-full shrink-0 bg-surface"
+      style={{ aspectRatio: `${1 / Math.max(0.25, aspectRatio)}` }}
     >
-      <button
-        type="button"
-        aria-label={`Read ${item.label} in Side Panel`}
-        title="Read in Side Panel"
-        onPointerDown={stopCanvasPropagation}
-        onDoubleClick={stopCanvasPropagation}
-        onClick={(event) => {
-          event.stopPropagation();
-          onOpenReader();
-        }}
-        className="pointer-events-auto group relative block h-[168px] max-h-[168px] w-full cursor-pointer overflow-hidden border-b border-line/70 bg-canvas text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
-      >
-        <div
-          ref={thumbRef}
-          className="flex h-full w-full items-start justify-center overflow-hidden"
-        >
-          {dataUrl ? (
-            <img
-              src={dataUrl}
-              alt=""
-              draggable={false}
-              className={status === "ready" ? "block h-auto w-full bg-surface" : "hidden"}
-            />
-          ) : (
-            <canvas
-              ref={canvasRef}
-              className={status === "ready" ? "block h-auto w-full bg-surface" : "hidden"}
-            />
-          )}
-        </div>
-        {status !== "ready" && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-muted">
-            <FileText className="size-6 opacity-55" aria-hidden="true" />
-            <span className="text-xs">
-              {status === "error" ? "PDF preview unavailable" : "Loading preview…"}
-            </span>
-          </div>
-        )}
-        {numPages > 0 && (
-          <span className="pointer-events-none absolute right-2 bottom-2 rounded-full border border-line/80 bg-surface/90 px-2 py-0.5 text-2xs font-medium tabular-nums text-muted">
-            PDF · {numPages} {numPages === 1 ? "page" : "pages"}
-          </span>
-        )}
-      </button>
-
-      <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <FileText className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
-          <span className="truncate text-xs font-medium text-ink" title={item.label}>
-            {item.label}
-          </span>
-          {item.page !== undefined && (
-            <span className="shrink-0 font-mono text-2xs text-muted">
-              p. {item.page}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="primary"
-            size="xs"
-            aria-label="Read PDF in Side Panel"
-            title="Read in Side Panel (or double-click card)"
-            className="pointer-events-auto"
-            onPointerDown={stopCanvasPropagation}
-            onDoubleClick={stopCanvasPropagation}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenReader();
-            }}
-          >
-            <BookOpen className="size-3" aria-hidden="true" />
-            <span>Read</span>
-          </Button>
-          <a
-            href={pdfSrc}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Open ${item.label} in new tab`}
-            title="Open PDF in new tab"
-            onPointerDown={stopCanvasPropagation}
-            onDoubleClick={stopCanvasPropagation}
-            onClick={stopCanvasPropagation}
-            className="pointer-events-auto inline-flex size-6 items-center justify-center rounded-md text-muted/70 transition-colors hover:bg-tint hover:text-ink"
-          >
-            <ExternalLink className="size-3" aria-hidden="true" />
-          </a>
-        </div>
-      </div>
+      {inBuffer ? (
+        <canvas
+          ref={canvasRef}
+          className="block h-full w-full bg-surface transition-opacity duration-150"
+          style={{ opacity: rendered ? 1 : 0 }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function InlinePdfPreview({ src, initialPage }: { src: string; initialPage: number }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pdfjsRef = useRef<typeof import("pdfjs-dist") | null>(null);
+export function PdfCleanPreview({
+  item,
+  baseSrc,
+  pdfSrc,
+  initialPage,
+  fullBleed = false,
+  maxHeight,
+}: {
+  item: NoteMediaItem;
+  baseSrc: string;
+  pdfSrc: string;
+  initialPage: number;
+  fullBleed?: boolean;
+  maxHeight?: number;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
-  const [page, setPage] = useState(() => Math.max(1, initialPage));
-  const [containerWidth, setContainerWidth] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [defaultAspectRatio, setDefaultAspectRatio] = useState(() => pdfAspectRatioCache.get(baseSrc) ?? 1.414);
+  const [activePage, setActivePage] = useState(() => Math.max(1, initialPage));
+  const [scrolling, setScrolling] = useState(false);
+  const visibleRatiosRef = useRef<Map<number, number>>(new Map());
+  const scrollTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const update = () => setContainerWidth(Math.max(200, el.clientWidth - 16));
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
+  const assignScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el;
+    setScrollRoot(el);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
-    let loadingTask: ReturnType<typeof import("pdfjs-dist")["getDocument"]> | null = null;
-    setLoading(true);
-    setError(null);
+    setStatus("loading");
     setPdfDoc(null);
     setNumPages(0);
+    visibleRatiosRef.current.clear();
 
-    void (async () => {
-      try {
-        const [{ default: workerUrl }, pdfjs] = await Promise.all([
-          import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-          import("pdfjs-dist"),
-        ]);
-        pdfjsRef.current = pdfjs;
-        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+    void loadCachedPdfDocument(baseSrc)
+      .then((doc) => {
         if (cancelled) return;
-        loadingTask = pdfjs.getDocument({ url: src, withCredentials: isSameOriginUrl(src) });
-        const doc = await loadingTask.promise;
-        if (cancelled) {
-          await loadingTask.destroy();
-          return;
-        }
         setPdfDoc(doc);
         setNumPages(doc.numPages);
-        setLoading(false);
-      } catch (err) {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not render PDF preview.");
-        setLoading(false);
-      }
-    })();
+        setActivePage(Math.min(Math.max(1, initialPage), Math.max(1, doc.numPages)));
+        setStatus("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("error");
+      });
 
     return () => {
       cancelled = true;
-      if (loadingTask) void loadingTask.destroy();
     };
-  }, [src]);
+  }, [baseSrc, initialPage]);
 
   useEffect(() => {
-    if (!pdfDoc || numPages <= 0 || containerWidth <= 0) return;
-    let cancelled = false;
-    let renderTask: RenderTask | null = null;
-    const clampedPage = Math.min(Math.max(1, page), numPages);
+    if (status !== "ready" || initialPage <= 1 || !scrollRef.current) return;
+    const target = scrollRef.current.querySelector<HTMLElement>(`[data-pdf-page="${initialPage}"]`);
+    if (target) {
+      scrollRef.current.scrollTop = target.offsetTop;
+    }
+  }, [initialPage, status]);
 
-    void (async () => {
-      try {
-        const pdfPage = await pdfDoc.getPage(clampedPage);
-        if (cancelled) return;
-        const baseViewport = pdfPage.getViewport({ scale: 1 });
-        const scale = baseViewport.width > 0 ? containerWidth / baseViewport.width : 1;
-        const viewport = pdfPage.getViewport({ scale: Math.max(0.25, scale) });
-        const canvas = canvasRef.current;
-        if (!canvas || cancelled) return;
-        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-        canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-        canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-        renderTask = pdfPage.render({
-          canvas,
-          viewport,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        });
-        await renderTask.promise;
-      } catch {
-        // Ignore cancelled renders.
+  useEffect(() => () => {
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+  }, []);
+
+  const handlePageVisible = useCallback((pageNumber: number, ratio: number) => {
+    const map = visibleRatiosRef.current;
+    if (ratio <= 0) map.delete(pageNumber);
+    else map.set(pageNumber, ratio);
+
+    let bestPage = pageNumber;
+    let bestRatio = -1;
+    for (const [p, r] of map.entries()) {
+      if (r > bestRatio || (r === bestRatio && p < bestPage)) {
+        bestRatio = r;
+        bestPage = p;
       }
-    })();
+    }
+    if (bestRatio > 0) setActivePage(bestPage);
+  }, []);
 
-    return () => {
-      cancelled = true;
-      if (renderTask) renderTask.cancel();
-    };
-  }, [containerWidth, numPages, page, pdfDoc]);
+  const handleFirstPageAspectRatio = useCallback((ratio: number) => {
+    pdfAspectRatioCache.set(baseSrc, ratio);
+    setDefaultAspectRatio(ratio);
+  }, [baseSrc]);
+
+  const handleScroll = useCallback(() => {
+    setScrolling(true);
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = window.setTimeout(() => {
+      setScrolling(false);
+    }, 1100);
+  }, []);
+
+  const pageNumbers = useMemo(
+    () => Array.from({ length: numPages }, (_, idx) => idx + 1),
+    [numPages],
+  );
+
+  const containerStyle = fullBleed
+    ? { height: maxHeight ? `${maxHeight}px` : "100%" }
+    : { maxHeight: `${maxHeight ?? 540}px` };
 
   return (
-    <div ref={containerRef} className="border-t border-line bg-canvas p-2">
-      {numPages > 1 && (
-        <div className="mb-2 flex items-center justify-between text-xs text-muted">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={page <= 1}
-            aria-label="Previous PDF page"
-            onClick={(event) => {
-              event.stopPropagation();
-              setPage((p) => Math.max(1, p - 1));
-            }}
-          >
-            <ChevronLeft className="size-3.5" aria-hidden="true" />
-          </Button>
-          <span className="tabular-nums">Page {Math.min(page, numPages)} / {numPages}</span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={page >= numPages}
-            aria-label="Next PDF page"
-            onClick={(event) => {
-              event.stopPropagation();
-              setPage((p) => Math.min(numPages, p + 1));
-            }}
-          >
-            <ChevronRight className="size-3.5" aria-hidden="true" />
-          </Button>
+    <div
+      className={
+        fullBleed
+          ? "group/pdf relative h-full w-full overflow-hidden bg-canvas/40"
+          : "group/pdf relative my-1.5 overflow-hidden rounded-md border border-line/70 bg-canvas/40 first:mt-0 last:mb-0"
+      }
+      data-pdf-preview=""
+      aria-label={item.label}
+    >
+      {status === "ready" && pdfDoc && numPages > 0 ? (
+        <div
+          ref={assignScrollRef}
+          onScroll={handleScroll}
+          className="no-scrollbar flex h-full w-full flex-col gap-1.5 overflow-y-auto overscroll-contain bg-canvas/60"
+          style={containerStyle}
+        >
+          {pageNumbers.map((pageNumber) => (
+            <PdfContinuousPage
+              key={`${baseSrc}#${pageNumber}`}
+              pdfDoc={pdfDoc}
+              pageNumber={pageNumber}
+              scrollRoot={scrollRoot}
+              defaultAspectRatio={defaultAspectRatio}
+              eager={Math.abs(pageNumber - Math.max(1, initialPage)) <= 1}
+              onVisible={handlePageVisible}
+              onAspectRatio={pageNumber === 1 ? handleFirstPageAspectRatio : undefined}
+            />
+          ))}
+        </div>
+      ) : (
+        <div
+          className="flex min-h-[180px] flex-col items-center justify-center gap-1.5 bg-canvas/50 px-4 py-8 text-muted"
+          style={fullBleed && maxHeight ? { height: `${maxHeight}px` } : undefined}
+        >
+          <FileText className="size-5 opacity-55" aria-hidden="true" />
+          <span className="text-xs">
+            {status === "error" ? "PDF preview unavailable" : "Loading PDF…"}
+          </span>
+          {status === "error" && (
+            <a
+              href={pdfSrc}
+              target="_blank"
+              rel="noopener noreferrer"
+              onPointerDown={stopCanvasPropagation}
+              onClick={stopCanvasPropagation}
+              className="pointer-events-auto mt-1 text-xs font-medium text-accent underline-offset-2 hover:underline"
+            >
+              Open PDF
+            </a>
+          )}
         </div>
       )}
-      {loading && <div className="py-6 text-center text-xs text-muted">Loading PDF…</div>}
-      {error && <div className="py-4 text-center text-xs text-danger">{error}</div>}
-      <div className="max-h-[420px] overflow-auto no-scrollbar">
-        <canvas ref={canvasRef} className="mx-auto block rounded bg-surface" />
-      </div>
+      {numPages > 1 && status === "ready" && (
+        <div
+          className={
+            scrolling
+              ? "pointer-events-none absolute right-2 bottom-2 rounded-full border border-line/70 bg-surface/90 px-2 py-0.5 font-mono text-2xs tabular-nums text-muted opacity-100 transition-opacity duration-150"
+              : "pointer-events-none absolute right-2 bottom-2 rounded-full border border-line/70 bg-surface/90 px-2 py-0.5 font-mono text-2xs tabular-nums text-muted opacity-0 transition-opacity duration-150 group-hover/pdf:opacity-100"
+          }
+        >
+          {Math.min(activePage, numPages)} / {numPages}
+        </div>
+      )}
     </div>
   );
 }
@@ -472,41 +446,185 @@ export function InlinePdfCardChip({
   title: string;
   targetNoteId: string;
 }) {
+  return (
+    <CompactResourceRow
+      mediaType="pdf"
+      title={title}
+      src={`/cards/${encodeURIComponent(targetNoteId)}`}
+      mimeType="application/pdf"
+      targetNoteId={targetNoteId}
+    />
+  );
+}
+
+function compactDomainFromUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+export function CompactResourceRow({
+  mediaType,
+  src,
+  title,
+  mimeType,
+  targetNoteId,
+  selected = false,
+  onDelete,
+}: {
+  mediaType: "pdf" | "file" | "embed" | "video" | "audio";
+  src: string;
+  title: string;
+  mimeType?: string;
+  targetNoteId?: string;
+  selected?: boolean;
+  onDelete?: () => void;
+}) {
   const router = useRouter({ warn: false });
   const surfaceActions = useNoteSurfaceActions();
-  const [hovered, setHovered] = useState(false);
+
+  const normalizedMime = (mimeType ?? "").trim().toLowerCase();
+  const trimmedSrc = src.trim();
+  const isImage = normalizedMime.startsWith("image/")
+    || /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|jfif)(?:$|\?|#)/i.test(trimmedSrc);
+  const isPdfCard = Boolean(targetNoteId && (mediaType === "pdf" || normalizedMime === "application/pdf"));
+  const isPdf = isPdfCard || mediaType === "pdf" || normalizedMime === "application/pdf" || /\.pdf(?:$|\?|#)/i.test(trimmedSrc);
+  const isVideo = mediaType === "video" || normalizedMime.startsWith("video/");
+  const isWebLink = !isImage && !isPdf && !isVideo && (
+    normalizedMime === "text/uri-list"
+    || mediaType === "embed"
+    || /^https?:\/\//i.test(trimmedSrc)
+  );
+  const domain = isWebLink ? compactDomainFromUrl(trimmedSrc) : "";
+  const showDomain = Boolean(domain && !title.toLowerCase().includes(domain.toLowerCase()));
+
+  if (isImage && trimmedSrc) {
+    return (
+      <figure
+        className="group/res relative my-2"
+        onPointerDown={stopCanvasPropagation}
+        onDoubleClick={stopCanvasPropagation}
+      >
+        <img
+          src={trimmedSrc}
+          alt={title}
+          referrerPolicy="no-referrer"
+          draggable={false}
+          className="block h-auto max-w-full rounded-lg"
+        />
+        {onDelete && (
+          <div
+            className={
+              selected
+                ? "absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-md border border-line/80 bg-surface/90 p-0.5 opacity-100 transition-opacity"
+                : "absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-md border border-line/80 bg-surface/90 p-0.5 opacity-0 transition-opacity group-hover/res:opacity-100 focus-within:opacity-100"
+            }
+          >
+            <button
+              type="button"
+              aria-label={`Remove ${title}`}
+              title="Remove"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onDelete();
+              }}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted hover:bg-tint hover:text-ink"
+            >
+              <Trash2 className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </figure>
+    );
+  }
+
+  const handlePrimaryClick = (event: React.MouseEvent) => {
+    if (isPdfCard && targetNoteId) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.altKey && surfaceActions.openInSideCards) {
+        surfaceActions.openInSideCards(targetNoteId);
+        return;
+      }
+      void router?.navigate({ to: "/cards/$noteId", params: { noteId: targetNoteId } });
+    }
+  };
+
+  const rowClass = selected
+    ? "group/res pointer-events-auto my-1 flex h-8 w-full min-w-0 items-center gap-2 rounded-md border border-accent bg-tint/55 px-2 text-xs text-ink transition-colors"
+    : "group/res pointer-events-auto my-1 flex h-8 w-full min-w-0 items-center gap-2 rounded-md border border-line/80 bg-canvas/55 px-2 text-xs text-ink transition-colors hover:bg-tint/70";
+
+  const iconEl = isPdf ? (
+    <FileText className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+  ) : isVideo ? (
+    <Film className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+  ) : isWebLink ? (
+    <Globe className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+  ) : (
+    <File className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+  );
+
+  const labelContent = (
+    <>
+      {iconEl}
+      <span className="min-w-0 flex-1 truncate font-medium text-ink">{title}</span>
+      {isPdf && (
+        <span className="shrink-0 font-mono text-2xs uppercase text-muted">PDF</span>
+      )}
+      {showDomain && (
+        <span className="shrink-0 max-w-[110px] truncate text-2xs text-muted">{domain}</span>
+      )}
+    </>
+  );
 
   return (
-    <span
-      className="pointer-events-auto relative my-1 inline-flex items-center"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+    <div
+      className={rowClass}
+      data-compact-resource=""
       onPointerDown={stopCanvasPropagation}
       onDoubleClick={stopCanvasPropagation}
     >
-      <button
-        type="button"
-        title="Click to open PDF Card · Alt+Click to open in Side Panel"
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.altKey && surfaceActions.openInSideCards) {
-            surfaceActions.openInSideCards(targetNoteId);
-            return;
-          }
-          void router?.navigate({ to: "/cards/$noteId", params: { noteId: targetNoteId } });
-        }}
-        className="inline-flex items-center gap-1.5 rounded-md border border-accent/35 bg-tint/60 px-2 py-0.5 text-xs font-medium text-accent transition-colors hover:bg-tint"
-      >
-        <FileText className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="max-w-[260px] truncate">{title}</span>
-      </button>
-      {hovered && (
-        <span className="pointer-events-none absolute bottom-full left-0 z-[var(--z-popover)] mb-1 whitespace-nowrap rounded-md border border-line bg-surface px-2 py-1 text-2xs text-muted">
-          PDF Card · Alt+Click for Side Panel
-        </span>
+      {isPdfCard ? (
+        <button
+          type="button"
+          title="Click to open PDF Card · Alt+Click for Side Panel"
+          onClick={handlePrimaryClick}
+          className="flex min-w-0 flex-1 items-center gap-2 bg-transparent p-0 text-left text-xs text-ink"
+        >
+          {labelContent}
+        </button>
+      ) : (
+        <a
+          href={trimmedSrc}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={trimmedSrc}
+          onClick={(event) => event.stopPropagation()}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-ink no-underline"
+        >
+          {labelContent}
+          <ExternalLink className="size-3 shrink-0 text-muted opacity-0 transition-opacity group-hover/res:opacity-100" aria-hidden="true" />
+        </a>
       )}
-    </span>
+      {onDelete && (
+        <button
+          type="button"
+          aria-label={`Remove ${title}`}
+          title="Remove"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onDelete();
+          }}
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted opacity-0 transition-opacity hover:bg-tint hover:text-ink group-hover/res:opacity-100 focus-visible:opacity-100"
+        >
+          <Trash2 className="size-3" aria-hidden="true" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -631,13 +749,11 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
   const router = useRouter({ warn: false });
   const store = useSharedNoteStore();
   const { registerSeekHandler } = useMediaSeek();
-  const surfaceActions = useNoteSurfaceActions();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ytIframeRef = useRef<HTMLIFrameElement | null>(null);
   const initialStart = item.startSeconds ?? 0;
   const [ytSeek, setYtSeek] = useState<{ start: number; key: number }>({ start: initialStart, key: 0 });
-  const [pdfOpen, setPdfOpen] = useState(false);
   const [widthPx, setWidthPx] = useState<number | undefined>(item.widthPx);
 
   useEffect(() => {
@@ -820,61 +936,13 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
   const page = item.page ?? 1;
   const baseSrc = item.src.split("#")[0];
   const pdfSrc = `${baseSrc}#page=${page}`;
-  const openInSideCards = surfaceActions.openInSideCards;
-
-  if (noteId && openInSideCards) {
-    return (
-      <PdfCoverTile
-        item={item}
-        baseSrc={baseSrc}
-        pdfSrc={pdfSrc}
-        onOpenReader={() => openInSideCards(noteId, { page: item.page })}
-      />
-    );
-  }
 
   return (
-    <div
-      className="pointer-events-auto my-2 overflow-hidden rounded-lg border border-line bg-surface"
-      onPointerDown={stopCanvasPropagation}
-      onDoubleClick={stopCanvasPropagation}
-    >
-      <div className="flex items-center justify-between gap-2 px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <FileText className="size-4 shrink-0 text-accent" aria-hidden="true" />
-          <span className="truncate text-sm font-medium text-ink">{item.label}</span>
-          {item.page !== undefined && (
-            <span className="shrink-0 rounded bg-tint px-1.5 py-0.5 font-mono text-xs text-muted">
-              p. {item.page}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={(event) => {
-              event.stopPropagation();
-              setPdfOpen((prev) => !prev);
-            }}
-          >
-            {pdfOpen ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
-            <span>Preview</span>
-          </Button>
-          <a
-            href={pdfSrc}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={stopCanvasPropagation}
-            className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted transition-colors hover:bg-tint hover:text-ink"
-          >
-            <span>Open</span>
-            <ExternalLink className="size-3" aria-hidden="true" />
-          </a>
-        </div>
-      </div>
-      {pdfOpen && <InlinePdfPreview src={baseSrc} initialPage={page} />}
-    </div>
+    <PdfCleanPreview
+      item={item}
+      baseSrc={baseSrc}
+      pdfSrc={pdfSrc}
+      initialPage={page}
+    />
   );
 }

@@ -635,6 +635,20 @@ func normalizeArchiveNotes(notes []domain.Note) []domain.Note {
 	return out
 }
 
+func normalizeArchiveTagProperties(props []domain.TagProperty) []domain.TagProperty {
+	if len(props) == 0 {
+		return props
+	}
+	out := make([]domain.TagProperty, len(props))
+	copy(out, props)
+	for i := range out {
+		if len(out[i].Config) == 0 {
+			out[i].Config = json.RawMessage("{}")
+		}
+	}
+	return out
+}
+
 func normalizeArchiveTagViews(views []domain.TagView) []domain.TagView {
 	if len(views) == 0 {
 		return views
@@ -647,6 +661,9 @@ func normalizeArchiveTagViews(views []domain.TagView) []domain.TagView {
 		}
 		if out[i].CardOrder == nil {
 			out[i].CardOrder = map[string][]string{}
+		}
+		if len(out[i].DisplayConfig) == 0 {
+			out[i].DisplayConfig = json.RawMessage("{}")
 		}
 	}
 	return out
@@ -663,7 +680,7 @@ func buildBackupFromDecodedArchive(manifest Manifest, blobData map[string]decode
 		NoteTags:           manifest.NoteTags,
 		NoteHighlights:     manifest.NoteHighlights,
 		NoteTranscripts:    manifest.NoteTranscripts,
-		TagProperties:      manifest.TagProperties,
+		TagProperties:      normalizeArchiveTagProperties(manifest.TagProperties),
 		CardPropertyValues: manifest.CardPropertyValues,
 		TagViews:           normalizeArchiveTagViews(manifest.TagViews),
 		Workspaces:         make([]domain.WorkspaceEnvelope, 0, len(manifest.Workspaces)),

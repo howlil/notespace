@@ -7,6 +7,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
@@ -41,6 +42,7 @@ import {
 import {
   MINDMAP_LAYOUT_DIRECTIONS,
   type MindmapCardPreview,
+  type MindmapCardRenderOptions,
   type MindmapEdgeStyle,
   type MindmapLayoutDirection,
   type MindmapNodeSize,
@@ -68,11 +70,15 @@ export type NativeMindmapCanvasProps = {
   /** Controlled selection (optional — manages internal selection when omitted). */
   selection?: NativeMindmapSelection | null;
   onSelectNode?: (selection: NativeMindmapSelection | null) => void;
+  /** Whole-mindmap selection IDs (from canvas marquee box-select or Ctrl/Cmd+A). */
+  selectedMindmapIds?: ReadonlySet<string>;
   /** Controlled editing node id (optional). */
   editingNodeId?: string | null;
   onEditingNodeChange?: (nodeId: string | null) => void;
   /** Resolve live Card/Note preview for linked nodes. */
   resolveCardPreview?: (noteId: string) => MindmapCardPreview | null | undefined;
+  /** Optional rich Card body renderer (supports both read & inline edit, matching Canvas Note Card). */
+  renderCardBody?: (noteId: string, options: MindmapCardRenderOptions) => ReactNode;
   /** Host callbacks (zero cross-module imports). */
   onOpenCard?: (noteId: string) => void;
   onLocateCardInPdf?: (noteId: string) => void;
@@ -83,7 +89,6 @@ export type NativeMindmapCanvasProps = {
     node: NativeMindmapNode;
     worldPoint: { x: number; y: number };
   }) => void;
-  onFocusMindmap?: (mindmapId: string) => void;
   onCopyMarkdown?: (mindmapId: string, markdown: string) => void;
   onExportSvg?: (mindmapId: string, svg: string) => void;
   onDeleteMindmap?: (mindmapId: string) => void;
@@ -187,14 +192,15 @@ export function NativeMindmapCanvas({
   showViewportControls = true,
   selection: controlledSelection,
   onSelectNode,
+  selectedMindmapIds,
   editingNodeId: controlledEditingNodeId,
   onEditingNodeChange,
   resolveCardPreview,
+  renderCardBody,
   onOpenCard,
   onLocateCardInPdf,
   onTurnNodeIntoCard,
   onDetachNodeToWhiteboard,
-  onFocusMindmap,
   onCopyMarkdown,
   onExportSvg,
   onDeleteMindmap,
@@ -208,6 +214,7 @@ export function NativeMindmapCanvas({
   const [internalSelection, setInternalSelection] = useState<NativeMindmapSelection | null>(null);
   const [internalEditingNodeId, setInternalEditingNodeId] = useState<string | null>(null);
   const [initialEditText, setInitialEditText] = useState<string | null>(null);
+  const [editActivationPoint, setEditActivationPoint] = useState<{ clientX: number; clientY: number } | null>(null);
   const [internalStandaloneViewport, setInternalStandaloneViewport] = useState<MindmapViewport>({
     scrollX: 80,
     scrollY: 80,
@@ -232,13 +239,40 @@ export function NativeMindmapCanvas({
   );
 
   const setEditingNode = useCallback(
-    (nodeId: string | null, seedText: string | null = null) => {
+    (
+      nodeId: string | null,
+      seedText: string | null = null,
+      activationPoint: { clientX: number; clientY: number } | null = null,
+    ) => {
       setInitialEditText(seedText);
+      setEditActivationPoint(nodeId ? activationPoint : null);
       if (controlledEditingNodeId === undefined) setInternalEditingNodeId(nodeId);
       onEditingNodeChange?.(nodeId);
     },
     [controlledEditingNodeId, onEditingNodeChange],
   );
+
+  // Clicking outside an inline-editing linked card (and outside editor popovers) exits edit mode cleanly.
+  useEffect(() => {
+    if (!editingNodeId) return;
+    const isEditingCard = mindmaps.some((mm) => mm.nodes.some((n) => n.id === editingNodeId && Boolean(n.noteId)));
+    if (!isEditingCard) return;
+    const onOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(`[data-mindmap-node-id="${CSS.escape(editingNodeId)}"]`)) return;
+      if (
+        target.closest(
+          '[data-note-block-gutter-menu], [data-note-slash-popover], [data-notespace-popover], [role="menu"], [role="dialog"], [role="listbox"]',
+        )
+      ) {
+        return;
+      }
+      setEditingNode(null);
+    };
+    window.addEventListener("pointerdown", onOutsidePointerDown, true);
+    return () => window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+  }, [editingNodeId, mindmaps, setEditingNode]);
 
   const standaloneViewport = controlledStandaloneViewport ?? internalStandaloneViewport;
   const updateStandaloneViewport = useCallback(
@@ -755,7 +789,7 @@ export function NativeMindmapCanvas({
 
       if (event.key === "F2") {
         const node = mm.nodes.find((n) => n.id === selection.nodeId);
-        if (node && !node.noteId) {
+        if (node && (!node.noteId || Boolean(renderCardBody))) {
           event.preventDefault();
           setEditingNode(selection.nodeId);
         }
@@ -806,6 +840,7 @@ export function NativeMindmapCanvas({
     onRedo,
     onUndo,
     readOnly,
+    renderCardBody,
     selection,
     setEditingNode,
     setSelection,
@@ -940,6 +975,24 @@ export function NativeMindmapCanvas({
         className="pointer-events-none absolute top-0 left-0 origin-top-left"
         style={{ transform: worldTransform }}
       >
+        {/* Whole-mindmap marquee / Select-All bounding boxes */}
+        {selectedMindmapIds && selectedMindmapIds.size > 0 && layouts.map((layout) => (
+          selectedMindmapIds.has(layout.mindmapId) ? (
+            <div
+              key={`sel-${layout.mindmapId}`}
+              aria-hidden="true"
+              data-mindmap-selected-box={layout.mindmapId}
+              className="pointer-events-none absolute rounded-xl border border-accent bg-accent/5"
+              style={{
+                left: layout.bounds.minX - 10,
+                top: layout.bounds.minY - 10,
+                width: layout.bounds.width + 20,
+                height: layout.bounds.height + 20,
+              }}
+            />
+          ) : null
+        ))}
+
         {/* Crisp SVG edges & reorder insertion lines */}
         <svg
           aria-hidden="true"
@@ -1026,9 +1079,13 @@ export function NativeMindmapCanvas({
               event.stopPropagation();
               if (event.button !== 0) return;
               setContextMenu(null);
+              if (isEditing) return;
+              if (editingNodeId && editingNodeId !== node.id) {
+                setEditingNode(null);
+              }
               setSelection({ mindmapId: layout.mindmapId, nodeId: node.id });
               focusNodeElement(node.id);
-              if (readOnly || isEditing) return;
+              if (readOnly) return;
 
               if (node.id === mm.rootId) {
                 setDragState({
@@ -1063,7 +1120,15 @@ export function NativeMindmapCanvas({
             const handleDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
               event.stopPropagation();
               if (node.noteId) {
-                onOpenCard?.(node.noteId);
+                if (!readOnly && renderCardBody) {
+                  setSelection({ mindmapId: layout.mindmapId, nodeId: node.id });
+                  setEditingNode(node.id, null, {
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                  });
+                } else {
+                  onOpenCard?.(node.noteId);
+                }
                 return;
               }
               if (!readOnly) {
@@ -1096,9 +1161,11 @@ export function NativeMindmapCanvas({
                 hasChildren={hasChildren}
                 collapsedCount={collapsedCount}
                 cardPreview={cardPreview}
+                renderCardBody={renderCardBody}
                 isSelected={isSelected}
                 isEditing={isEditing}
                 initialEditText={isEditing ? initialEditText : null}
+                editActivationPoint={isEditing ? editActivationPoint : null}
                 isDragging={isDraggingThis}
                 isDropTarget={isInternalDropTarget || isExternalDropTarget}
                 readOnly={readOnly}
@@ -1118,7 +1185,6 @@ export function NativeMindmapCanvas({
                 }
                 onCycleLayout={() => handleCycleLayout(layout.mindmapId)}
                 onCopyMarkdown={() => handleCopyMindmapMarkdown(layout.mindmapId)}
-                onFocusMindmap={onFocusMindmap ? () => onFocusMindmap(layout.mindmapId) : undefined}
                 onOpenCard={onOpenCard}
                 onLocateCardInPdf={onLocateCardInPdf}
               />
@@ -1227,7 +1293,6 @@ export function NativeMindmapCanvas({
           }
           onCopyMarkdown={() => handleCopyMindmapMarkdown(contextMenuData.mm.id)}
           onExportSvg={onExportSvg ? () => handleExportMindmapSvg(contextMenuData.mm.id) : undefined}
-          onFocusMindmap={onFocusMindmap ? () => onFocusMindmap(contextMenuData.mm.id) : undefined}
           onOpenCard={
             contextMenuData.node.noteId && onOpenCard
               ? () => onOpenCard(contextMenuData.node.noteId!)

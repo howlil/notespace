@@ -25,7 +25,9 @@ export {
   CardEntityIcon,
   CardKindIcon,
   CardsAppIcon,
+  HighlightsAppIcon,
   JournalAppIcon,
+  TagsAppIcon,
   WorkspaceEntityIcon,
   WorkspaceMapAppIcon,
 } from "./icons/entity-icons";

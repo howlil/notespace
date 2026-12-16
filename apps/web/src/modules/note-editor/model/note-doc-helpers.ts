@@ -42,6 +42,7 @@ import {
 import { parseInternalNoteHref } from "./note-markdown-codec.ts";
 import {
   parseMediaLink,
+  parseSourceLocationFromHref,
   parseTimestampSeconds,
   parseYouTubeVideoId,
   type NoteMediaItem,
@@ -1612,4 +1613,72 @@ export function sanitizeExternalHtmlToDoc(
   const blocks = convertHtmlBlockNodes(ast, genId);
   if (blocks.length === 0) return emptyNoteDocument(genId());
   return ensureUniqueBlockIds({ type: "doc", version: 2, content: blocks }, genId);
+}
+
+export type HighlightCardView = {
+  bodyDocument: NoteDocument;
+  sourceBlock: NoteBlockNode | null;
+  sourceBlockIndex: number;
+  sourceTitle: string | null;
+};
+
+/**
+ * Splits the trailing `Source: [Doc · p. N](/cards/...)` attribution paragraph out of a
+ * highlight card document so readers/cards render clean quote prose without raw link clutter.
+ */
+export function extractHighlightCardView(doc: NoteDocument): HighlightCardView {
+  let sourceBlock: NoteBlockNode | null = null;
+  let sourceBlockIndex = -1;
+  let sourceTitle: string | null = null;
+
+  for (let i = doc.content.length - 1; i >= 0; i -= 1) {
+    const block = doc.content[i];
+    if (!block || block.type !== "paragraph") continue;
+    const plain = notePlainText({ type: "doc", version: 2, content: [block] }).trim();
+    if (!/^source:\s*/i.test(plain)) continue;
+    for (const inline of block.content ?? []) {
+      if (inline.type === "text") {
+        const linkMark = inline.marks?.find((m) => m.type === "link");
+        if (linkMark && linkMark.type === "link" && parseSourceLocationFromHref(linkMark.attrs.href)) {
+          sourceBlock = block;
+          sourceBlockIndex = i;
+          const cleaned = inline.text.replace(/\s*·\s*(?:p\.\s*\d+|[\d:]+)\s*$/i, "").trim();
+          sourceTitle = cleaned || null;
+          break;
+        }
+      } else if (inline.type === "noteReference" && inline.attrs.targetType === "note" && inline.attrs.targetId) {
+        sourceBlock = block;
+        sourceBlockIndex = i;
+        const cleaned = (inline.attrs.label ?? "").replace(/\s*·\s*(?:p\.\s*\d+|[\d:]+)\s*$/i, "").trim();
+        sourceTitle = cleaned || null;
+        break;
+      }
+    }
+    if (sourceBlock) break;
+  }
+
+  const remainingContent = sourceBlockIndex >= 0
+    ? doc.content.filter((_, idx) => idx !== sourceBlockIndex)
+    : doc.content;
+  const bodyDocument: NoteDocument = remainingContent.length > 0
+    ? { type: "doc", version: 2, content: remainingContent }
+    : doc;
+
+  return {
+    bodyDocument,
+    sourceBlock,
+    sourceBlockIndex,
+    sourceTitle,
+  };
+}
+
+export function restoreHighlightSourceBlock(
+  editedBody: NoteDocument,
+  view: HighlightCardView,
+): NoteDocument {
+  if (!view.sourceBlock || view.sourceBlockIndex < 0) return editedBody;
+  const nextContent = [...editedBody.content];
+  const insertAt = Math.min(view.sourceBlockIndex, nextContent.length);
+  nextContent.splice(insertAt, 0, view.sourceBlock);
+  return { ...editedBody, content: nextContent };
 }

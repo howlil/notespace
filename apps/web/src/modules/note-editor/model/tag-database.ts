@@ -69,12 +69,21 @@ export const SYSTEM_FILTER_FIELDS: ReadonlyArray<{ field: string; label: string 
   { field: "updated_at", label: "Last edited" },
 ];
 
+/** Membership fields available in Tag Database filtering (Whiteboard, Tag, Card type). */
+export const TAG_DB_MEMBERSHIP_FILTER_FIELDS: ReadonlyArray<{ field: string; label: string }> = [
+  { field: "workspace_id", label: "Whiteboard" },
+  { field: "tag_id", label: "Tag" },
+  { field: "kind", label: "Card type" },
+];
+
 export function operatorsForField(
   field: string,
   propertiesById: ReadonlyMap<string, Pick<TagProperty, "kind">>,
 ): ReadonlyArray<FilterOperatorOption> {
   if (field === "title") return TEXT_OPERATORS;
   if (field === "created_at" || field === "updated_at") return SYSTEM_DATE_OPERATORS;
+  if (field === "workspace_id" || field === "tag_id") return MULTI_SELECT_OPERATORS;
+  if (field === "kind") return SELECT_OPERATORS;
   switch (propertiesById.get(field)?.kind) {
     case "number":
       return NUMBER_OPERATORS;
@@ -131,6 +140,8 @@ export const TAG_PROPERTY_KINDS: ReadonlyArray<{ kind: TagPropertyKind; label: s
   { kind: "phone", label: "Phone" },
   { kind: "email", label: "Email" },
   { kind: "relation", label: "Relation" },
+  { kind: "rollup", label: "Rollup" },
+  { kind: "formula", label: "Formula" },
 ];
 
 export const TAG_OPTION_COLORS: ReadonlyArray<{ id: string; bg: string; text: string }> = [
@@ -144,6 +155,9 @@ export const TAG_OPTION_COLORS: ReadonlyArray<{ id: string; bg: string; text: st
 export type TagCardRecord = {
   id: string;
   label: string;
+  kind?: string;
+  workspaceIds?: readonly string[];
+  tags?: ReadonlyArray<{ id: string; name: string }>;
   createdAt: string;
   updatedAt: string;
 };
@@ -195,6 +209,19 @@ function resolveFieldRaw(
   }
   if (field === "updated_at") {
     return { raw: card.updatedAt, text: card.updatedAt, kind: "system_date" };
+  }
+  if (field === "kind") {
+    const k = card.kind ?? "note";
+    return { raw: k, text: k, kind: "select" };
+  }
+  if (field === "workspace_id") {
+    const ids = [...(card.workspaceIds ?? [])];
+    return { raw: ids, text: ids.join(", "), kind: "multi_select" };
+  }
+  if (field === "tag_id") {
+    const ids = (card.tags ?? []).map((t) => t.id);
+    const names = (card.tags ?? []).map((t) => t.name);
+    return { raw: ids, text: names.join(", "), kind: "multi_select" };
   }
   const prop = propertiesById.get(field);
   const raw = valuesByPropId.get(field) ?? null;

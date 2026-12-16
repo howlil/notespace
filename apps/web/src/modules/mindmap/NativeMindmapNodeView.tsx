@@ -8,7 +8,6 @@ import {
   FileText,
   Highlighter,
   LocateFixed,
-  Maximize2,
   Network,
   PanelRightOpen,
   Plus,
@@ -22,13 +21,14 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
 } from "react";
 import { cn } from "../../shared/ui";
 import type { MindmapNodeLayout } from "./model/mindmap-layout";
 import { looksLikeMarkdownOutline } from "./model/mindmap-ops";
 import {
-  MINDMAP_HIGHLIGHT_STRIPE_MAP,
   type MindmapCardPreview,
+  type MindmapCardRenderOptions,
   type MindmapLayoutDirection,
   type MindmapNodeSize,
 } from "./model/mindmap-types";
@@ -43,9 +43,11 @@ export type NativeMindmapNodeViewProps = {
   hasChildren: boolean;
   collapsedCount: number;
   cardPreview?: MindmapCardPreview | null;
+  renderCardBody?: (noteId: string, options: MindmapCardRenderOptions) => ReactNode;
   isSelected: boolean;
   isEditing: boolean;
   initialEditText?: string | null;
+  editActivationPoint?: { clientX: number; clientY: number } | null;
   isDragging: boolean;
   isDropTarget: boolean;
   readOnly?: boolean;
@@ -60,7 +62,6 @@ export type NativeMindmapNodeViewProps = {
   onToggleCollapse: () => void;
   onCycleLayout?: () => void;
   onCopyMarkdown?: () => void;
-  onFocusMindmap?: () => void;
   onOpenCard?: (noteId: string) => void;
   onLocateCardInPdf?: (noteId: string) => void;
 };
@@ -86,9 +87,11 @@ export function NativeMindmapNodeView({
   hasChildren,
   collapsedCount,
   cardPreview,
+  renderCardBody,
   isSelected,
   isEditing,
   initialEditText,
+  editActivationPoint,
   isDragging,
   isDropTarget,
   readOnly = false,
@@ -103,7 +106,6 @@ export function NativeMindmapNodeView({
   onToggleCollapse,
   onCycleLayout,
   onCopyMarkdown,
-  onFocusMindmap,
   onOpenCard,
   onLocateCardInPdf,
 }: NativeMindmapNodeViewProps) {
@@ -118,7 +120,8 @@ export function NativeMindmapNodeView({
   const isMainBranch = depth === 1;
   const isLinkedCard = Boolean(node.noteId);
   const highlightTone = node.highlightColor ?? cardPreview?.highlightColor;
-  const highlightColors = highlightTone ? MINDMAP_HIGHLIGHT_STRIPE_MAP[highlightTone] : null;
+  const isHighlightCard = cardPreview?.kind === "highlight" || Boolean(node.highlightColor);
+  const resolvedHighlightTone = isHighlightCard ? (highlightTone ?? "yellow") : undefined;
 
   // Report live DOM dimensions back to layout engine for overlap-free dynamic reflow.
   useEffect(() => {
@@ -221,22 +224,6 @@ export function NativeMindmapNodeView({
   const showControls = !readOnly && !isEditing && (hovered || isSelected);
   const showRootPill = isRoot && showControls;
 
-  const surfaceStyle = isLinkedCard
-    ? {
-        backgroundColor: highlightColors?.fill ?? undefined,
-        borderColor: isSelected || isDropTarget ? undefined : highlightColors?.border ?? undefined,
-      }
-    : isRoot
-      ? {
-          backgroundColor: palette.fill,
-          borderColor: palette.stroke,
-        }
-      : isMainBranch
-        ? {
-            borderColor: isSelected || isDropTarget ? undefined : palette.border,
-          }
-        : undefined;
-
   const displayTitle = isLinkedCard
     ? cardPreview?.title?.trim() || node.text.trim() || "Linked Card"
     : node.text.trim() || (isRoot ? "Central Topic" : "Topic");
@@ -248,6 +235,8 @@ export function NativeMindmapNodeView({
         ? "right-full top-1/2 mr-1.5 -translate-y-1/2"
         : "left-full top-1/2 ml-1.5 -translate-y-1/2";
 
+  const isEditingLinkedCard = isLinkedCard && isEditing && Boolean(renderCardBody);
+
   return (
     <div
       ref={rootRef}
@@ -257,32 +246,49 @@ export function NativeMindmapNodeView({
       aria-expanded={hasChildren ? !node.collapsed : undefined}
       data-mindmap-id={mindmapId}
       data-mindmap-node-id={node.id}
+      data-mindmap-note-id={node.noteId || undefined}
       data-mindmap-depth={depth}
       data-mindmap-selected={isSelected ? "true" : undefined}
+      data-note-editing={isEditingLinkedCard ? "true" : undefined}
+      data-highlight-card-tone={isLinkedCard ? resolvedHighlightTone : undefined}
       style={{
         position: "absolute",
         left: x,
         top: y,
-        minWidth: isLinkedCard ? 200 : isRoot ? 160 : isMainBranch ? 130 : 110,
-        maxWidth: isLinkedCard ? 270 : isRoot ? 280 : 260,
-        width: isEditing ? Math.max(width, 160) : undefined,
-        ...surfaceStyle,
+        minWidth: isLinkedCard ? 320 : isRoot ? 160 : isMainBranch ? 130 : 110,
+        maxWidth: isLinkedCard ? 320 : isRoot ? 280 : 260,
+        minHeight: isLinkedCard && !isHighlightCard ? 180 : undefined,
+        width: isLinkedCard ? 320 : isEditing ? Math.max(width, 160) : undefined,
       }}
       className={cn(
-        "group pointer-events-auto select-none transition-colors duration-100 focus:outline-none",
-        isRoot && "rounded-xl border-2 px-4 py-2.5 text-center text-base font-semibold text-ink",
-        !isRoot && isMainBranch && !isLinkedCard && "relative rounded-lg border bg-surface px-3 py-2 text-nav font-medium text-ink",
-        !isRoot && !isMainBranch && !isLinkedCard && "rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink",
-        isLinkedCard && "relative rounded-lg border border-line bg-surface px-3 py-2 text-left text-sm text-ink",
-        isSelected && "ring-2 ring-accent ring-offset-1 ring-offset-canvas",
-        isDropTarget && "border-accent bg-tint ring-2 ring-accent",
+        "group pointer-events-auto transition-colors duration-100 focus:outline-none",
+        !isEditingLinkedCard && "select-none",
+        isRoot && "rounded-md bg-transparent px-2 py-1 text-center text-base font-semibold text-ink",
+        !isRoot && isMainBranch && !isLinkedCard && "relative rounded-md bg-transparent px-2 py-1 text-nav font-medium text-ink",
+        !isRoot && !isMainBranch && !isLinkedCard && "rounded-md bg-transparent px-2 py-0.5 text-sm text-ink",
+        isLinkedCard && "relative overflow-visible rounded-lg border border-line bg-surface text-left text-ink",
+        (isSelected || isEditingLinkedCard) && (isLinkedCard ? "border-accent/70" : "bg-tint/80"),
+        isDropTarget && "border-accent bg-tint",
         isDragging && "opacity-50",
         !isEditing && !readOnly && "cursor-grab active:cursor-grabbing",
       )}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onPointerDown={onPointerDown}
-      onDoubleClick={onDoubleClick}
+      onPointerMove={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onPointerUp={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onMouseDown={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onDoubleClick={isEditingLinkedCard ? (event) => event.stopPropagation() : onDoubleClick}
+      onDragStart={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onDragOver={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onDrop={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onWheel={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onKeyDown={isEditingLinkedCard ? (event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.stopPropagation();
+          onCancelEdit();
+        }
+      } : undefined}
       onContextMenu={onContextMenu}
     >
       {/* Floating Root Action Pill */}
@@ -308,14 +314,13 @@ export function NativeMindmapNodeView({
               type="button"
               title={`Layout: ${LAYOUT_LABELS[layoutDirection]} (click to cycle)`}
               aria-label={`Change mindmap layout (${LAYOUT_LABELS[layoutDirection]})`}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-2xs font-medium text-muted transition-colors hover:bg-tint hover:text-ink"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
               onClick={(e) => {
                 e.stopPropagation();
                 onCycleLayout();
               }}
             >
-              <Network className="size-3" />
-              <span>{LAYOUT_LABELS[layoutDirection]}</span>
+              <Network className="size-3.5" aria-hidden="true" />
             </button>
           )}
           {onCopyMarkdown && (
@@ -332,48 +337,11 @@ export function NativeMindmapNodeView({
               <Copy className="size-3.5" />
             </button>
           )}
-          {onFocusMindmap && (
-            <button
-              type="button"
-              title="Focus Mindmap"
-              aria-label="Focus Mindmap"
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-accent"
-              onClick={(e) => {
-                e.stopPropagation();
-                onFocusMindmap();
-              }}
-            >
-              <Maximize2 className="size-3.5" />
-            </button>
-          )}
         </div>
       )}
 
-      {/* Main branch colored accent bar */}
-      {isMainBranch && !isLinkedCard && (
-        <span
-          aria-hidden="true"
-          style={{ backgroundColor: palette.stroke }}
-          className={cn(
-            "pointer-events-none absolute rounded-full",
-            layoutDirection === "down"
-              ? "inset-x-2 top-0.5 h-0.5"
-              : "inset-y-1.5 left-0.5 w-0.5",
-          )}
-        />
-      )}
-
-      {/* Linked card / PDF highlight left stripe */}
-      {isLinkedCard && highlightColors && (
-        <span
-          aria-hidden="true"
-          style={{ backgroundColor: highlightColors.stripe }}
-          className="pointer-events-none absolute inset-y-1 left-0.5 w-1 rounded-full"
-        />
-      )}
-
-      {/* Body content: inline editor vs card preview vs text label */}
-      {isEditing ? (
+      {/* Body content: inline editor vs full linked card (read/edit) vs text label */}
+      {isEditing && !isLinkedCard ? (
         <textarea
           ref={textareaRef}
           rows={1}
@@ -390,19 +358,20 @@ export function NativeMindmapNodeView({
           onPaste={handleTextareaPaste}
           onBlur={() => finishCommit()}
         />
-      ) : isLinkedCard ? (
-        <div className={cn("grid gap-1", highlightColors && "pl-1.5")}>
-          <div className="flex items-start justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <CardKindGlyph kind={cardPreview?.kind} />
-              <span className="line-clamp-2 break-words text-sm font-medium leading-snug text-ink">
-                {displayTitle}
-              </span>
-            </div>
-            {(onOpenCard || (onLocateCardInPdf && cardPreview?.sourceLocationLabel)) && (
+      ) : isLinkedCard ? (() => {
+        const renderedCardBody = node.noteId && renderCardBody
+          ? renderCardBody(node.noteId, {
+              editing: isEditing,
+              activationPoint: isEditing ? editActivationPoint : null,
+              onEscapeEdit: onCancelEdit,
+            })
+          : null;
+        return (
+          <div className="relative">
+            {!isEditing && (onOpenCard || (onLocateCardInPdf && cardPreview?.sourceLocationLabel)) && (
               <div
                 className={cn(
-                  "flex shrink-0 items-center gap-0.5 transition-opacity",
+                  "absolute top-1.5 right-1.5 z-10 flex shrink-0 items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 transition-opacity",
                   hovered || isSelected ? "opacity-100" : "opacity-0",
                 )}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -437,31 +406,68 @@ export function NativeMindmapNodeView({
                 )}
               </div>
             )}
-          </div>
-          {cardPreview?.excerpt && (
-            <p className="line-clamp-2 break-words text-xs leading-snug text-muted">
-              {cardPreview.excerpt}
-            </p>
-          )}
-          {(cardPreview?.sourceLocationLabel || (cardPreview?.tags && cardPreview.tags.length > 0)) && (
-            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-              {cardPreview?.sourceLocationLabel && (
-                <span className="inline-flex items-center rounded bg-tint px-1.5 py-0.5 text-2xs font-medium text-muted">
-                  {cardPreview.sourceLocationLabel}
-                </span>
-              )}
-              {cardPreview?.tags?.slice(0, 2).map((tag) => (
-                <span
-                  key={tag}
-                  className="inline-flex items-center rounded border border-line bg-surface px-1 py-0.5 text-2xs text-muted"
+            {renderedCardBody ? (
+              isEditing ? (
+                <div className="overflow-visible">
+                  {renderedCardBody}
+                </div>
+              ) : (
+                <div
+                  className="no-scrollbar max-h-[558px] overflow-y-auto overscroll-contain"
+                  onWheel={(e) => {
+                    const el = e.currentTarget;
+                    if (el.scrollHeight > el.clientHeight) {
+                      e.stopPropagation();
+                    }
+                  }}
                 >
-                  #{tag}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : (
+                  {renderedCardBody}
+                </div>
+              )
+            ) : (
+              <div className="grid gap-1 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-1.5 pr-10">
+                  <CardKindGlyph kind={cardPreview?.kind} />
+                  <span className="line-clamp-2 break-words text-sm font-medium leading-snug text-ink">
+                    {displayTitle}
+                  </span>
+                </div>
+                {cardPreview?.excerpt && (
+                  <p className="line-clamp-4 break-words text-xs leading-relaxed text-muted">
+                    {cardPreview.excerpt}
+                  </p>
+                )}
+              </div>
+            )}
+            {(cardPreview?.sourceTitle || cardPreview?.sourceLocationLabel) && (
+              <div className="flex items-center justify-between gap-2 border-t border-line/50 px-3.5 py-1.5 text-2xs text-muted">
+                <button
+                  type="button"
+                  disabled={!onLocateCardInPdf || !node.noteId}
+                  className={cn(
+                    "inline-flex min-w-0 items-center gap-1.5 text-left text-2xs text-muted transition-colors disabled:cursor-default disabled:opacity-100",
+                    onLocateCardInPdf && node.noteId && "cursor-pointer hover:text-ink",
+                  )}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    if (!onLocateCardInPdf || !node.noteId) return;
+                    e.stopPropagation();
+                    onLocateCardInPdf(node.noteId);
+                  }}
+                >
+                  <BookOpen className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+                  <span className="truncate">{cardPreview?.sourceTitle || "Source"}</span>
+                </button>
+                {cardPreview?.sourceLocationLabel && (
+                  <span className="shrink-0 font-mono text-2xs tabular-nums text-muted/85">
+                    {cardPreview.sourceLocationLabel}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })() : (
         <div className="whitespace-pre-wrap break-words leading-snug">{displayTitle}</div>
       )}
 

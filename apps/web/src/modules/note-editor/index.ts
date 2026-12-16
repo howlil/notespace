@@ -42,7 +42,7 @@ export { NoteVersionHistoryDialog, type NoteVersionHistoryDialogProps } from "./
 export { NoteInfoContent, type NoteInfoContentProps } from "./NoteInfoContent";
 export { NoteMentionPopover, type NoteMentionPopoverProps } from "./NoteMentionPopover";
 export { NoteReadView } from "./NoteReadView";
-export { NoteMediaEmbed } from "./NoteMediaEmbed";
+export { NoteMediaEmbed, PdfCleanPreview } from "./NoteMediaEmbed";
 export {
   NoteSourcePanel,
   type NoteSourcePanelProps,
@@ -77,7 +77,25 @@ export {
   type NoteMediaType,
   type SourceLocation,
 } from "./model/note-media";
+export {
+  extractHighlightCardView,
+  restoreHighlightSourceBlock,
+  type HighlightCardView,
+} from "./model/note-doc-helpers";
+export {
+  appendBlocksToNoteDocument,
+  appendImageBlocksToNoteDocument,
+  createCompactResourceBlock,
+  createExternalImageBlock,
+  extractExternalImagesFromDataTransfer,
+  extractExternalResourcesFromDataTransfer,
+  hasPotentialExternalImageDrop,
+  hasPotentialExternalResourceDrop,
+  type ExtractedExternalImage,
+  type ExtractedExternalResource,
+} from "./model/external-image-drop";
 export { NoteCardPreview } from "./NoteCardPreview";
+export { BUILTIN_CARD_TEMPLATES, type NoteTemplateItem } from "./NoteSlashPopover";
 export { CardFilterMenu, type CardFilterMenuProps } from "./CardFilterMenu";
 export { TagPickerChips, type TagPickerChipsProps } from "./TagPickerChips";
 export { CardTagPropertiesSection, TagPropertyValueCell } from "./TagPropertyEditors";
@@ -85,6 +103,7 @@ export {
   TAG_OPTION_COLORS,
   TAG_PROPERTY_KINDS,
   SYSTEM_FILTER_FIELDS,
+  TAG_DB_MEMBERSHIP_FILTER_FIELDS,
   evaluateTagFilter,
   isCompleteFilterRule,
   operatorNeedsValue,
@@ -114,6 +133,19 @@ export {
   type TagCardRecord,
   type TagTreeNode,
 } from "./model/tag-database";
+export {
+  ROLLUP_AGGREGATIONS,
+  TABLE_SUMMARY_MODES,
+  TAG_SYSTEM_COLUMNS,
+  coercePastedPropertyValue,
+  computeColumnSummary,
+  evaluateFormulaValue,
+  evaluateRollupValue,
+  normalizeTagViewDisplayConfig,
+  parseClipboardGrid,
+  resolveCardPropertyValue,
+  type FormulaContext,
+} from "./model/tag-database-computed";
 export {
   NO_SELECTION,
   TITLE_FIELD,
@@ -147,16 +179,22 @@ export type {
   CardPropertyValue,
   NotePropertiesResponse,
   NotePropertyDisplay,
+  RollupAggregation,
+  TableSummaryMode,
   Tag,
   TagDatabase,
   TagFilterGroup,
   TagFilterOperator,
   TagFilterRule,
   TagProperty,
+  TagPropertyConfig,
   TagPropertyKind,
   TagPropertyOption,
   TagSortRule,
+  TagSystemColumnId,
   TagView,
+  TagViewDisplayConfig,
+  TagViewKind,
 } from "../../platform/api/tag-api";
 export type { NoteHighlight } from "../../platform/api/note-highlight-api";
 export type {

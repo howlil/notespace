@@ -244,6 +244,74 @@ function isPresetTextColorTone(value: unknown): value is NoteTextColorTone {
   return typeof value === "string" && TEXT_COLOR_TONE_SET.has(value);
 }
 
+function convertLegacyMermaidBlocks(blocks: readonly NoteBlockNode[]): NoteBlockNode[] {
+  let changed = false;
+  const next = blocks.map((block): NoteBlockNode => {
+    if (block.type === "mermaidBlock") {
+      changed = true;
+      return {
+        type: "codeBlock",
+        attrs: {
+          blockId: block.attrs.blockId,
+          language: "",
+          wrap: false,
+        },
+        content: block.attrs.source ? [{ type: "text", text: block.attrs.source }] : [],
+      };
+    }
+    if (block.type === "blockquote") {
+      const inner = convertLegacyMermaidBlocks(block.content);
+      if (inner !== block.content) {
+        changed = true;
+        return { ...block, content: inner };
+      }
+    } else if (block.type === "toggle") {
+      const [summary, toggleContent] = block.content;
+      const inner = convertLegacyMermaidBlocks(toggleContent.content);
+      if (inner !== toggleContent.content) {
+        changed = true;
+        return { ...block, content: [summary, { ...toggleContent, content: inner }] };
+      }
+    } else if (block.type === "bulletList" || block.type === "orderedList") {
+      let listChanged = false;
+      const items = block.content.map((item) => {
+        const inner = convertLegacyMermaidBlocks(item.content);
+        if (inner !== item.content) {
+          listChanged = true;
+          return { ...item, content: inner };
+        }
+        return item;
+      });
+      if (listChanged) {
+        changed = true;
+        return { ...block, content: items };
+      }
+    } else if (block.type === "taskList") {
+      let listChanged = false;
+      const items = block.content.map((item) => {
+        const inner = convertLegacyMermaidBlocks(item.content);
+        if (inner !== item.content) {
+          listChanged = true;
+          return { ...item, content: inner };
+        }
+        return item;
+      });
+      if (listChanged) {
+        changed = true;
+        return { ...block, content: items };
+      }
+    }
+    return block;
+  });
+  return changed ? next : (blocks as NoteBlockNode[]);
+}
+
+function prepareEditorDocument(input: AnyNoteDocument): NoteDocument {
+  const doc = ensureNoteDocument(input);
+  const content = convertLegacyMermaidBlocks(doc.content);
+  return content === doc.content ? doc : { ...doc, content };
+}
+
 function serializeEditorDocument(editor: Editor): NoteDocument {
   const raw = editor.getJSON() as { content?: NoteBlockNode[] };
   if (Array.isArray(raw.content) && raw.content.length > 0) {
@@ -686,7 +754,7 @@ export function BlockNoteEditor({
 }: BlockNoteEditorProps) {
   const surfaceActions = useNoteSurfaceActions();
   const noteStore = useSharedNoteStore();
-  const initialDoc = useMemo(() => ensureNoteDocument(inputDocument), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const initialDoc = useMemo(() => prepareEditorDocument(inputDocument), []); // eslint-disable-line react-hooks/exhaustive-deps
   const fallbackSourceIdRef = useRef<string | null>(null);
   if (!fallbackSourceIdRef.current) {
     nextBlockEditorInstanceSeq += 1;
@@ -702,9 +770,7 @@ export function BlockNoteEditor({
   const pmPopupHandledEventRef = useRef<Event | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const lastEmittedDocRef = useRef<NoteDocument>(initialDoc);
   const pendingExternalDocRef = useRef<NoteDocument | null>(null);
@@ -794,10 +860,11 @@ export function BlockNoteEditor({
   const editorRef = useRef<Editor | null>(null);
   const workspacesCacheRef = useRef<WorkspaceSummary[] | null>(null);
 
-  const handleUploadFiles = useCallback(async (files: File[]) => {
+  const handleUploadFiles = useCallback(async (files: File[], options?: { compact?: boolean }) => {
     const ed = editorRef.current;
     if (!ed || latestPropsRef.current.readOnly || files.length === 0) return;
 
+    const compact = options?.compact === true;
     const currentNoteId = latestPropsRef.current.noteId;
     const currentWorkspaceId = latestPropsRef.current.workspaceId;
 
@@ -806,6 +873,29 @@ export function BlockNoteEditor({
         if (file.type.startsWith("image/")) {
           const assetId = crypto.randomUUID();
           const alt = file.name.replace(/\.[^.]+$/, "").trim() || "Image";
+          if (compact) {
+            let src: string;
+            if (currentWorkspaceId.trim() !== "") {
+              await storeImageAsset(currentWorkspaceId, assetId, file);
+              src = `/api/workspaces/${encodeURIComponent(currentWorkspaceId)}/assets/${encodeURIComponent(assetId)}`;
+            } else {
+              const uploaded = await uploadNoteImageAsset(currentNoteId, assetId, file);
+              src = uploaded.src;
+            }
+            ed.chain().focus().insertContent({
+              type: "mediaBlock",
+              attrs: {
+                blockId: generateBlockId(),
+                mediaType: "file",
+                src,
+                title: file.name || alt,
+                assetId,
+                mimeType: file.type || "image/png",
+              },
+            }).run();
+            continue;
+          }
+
           const blockId = generateBlockId();
           ed.chain().focus().insertContent({
             type: "imageBlock",
@@ -872,18 +962,14 @@ export function BlockNoteEditor({
         }
 
         const uploaded = await uploadNoteMediaAsset(currentNoteId, file);
-        const mediaType = file.type.startsWith("video/")
-          ? "video"
-          : file.type.startsWith("audio/")
-            ? "audio"
-            : "file";
+        const mediaType = !compact && file.type.startsWith("video/") ? "video" : "file";
         ed.chain().focus().insertContent({
           type: "mediaBlock",
           attrs: {
             blockId: generateBlockId(),
             mediaType,
             src: uploaded.src,
-            title,
+            title: compact ? (file.name || title) : title,
             assetId: uploaded.assetId,
             mimeType: uploaded.mimeType || file.type,
           },
@@ -1222,7 +1308,7 @@ export function BlockNoteEditor({
 
   useEffect(() => {
     if (!editor) return;
-    const normalized = ensureNoteDocument(inputDocument);
+    const normalized = prepareEditorDocument(inputDocument);
     if (areNoteDocumentsEqual(normalized, lastEmittedDocRef.current)) return;
 
     if (editor.view.composing) {
@@ -1690,29 +1776,14 @@ export function BlockNoteEditor({
         case "table":
           insertTableWithSize(ed, 3, 3, true);
           return;
-        case "mermaid":
-          ed.chain().focus().insertMermaidBlock("graph TD\n  A[Start] --> B[End]", "split").run();
-          return;
         case "image":
           imageInputRef.current?.click();
           return;
         case "video":
           videoInputRef.current?.click();
           return;
-        case "audio":
-          audioInputRef.current?.click();
-          return;
         case "pdf":
           pdfInputRef.current?.click();
-          return;
-        case "file":
-          fileInputRef.current?.click();
-          return;
-        case "bookmark":
-          ed.chain().focus().insertContent({
-            type: "bookmarkBlock",
-            attrs: { blockId: generateBlockId(), url: "", title: "", description: "", siteName: "" },
-          }).run();
           return;
         case "embed":
           openLinkPopoverForSelection("embed");
@@ -2172,10 +2243,11 @@ export function BlockNoteEditor({
     if (!hit) return;
 
     const containerRect = container.getBoundingClientRect();
+    const scale = container.offsetWidth > 0 ? containerRect.width / container.offsetWidth : 1;
     // Center the 20px gutter buttons on the first line box, not the block's top edge
     const blockStyle = window.getComputedStyle(hit.element);
     const lineHeight = Number.parseFloat(blockStyle.lineHeight) || Number.parseFloat(blockStyle.fontSize) * 1.5 || 24;
-    const top = Math.max(0, Math.round(hit.rect.top - containerRect.top + (lineHeight - GUTTER_BUTTON_SIZE) / 2));
+    const top = Math.max(0, Math.round((hit.rect.top - containerRect.top) / scale + (lineHeight - GUTTER_BUTTON_SIZE) / 2));
     setHoveredBlock((prev) =>
       prev && prev.blockId === hit.blockId && Math.abs(prev.top - top) <= 1
         ? prev
@@ -2306,13 +2378,14 @@ export function BlockNoteEditor({
         }
 
         const containerRect = container.getBoundingClientRect();
+        const scale = container.offsetWidth > 0 ? containerRect.width / container.offsetWidth : 1;
         const indicatorTop = position === "before"
-          ? hit.rect.top - containerRect.top
+          ? (hit.rect.top - containerRect.top) / scale
           : position === "after"
-            ? hit.rect.bottom - containerRect.top
-            : hit.rect.top - containerRect.top + hit.rect.height * 0.5;
+            ? (hit.rect.bottom - containerRect.top) / scale
+            : (hit.rect.top - containerRect.top + hit.rect.height * 0.5) / scale;
         const indicatorLeft = position === "inside" ? 20 : 0;
-        const indicatorWidth = Math.max(40, containerRect.width - indicatorLeft);
+        const indicatorWidth = Math.max(40, containerRect.width / scale - indicatorLeft);
 
         latestDrop = {
           targetBlockId: hit.blockId,
@@ -2325,9 +2398,9 @@ export function BlockNoteEditor({
       };
 
       const cleanup = () => {
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
-        window.removeEventListener("pointercancel", onPointerCancel);
+        window.removeEventListener("pointermove", onPointerMove, true);
+        window.removeEventListener("pointerup", onPointerUp, true);
+        window.removeEventListener("pointercancel", onPointerCancel, true);
         window.removeEventListener("keydown", onKeyDown, true);
         isDraggingRef.current = false;
         setDropIndicator(null);
@@ -2409,9 +2482,9 @@ export function BlockNoteEditor({
         }
       };
 
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
-      window.addEventListener("pointercancel", onPointerCancel);
+      window.addEventListener("pointermove", onPointerMove, true);
+      window.addEventListener("pointerup", onPointerUp, true);
+      window.addEventListener("pointercancel", onPointerCancel, true);
       window.addEventListener("keydown", onKeyDown, true);
     },
     [openGutterMenuForBlock],
@@ -2828,30 +2901,9 @@ export function BlockNoteEditor({
         }}
       />
       <input
-        ref={audioInputRef}
-        type="file"
-        accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm,audio/flac,audio/aac"
-        className="hidden"
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.target.value = "";
-          if (files.length > 0) void handleUploadFiles(files);
-        }}
-      />
-      <input
         ref={pdfInputRef}
         type="file"
         accept="application/pdf"
-        className="hidden"
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? []);
-          event.target.value = "";
-          if (files.length > 0) void handleUploadFiles(files);
-        }}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
         className="hidden"
         onChange={(event) => {
           const files = Array.from(event.target.files ?? []);
@@ -2865,10 +2917,11 @@ export function BlockNoteEditor({
         <div
           ref={gutterRef}
           data-notespace-block-gutter="true"
+          data-compact-gutter={compactGutter ? "true" : undefined}
           data-active="true"
           data-visible="true"
           className="notespace-block-gutter -left-10"
-          style={compactGutter ? { top: hoveredBlock.top, left: "-1.25rem" } : { top: hoveredBlock.top }}
+          style={compactGutter ? { top: hoveredBlock.top, left: "-0.875rem" } : { top: hoveredBlock.top }}
         >
           {!compactGutter && (
           <button

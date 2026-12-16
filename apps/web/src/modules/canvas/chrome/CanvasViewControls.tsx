@@ -1,4 +1,4 @@
-import { Copy, FolderOpen, Grip, ImageDown, Laptop, LayoutGrid, Map, Maximize2, Mouse, PanelRight, Save, Tags, Type, WrapText } from "lucide-react";
+import { Copy, FolderOpen, Grip, ImageDown, Laptop, LayoutGrid, Maximize2, Mouse, PanelRight, Save, Type, WrapText } from "lucide-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -125,14 +125,6 @@ function CanvasCommandMenu({
         />
         <MenuItem
           role="button"
-          icon={<Tags strokeWidth={1.5} aria-hidden="true" />}
-          label="Show tags and properties"
-          checked={prefs.showTagsAndProperties}
-          className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", prefs.showTagsAndProperties && "bg-tint/65")}
-          onClick={() => onUpdatePrefs({ showTagsAndProperties: !prefs.showTagsAndProperties })}
-        />
-        <MenuItem
-          role="button"
           icon={<Type strokeWidth={1.5} aria-hidden="true" />}
           label="Large text at small zoom"
           checked={prefs.largeTextAtSmallZoom}
@@ -149,14 +141,6 @@ function CanvasCommandMenu({
             onClick={() => onSubWhiteboardViewChange(subWhiteboardView === "preview" ? "list" : "preview")}
           />
         )}
-        <MenuItem
-          role="button"
-          icon={<Map strokeWidth={1.5} aria-hidden="true" />}
-          label="Minimap"
-          checked={prefs.minimapOpen}
-          className={cn("min-h-[30px] gap-2.5 px-2.5 text-sm", prefs.minimapOpen && "bg-tint/65")}
-          onClick={() => onUpdatePrefs({ minimapOpen: !prefs.minimapOpen })}
-        />
         {onToggleFullMode && (
           <MenuItem
             role="button"

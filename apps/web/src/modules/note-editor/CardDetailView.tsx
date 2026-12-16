@@ -83,6 +83,8 @@ export type CardDetailViewProps = {
   parentLink?: ReactNode;
   headerTitleSlot?: ReactNode;
   headerExtraRight?: ReactNode;
+  belowHeaderSlot?: ReactNode;
+  titleEyebrow?: ReactNode;
   onOpenInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
   onTrashCard?: (noteId: string) => void | Promise<void>;
   onPlaceOnWorkspace: (note: Note) => void;
@@ -139,6 +141,8 @@ export function CardDetailView({
   parentLink,
   headerTitleSlot,
   headerExtraRight,
+  belowHeaderSlot,
+  titleEyebrow,
   onOpenInSideCards,
   onTrashCard,
   onPlaceOnWorkspace,
@@ -430,7 +434,10 @@ export function CardDetailView({
     () => noteDocumentToMarkdown(liveNote.document),
     [liveNote.document],
   );
-  const wordCount = useMemo(() => countWords(notePlainText(liveNote.document)), [liveNote.document]);
+  const wordCount = useMemo(
+    () => countWords(notePlainText(liveNote.kind === "journal" ? bodyDoc : liveNote.document)),
+    [bodyDoc, liveNote.document, liveNote.kind],
+  );
   const updatedLabel = useMemo(() => formatUpdatedDate(liveNote.updatedAt), [liveNote.updatedAt]);
   const sourceMedia = useMemo(
     () => extractPrimaryMediaFromDoc(liveNote.document),
@@ -687,23 +694,42 @@ export function CardDetailView({
                   <span>Place in workspace</span>
                 </Button>
               </div>
-              {placements.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {placements.map((placement) => (
-                    <button
-                      key={placement.instanceId}
-                      type="button"
-                      onClick={() => onNavigateToWorkspace?.(placement.workspaceId, liveNote.id)}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 text-sm font-medium text-ink transition-colors hover:border-accent hover:bg-tint"
-                    >
-                      <WorkspaceEntityIcon size={13} className="shrink-0 text-muted" />
-                      <span className="max-w-[220px] truncate">
-                        {placement.workspaceTitle.trim() || "Untitled workspace"}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              {placements.length > 0 && (() => {
+                const grouped = new Map<string, { workspaceId: string; workspaceTitle: string; count: number }>();
+                for (const placement of placements) {
+                  const existing = grouped.get(placement.workspaceId);
+                  if (existing) {
+                    existing.count += 1;
+                  } else {
+                    grouped.set(placement.workspaceId, {
+                      workspaceId: placement.workspaceId,
+                      workspaceTitle: placement.workspaceTitle.trim() || "Untitled workspace",
+                      count: 1,
+                    });
+                  }
+                }
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Array.from(grouped.values()).map((item) => (
+                      <button
+                        key={item.workspaceId}
+                        type="button"
+                        title={item.count > 1 ? `${item.workspaceTitle} (${item.count} placements)` : item.workspaceTitle}
+                        onClick={() => onNavigateToWorkspace?.(item.workspaceId, liveNote.id)}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 text-sm font-medium text-ink transition-colors hover:border-accent hover:bg-tint"
+                      >
+                        <WorkspaceEntityIcon size={13} className="shrink-0 text-muted" />
+                        <span className="max-w-[220px] truncate">{item.workspaceTitle}</span>
+                        {item.count > 1 && (
+                          <span className="shrink-0 rounded bg-tint px-1 text-2xs font-medium tabular-nums text-muted">
+                            ×{item.count}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             {backlinks.length > 0 && (
@@ -887,52 +913,6 @@ export function CardDetailView({
     </AnchoredPopover>
   );
 
-  const pdfNotesSlot = isPdfSourceWorkspace ? (
-    <div className="flex min-h-full flex-col">
-      <div className="mb-2 flex flex-wrap items-center gap-1.5">
-        <TagPickerChips
-          tags={tags}
-          compact
-          onAssignTag={async (tag) => {
-            await assignNoteTag(liveNote.id, tag.id);
-            setTags((prev) => (prev.some((t) => t.id === tag.id) ? prev : [...prev, tag]));
-          }}
-          onRemoveTag={async (tagId) => {
-            await removeNoteTag(liveNote.id, tagId);
-            setTags((prev) => prev.filter((t) => t.id !== tagId));
-          }}
-        />
-      </div>
-
-      <div
-        ref={editorRegionRef}
-        className="flex min-h-[260px] flex-1 flex-col text-sm leading-relaxed"
-      >
-        <BlockNoteEditor
-          key={`${liveNote.id}-pdf-notes`}
-          noteId={liveNote.id}
-          workspaceId=""
-          document={cleanBodyDocument}
-          minHeight={260}
-          fillContainer
-          autoFocus={false}
-          highlightBlockId={highlightBlockId}
-          placeholder="Write notes about this PDF, or type @ to link a card…"
-          transformExternalDocument={(doc) => stripPrimaryMediaFromDoc(splitCardDocTitleAndBody(doc).bodyDoc).notesDoc}
-          onDocumentChange={handlePdfNotesBodyChange}
-          readDocument={() => cleanBodyDocRef.current}
-          onResize={() => undefined}
-          onError={(message) => setEditorError(message)}
-          onEscape={() => undefined}
-          onNavigateNote={handleEditorNavigateNote}
-          onOpenWorkspace={handleEditorOpenWorkspace}
-        />
-      </div>
-
-      {renderConnectionsFooter(true)}
-    </div>
-  ) : undefined;
-
   const pdfHeaderLeftSlot = isPdfSourceWorkspace ? (
     <div
       className="flex min-w-0 flex-1 items-center gap-1 text-sm text-muted max-[760px]:ml-8"
@@ -1011,14 +991,12 @@ export function CardDetailView({
             initialPage={initialPage}
             initialHighlightId={initialHighlightId}
             initialTimestamp={initialTimestamp}
-            notesSlot={pdfNotesSlot}
             highlights={backlinks}
             onHighlightCreated={refreshNoteInfo}
             onHighlightDeleted={refreshNoteInfo}
             onOpenCard={onOpenRelatedCard}
             onOpenInSideCards={onOpenInSideCards}
             onPlaceOnWorkspace={handlePlaceNoteById}
-            onInsertHighlightsToNotes={handleInsertHighlightsToNotes}
           />
         </div>
 
@@ -1052,15 +1030,15 @@ export function CardDetailView({
     : null;
 
   return (
-    <div className="flex min-h-full w-full flex-1 flex-col bg-surface">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-surface">
       <header
-        className="sticky top-0 z-[var(--z-sticky)] flex h-10 shrink-0 items-center justify-between gap-2 bg-surface px-3 max-[760px]:pl-11"
+        className="z-[var(--z-sticky)] flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/60 bg-surface px-3 max-[760px]:pl-11"
         style={{
           paddingLeft: "calc(12px + var(--desktop-top-left-inset, 0px))",
           paddingRight: "calc(12px + var(--desktop-top-right-inset, 0px))",
         }}
       >
-        <div className="flex min-w-0 items-center gap-1 text-sm text-muted">
+        <div className="flex min-w-0 flex-1 items-center gap-1 text-sm text-muted">
           {historyControls}
           {historyControls && (headerTitleSlot || parentLink) && (
             <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
@@ -1129,9 +1107,10 @@ export function CardDetailView({
         />
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface">
+        {belowHeaderSlot}
         <div
-          className="flex min-h-0 min-w-0 flex-1 cursor-text flex-col"
+          className="flex min-w-0 flex-1 cursor-text flex-col"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
               event.preventDefault();
@@ -1141,7 +1120,7 @@ export function CardDetailView({
         >
           <div
             className={cn(
-              "mx-auto flex min-h-full w-full flex-1 flex-col pt-6 pb-10 max-[600px]:px-4 max-[600px]:pt-5",
+              "mx-auto flex w-full flex-1 flex-col pt-6 pb-10 max-[600px]:px-4 max-[600px]:pt-5",
               isFullWidth ? "max-w-none px-12" : "max-w-[740px] px-6",
             )}
           >
@@ -1171,17 +1150,7 @@ export function CardDetailView({
               </div>
             ) : (
               <>
-                <div
-                  className={cn(highlightSwatch && "relative pl-3.5")}
-                  data-highlight-card-tone={liveNote.kind === "highlight" ? highlightTone : undefined}
-                >
-                  {highlightSwatch && (
-                    <span
-                      className="pointer-events-none absolute inset-y-0.5 left-0 w-[3px] rounded-full"
-                      style={{ backgroundColor: highlightSwatch.border }}
-                      aria-hidden="true"
-                    />
-                  )}
+                <div>
                   <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
                     {liveNote.kind && liveNote.kind !== "note" && (
                       <span
@@ -1297,8 +1266,9 @@ export function CardDetailView({
 
                 <div
                   ref={editorRegionRef}
-                  className="mt-3.5 flex min-h-[340px] flex-1 flex-col text-base leading-[1.65]"
+                  className="mt-3.5 flex min-h-[340px] flex-1 flex-col text-base leading-[1.55]"
                 >
+                  {titleEyebrow}
                   <input
                     ref={titleInputRef}
                     type="text"
@@ -1312,7 +1282,7 @@ export function CardDetailView({
                         focusEditor();
                       }
                     }}
-                    className="mb-1 w-full border-0 bg-transparent p-0 text-title leading-tight font-semibold tracking-tight text-ink placeholder:text-muted/45 focus:outline-none"
+                    className="mb-2.5 w-full border-0 bg-transparent p-0 text-[1.43em] leading-[1.25] font-semibold text-ink placeholder:text-muted/45 focus:outline-none"
                   />
                   <BlockNoteEditor
                     key={liveNote.id}

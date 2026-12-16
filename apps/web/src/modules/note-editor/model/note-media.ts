@@ -368,9 +368,13 @@ export function formatSourceMediaMarkdown(options: {
   title: string;
   mediaType: "pdf" | "video" | "audio";
   src: string;
+  includeHeading?: boolean;
 }): string {
   const title = options.title.trim() || "Untitled Source";
   const src = options.src.trim();
+  if (options.includeHeading === false) {
+    return `[${options.mediaType}: ${title}](${src})\n`;
+  }
   return `# ${title}\n\n[${options.mediaType}: ${title}](${src})\n\n`;
 }
 
@@ -383,12 +387,13 @@ export function formatHighlightCardMarkdown(options: {
   highlightId?: string;
   timestampSeconds?: number;
 }): string {
-  const quoteLines = options.quote
+  const highlightText = options.quote
     .trim()
     .split(/\r?\n/)
-    .map((line) => (line.trim() ? `> ${line.trim()}` : ">"))
+    .map((line) => line.trim())
+    .filter(Boolean)
     .join("\n");
-  const parts: string[] = [quoteLines || ">"];
+  const parts: string[] = highlightText ? [highlightText] : [];
 
   const annotation = options.annotation?.trim();
   if (annotation) parts.push(annotation);

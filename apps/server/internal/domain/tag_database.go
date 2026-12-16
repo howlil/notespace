@@ -196,9 +196,24 @@ func ValidateCardPropertyValue(prop TagProperty, raw json.RawMessage) (json.RawM
 		}
 		return marshalCompactJSON(out)
 
+	case "rollup", "formula":
+		return nil, false, apperr.Invalid("Computed properties are read-only")
+
 	default:
 		return nil, false, apperr.Invalid("Unsupported property kind")
 	}
+}
+
+// NormalizeJSONObject validates an optional JSON object payload (defaulting empty/null to "{}").
+func NormalizeJSONObject(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage("{}"), nil
+	}
+	if len(trimmed) > maxPropertyTextBytes || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, ErrTagInvalid
+	}
+	return trimmed, nil
 }
 
 func marshalCompactJSON(v any) (json.RawMessage, bool, error) {
@@ -482,6 +497,23 @@ func formatTagPropertyDisplayValue(prop TagProperty, raw any, cardTitleByID map[
 	}
 }
 
+// TagFilterNeedsMembership reports whether filterGroup needs card workspace
+// placements and/or tag memberships hydrated before evaluation.
+func TagFilterNeedsMembership(filterGroup *TagFilterGroup) (needsWorkspaces bool, needsTags bool) {
+	if filterGroup == nil {
+		return false, false
+	}
+	for _, rule := range filterGroup.Rules {
+		switch rule.Field {
+		case "workspace_id":
+			needsWorkspaces = true
+		case "tag_id":
+			needsTags = true
+		}
+	}
+	return needsWorkspaces, needsTags
+}
+
 func resolveTagFieldRaw(
 	card NoteSummary,
 	field string,
@@ -496,6 +528,23 @@ func resolveTagFieldRaw(
 		return resolvedTagField{raw: card.CreatedAt, text: card.CreatedAt, kind: "system_date"}
 	case "updated_at":
 		return resolvedTagField{raw: card.UpdatedAt, text: card.UpdatedAt, kind: "system_date"}
+	case "kind":
+		k := NormalizeNoteKind(card.Kind)
+		return resolvedTagField{raw: k, text: k, kind: "select"}
+	case "workspace_id":
+		ids := make([]any, 0, len(card.WorkspaceIDs))
+		for _, id := range card.WorkspaceIDs {
+			ids = append(ids, id)
+		}
+		return resolvedTagField{raw: ids, text: strings.Join(card.WorkspaceIDs, ", "), kind: "multi_select"}
+	case "tag_id":
+		ids := make([]any, 0, len(card.Tags))
+		names := make([]string, 0, len(card.Tags))
+		for _, t := range card.Tags {
+			ids = append(ids, t.ID)
+			names = append(names, t.Name)
+		}
+		return resolvedTagField{raw: ids, text: strings.Join(names, ", "), kind: "multi_select"}
 	}
 	raw := valuesByPropID[field]
 	prop, ok := propertiesByID[field]

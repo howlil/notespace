@@ -8,6 +8,7 @@ export type SelectMenuOption = {
   label: string;
   description?: string;
   icon?: ReactNode;
+  group?: string;
 };
 
 type SelectMenuSize = "xs" | "sm" | "md";
@@ -197,49 +198,63 @@ export function SelectMenu({
         horizontalAlignment={horizontalAlignment}
         role="menu"
         aria-label={ariaLabel}
-        className="max-h-[min(320px,calc(100dvh-16px))] rounded-xl p-1"
+        className="max-h-[min(320px,calc(100dvh-16px))] rounded-lg p-1"
       >
         <div className="grid gap-0.5" style={{ width: menuWidth - 10 }} onKeyDown={handleMenuKeyDown}>
           {options.map((option, index) => {
             const isSelected = option.value === value;
             const isHighlighted = index === highlightedIndex;
+            const prevGroup = index > 0 ? options[index - 1]?.group : undefined;
+            const showGroupHeader = Boolean(option.group && option.group !== prevGroup);
             return (
-              <button
-                key={option.value}
-                ref={(node) => {
-                  optionRefs.current[index] = node;
-                }}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isSelected}
-                tabIndex={isHighlighted ? 0 : -1}
-                onMouseEnter={() => setHighlightedIndex(index)}
-                onClick={() => selectOption(option.value)}
-                className={cn(
-                  "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-accent",
-                  isSelected
-                    ? "bg-tint text-accent"
-                    : isHighlighted
-                      ? "bg-tint/70 text-ink"
-                      : "text-ink hover:bg-tint/70",
-                )}
-              >
-                <span className="flex min-w-0 flex-1 items-center gap-2">
-                  {option.icon && <span className="shrink-0 text-muted">{option.icon}</span>}
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{option.label}</span>
-                    {option.description && (
-                      <span className="mt-0.5 block truncate text-xs text-muted">{option.description}</span>
+              <div key={option.value} className="contents">
+                {showGroupHeader && (
+                  <div
+                    role="presentation"
+                    className={cn(
+                      "px-2 pt-1.5 pb-0.5 text-2xs font-semibold uppercase tracking-wide text-muted",
+                      index > 0 && "mt-1 border-t border-line/70",
                     )}
+                  >
+                    {option.group}
+                  </div>
+                )}
+                <button
+                  ref={(node) => {
+                    optionRefs.current[index] = node;
+                  }}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isSelected}
+                  tabIndex={isHighlighted ? 0 : -1}
+                  onMouseEnter={() => setHighlightedIndex(index)}
+                  onClick={() => selectOption(option.value)}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-accent",
+                    isSelected
+                      ? "bg-tint text-accent"
+                      : isHighlighted
+                        ? "bg-tint/70 text-ink"
+                        : "text-ink hover:bg-tint/70",
+                  )}
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    {option.icon && <span className="shrink-0 text-muted">{option.icon}</span>}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{option.label}</span>
+                      {option.description && (
+                        <span className="mt-0.5 block truncate text-xs text-muted">{option.description}</span>
+                      )}
+                    </span>
                   </span>
-                </span>
-                <Check
-                  size={14}
-                  strokeWidth={2}
-                  aria-hidden="true"
-                  className={cn("shrink-0 text-accent transition-opacity", isSelected ? "opacity-100" : "opacity-0")}
-                />
-              </button>
+                  <Check
+                    size={14}
+                    strokeWidth={2}
+                    aria-hidden="true"
+                    className={cn("shrink-0 text-accent transition-opacity", isSelected ? "opacity-100" : "opacity-0")}
+                  />
+                </button>
+              </div>
             );
           })}
         </div>

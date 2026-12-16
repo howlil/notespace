@@ -246,8 +246,8 @@ export function WorkspaceMapTreeView({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-surface px-4 pt-1 pb-8 no-scrollbar">
-      <div className="mx-auto flex w-full max-w-[1240px] flex-col">
+    <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-surface px-4 pt-1 pb-8 no-scrollbar">
+      <div className="mx-auto flex w-full max-w-[1240px] min-w-0 flex-col">
         {rows.length === 0 ? (
           <EmptyState
             icon={<WorkspaceEntityIcon size={20} />}
@@ -256,7 +256,7 @@ export function WorkspaceMapTreeView({
             className="mt-6"
           />
         ) : (
-          <ul role="tree" aria-label="Workspaces hierarchy" className="m-0 grid list-none gap-0.5 p-0">
+          <ul role="tree" aria-label="Workspaces hierarchy" className="m-0 flex min-w-0 flex-col list-none gap-0.5 p-0">
             {rows.map(({ workspace, depth, hasChildren }) => {
               const isExpanded = !collapsedIds.has(workspace.id);
               const isEditing = editingWorkspaceId === workspace.id;
@@ -268,7 +268,7 @@ export function WorkspaceMapTreeView({
                   role="treeitem"
                   aria-expanded={hasChildren ? isExpanded : undefined}
                   aria-level={depth + 1}
-                  className="group flex min-h-8 items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-tint/60 focus-within:bg-tint/60"
+                  className="group flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-tint/60 focus-within:bg-tint/60"
                 >
                   {depth > 0 && (
                     <span className="flex shrink-0 items-stretch self-stretch" aria-hidden="true">

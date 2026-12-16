@@ -300,10 +300,12 @@ test("Heptabase-clean creation points: Map creates workspaces, Cards creates car
     assert.equal((await api(`/api/workspaces/${wsId}`)).title, createdWorkspaceTitle);
     await visible(".excalidraw__canvas.interactive");
 
-    // Cards page "Card" create button creates & opens /cards/:noteId.
+    // Cards page "Card" create button creates a card in the Card Popup, which can be opened as a tab (/cards/:noteId).
     await click(role("link", "Cards", { exact: true, scope: "#notespace-home-sidebar" }));
     await waitUrl(/\/cards$/);
     await click(role("button", "Card", { exact: true, scope: "main" }));
+    await visible("[data-card-popup]");
+    await click(role("button", "Open as tab", { exact: true, scope: "[data-card-popup]" }));
     await waitUrl(/\/cards\/[^/]+$/);
     const noteId = await evaluate("html", () => window.location.pathname.split("/").pop());
     createdNoteIds.push(noteId);

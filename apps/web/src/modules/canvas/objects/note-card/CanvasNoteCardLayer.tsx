@@ -12,7 +12,6 @@ import {
   type NoteSaveStatus,
 } from "../../../note-editor";
 import { CanvasNoteCard, type CanvasViewport } from "./CanvasNoteCard";
-import { useCanvasNoteProperties, useCanvasNoteTags } from "./use-canvas-note-tags";
 
 export type { NoteActivationPoint };
 
@@ -25,8 +24,8 @@ type CanvasNoteCardLayerProps = {
   viewport: CanvasViewport;
   selectedElementId: string | null;
   editingElementId: string | null;
+  dropTargetElementId?: string | null;
   fullFoldedTitles?: boolean;
-  showTagsAndProperties?: boolean;
   historyNoteId?: string | null;
   trashNoteId?: string | null;
   activationPoint?: NoteActivationPoint | null;
@@ -68,8 +67,8 @@ function CanvasNoteCardLayerInner({
   viewport,
   selectedElementId,
   editingElementId,
+  dropTargetElementId = null,
   fullFoldedTitles = false,
-  showTagsAndProperties = true,
   historyNoteId = null,
   trashNoteId = null,
   activationPoint,
@@ -88,8 +87,6 @@ function CanvasNoteCardLayerInner({
   onError,
 }: Omit<CanvasNoteCardLayerProps, "noteStore" | "onUpdateNote"> & { store: CanvasNoteStore }) {
   const snapshot = useCanvasNoteSnapshot(store);
-  const tagsByNoteId = useCanvasNoteTags(workspaceId);
-  const propertiesByNoteId = useCanvasNoteProperties(workspaceId);
   const noteElements = useMemo(() => elements.flatMap((element) => {
     const reference = readCanvasNoteReference(element);
     return reference ? [{ element, reference }] : [];
@@ -135,11 +132,10 @@ function CanvasNoteCardLayerInner({
             viewport={viewport}
             selected={selectedElementId === element.id}
             editing={editingElementId === element.id}
+            dropTarget={dropTargetElementId === element.id}
             fullFoldedTitle={fullFoldedTitles}
             activationPoint={editingElementId === element.id ? activationPoint : null}
             highlightBlockId={highlightNoteId === reference.noteId ? highlightBlockId : null}
-            tags={showTagsAndProperties ? tagsByNoteId.get(reference.noteId) : undefined}
-            properties={showTagsAndProperties ? propertiesByNoteId.get(reference.noteId) : undefined}
             onEditingChange={onEditingChange}
             onDocumentChange={store.queue}
             readDocument={store.readDocument}

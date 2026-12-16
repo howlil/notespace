@@ -1,5 +1,5 @@
 import { useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, Copy, CopyPlus, ExternalLink, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { ArrowUpRight, BookOpen, Check, Copy, CopyPlus, ExternalLink, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import type { NoteSummary } from "../../platform/api/note-api";
 import {
   AnchoredPopover,
@@ -21,6 +21,7 @@ export type NoteCardPreviewProps = {
   note: NoteSummary;
   layout?: "grid" | "list" | "compact";
   selected?: boolean;
+  selectionVisible?: boolean;
   reserveTopRight?: boolean;
   onSelect: (note: NoteSummary) => void;
   onPlace?: (note: NoteSummary) => void;
@@ -51,6 +52,7 @@ export function NoteCardPreview({
   note,
   layout = "grid",
   selected = false,
+  selectionVisible = false,
   reserveTopRight = false,
   onSelect,
   onPlace,
@@ -118,6 +120,41 @@ export function NoteCardPreview({
       event.stopPropagation();
       openNoteInBackgroundTab();
     }
+  };
+
+  const renderSelectionControl = () => {
+    if (!onToggleSelection) return null;
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={selected}
+        aria-label={`Select ${title}`}
+        title={selected ? "Deselect card" : "Select card"}
+        className={cn(
+          "inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-opacity duration-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+          selected || selectionVisible
+            ? "opacity-100"
+            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
+        )}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleSelection(note);
+        }}
+      >
+        <span
+          className={cn(
+            "inline-flex size-4 items-center justify-center rounded border transition-colors duration-100",
+            selected
+              ? "border-accent bg-accent text-button-text"
+              : "border-line bg-surface text-transparent hover:border-accent/60",
+          )}
+        >
+          <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+        </span>
+      </button>
+    );
   };
 
   const renderMoreActions = () => {
@@ -268,7 +305,7 @@ export function NoteCardPreview({
       metaParts.push(note.tags.slice(0, 2).map((tag) => `#${tag.name}`).join(" "));
       if (note.tags.length > 2) metaParts.push(`+${note.tags.length - 2}`);
     }
-    if (note.relatedReason) metaParts.push(note.relatedReason);
+    if (!hidePlacementBadge && note.relatedReason) metaParts.push(note.relatedReason);
 
     return (
       <article
@@ -353,7 +390,7 @@ export function NoteCardPreview({
       <article
         data-note-card-id={note.id}
         className={cn(
-          "group relative flex items-center justify-between gap-2 rounded-lg border text-left transition-[border-color,background-color] duration-150",
+          "group relative flex min-w-0 items-center justify-between gap-2 rounded-lg border text-left transition-[border-color,background-color] duration-150",
           selected
             ? "border-accent bg-tint/50"
             : "border-line/85 bg-surface hover:border-accent/45 hover:bg-tint/25",
@@ -397,12 +434,20 @@ export function NoteCardPreview({
             </div>
           )}
         </button>
-        <div className="flex shrink-0 items-center pr-2">
+        <div className="flex shrink-0 items-center gap-0.5 pr-2">
+          {renderSelectionControl()}
           {renderMoreActions()}
         </div>
       </article>,
     );
   }
+
+  const hasSelectionControl = Boolean(onToggleSelection);
+  const titleRightPad = hasSelectionControl && hasMoreActions
+    ? "pr-13"
+    : (reserveTopRight || hasMoreActions || hasSelectionControl)
+      ? "pr-6"
+      : "";
 
   return wrapWithContextMenu(
     <article
@@ -417,18 +462,18 @@ export function NoteCardPreview({
     >
       <button
         type="button"
-        className="w-full min-w-0 flex-1 space-y-1.5 rounded-lg px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="flex w-full min-w-0 flex-1 flex-col justify-start space-y-1.5 rounded-lg px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         aria-label={`Open ${title}`}
         onClick={handlePrimaryClick}
         onMouseDown={handlePrimaryMouseDown}
         onAuxClick={handlePrimaryAuxClick}
       >
-        <div className={cn("flex items-start justify-between gap-1.5", (reserveTopRight || hasMoreActions) && "pr-6")}>
-          <div className="flex min-w-0 items-start gap-1.5">
+        <div className={cn("flex w-full items-start justify-between gap-1.5", titleRightPad)}>
+          <div className="flex min-w-0 flex-1 items-start gap-1.5">
             {note.kind && note.kind !== "note" && (
               <CardKindIcon kind={note.kind} size={12} className="mt-[3px] shrink-0 text-muted" />
             )}
-            <div className="line-clamp-2 text-nav font-semibold leading-snug text-ink">{title}</div>
+            <div className="min-w-0 flex-1 line-clamp-2 break-words text-nav font-semibold leading-snug text-ink">{title}</div>
           </div>
           {note.relatedReason && (
             <Badge variant="subtle" className="shrink-0 max-w-[110px] truncate">
@@ -454,8 +499,9 @@ export function NoteCardPreview({
           </div>
         )}
       </button>
-      {hasMoreActions && (
-        <div className="absolute top-2 right-2">
+      {(hasSelectionControl || hasMoreActions) && (
+        <div className="absolute top-2 right-2 flex items-center gap-0.5">
+          {renderSelectionControl()}
           {renderMoreActions()}
         </div>
       )}

@@ -124,8 +124,15 @@ export type MindmapCardPreview = {
   excerpt?: string;
   kind?: NoteKind;
   highlightColor?: NoteHighlightTone;
+  sourceTitle?: string;
   sourceLocationLabel?: string;
   tags?: readonly string[];
+};
+
+export type MindmapCardRenderOptions = {
+  editing: boolean;
+  activationPoint?: { clientX: number; clientY: number } | null;
+  onEscapeEdit: () => void;
 };
 
 export type MindmapViewport = {

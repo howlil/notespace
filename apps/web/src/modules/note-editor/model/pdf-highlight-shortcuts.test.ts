@@ -5,9 +5,9 @@ import { resolvePendingHighlightShortcut } from "./pdf-highlight-shortcuts.ts";
 describe("resolvePendingHighlightShortcut", () => {
   const canPlace = { canPlaceOnCanvas: true };
 
-  it("maps S, A and D to highlight, annotate and place", () => {
+  it("maps S and D to highlight and place", () => {
     assert.deepEqual(resolvePendingHighlightShortcut({ key: "s" }, canPlace), { type: "save", placeOnCanvas: false });
-    assert.deepEqual(resolvePendingHighlightShortcut({ key: "A" }, canPlace), { type: "annotate" });
+    assert.equal(resolvePendingHighlightShortcut({ key: "A" }, canPlace), null);
     assert.deepEqual(resolvePendingHighlightShortcut({ key: "d" }, canPlace), { type: "save", placeOnCanvas: true });
   });
 

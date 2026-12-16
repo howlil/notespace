@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { Trash2, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { MapPin, Trash2, X } from "lucide-react";
 import { TagPropertyValueCell, type TagProperty } from "../../modules/note-editor";
-import { Button, ConfirmDialog, IconButton } from "../../shared/ui";
+import { Button, ConfirmDialog, IconButton, SelectMenu } from "../../shared/ui";
 
 type TagBulkActionBarProps = {
   selectedCount: number;
@@ -12,12 +12,11 @@ type TagBulkActionBarProps = {
   busy: boolean;
   onSelectAll: () => void;
   onClear: () => void;
+  onPlace?: () => void;
   onChangeTags: (addTagIds: string[], removeTagIds: string[]) => void;
   onSetProperty: (propertyId: string, value: unknown) => void;
   onTrash: () => void;
 };
-
-const SELECT_CLASS = "h-7 max-w-44 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink";
 
 export function TagBulkActionBar({
   selectedCount,
@@ -28,6 +27,7 @@ export function TagBulkActionBar({
   busy,
   onSelectAll,
   onClear,
+  onPlace,
   onChangeTags,
   onSetProperty,
   onTrash,
@@ -36,7 +36,27 @@ export function TagBulkActionBar({
   const [propertyId, setPropertyId] = useState("");
   const [value, setValue] = useState<unknown>(null);
   const [confirmingTrash, setConfirmingTrash] = useState(false);
-  const property = properties.find((p) => p.id === propertyId) ?? null;
+  const editableProperties = useMemo(
+    () => properties.filter((p) => p.kind !== "rollup" && p.kind !== "formula"),
+    [properties],
+  );
+  const property = editableProperties.find((p) => p.id === propertyId) ?? null;
+
+  const tagMenuOptions = useMemo(
+    () => [
+      { value: "", label: "Tag…" },
+      ...tagOptions.map((tag) => ({ value: tag.id, label: tag.label })),
+    ],
+    [tagOptions],
+  );
+
+  const propertyMenuOptions = useMemo(
+    () => [
+      { value: "", label: "Property…" },
+      ...editableProperties.map((p) => ({ value: p.id, label: p.name })),
+    ],
+    [editableProperties],
+  );
 
   return (
     <div
@@ -49,18 +69,27 @@ export function TagBulkActionBar({
         {selectedCount < loadedCount ? (
           <Button size="xs" variant="ghost" onClick={onSelectAll}>Select all {loadedCount}</Button>
         ) : null}
-        <IconButton size="sm" aria-label="Clear selection" onClick={onClear}>
+        <IconButton size="xs" aria-label="Clear selection" onClick={onClear}>
           <X className="size-3.5" aria-hidden="true" />
         </IconButton>
       </div>
 
+      {onPlace ? (
+        <Button size="xs" variant="secondary" disabled={busy} onClick={onPlace}>
+          <MapPin className="size-3.5" aria-hidden="true" />
+          <span>Place in workspace</span>
+        </Button>
+      ) : null}
+
       <div className="flex items-center gap-1.5">
-        <select aria-label="Tag to add or remove" value={tagId} onChange={(e) => setTagId(e.target.value)} className={SELECT_CLASS}>
-          <option value="">Tag…</option>
-          {tagOptions.map((tag) => (
-            <option key={tag.id} value={tag.id}>{tag.label}</option>
-          ))}
-        </select>
+        <SelectMenu
+          aria-label="Tag to add or remove"
+          size="xs"
+          value={tagId}
+          onChange={setTagId}
+          options={tagMenuOptions}
+          className="max-w-44"
+        />
         <Button size="xs" variant="secondary" disabled={busy || !tagId} onClick={() => onChangeTags([tagId], [])}>
           Add tag
         </Button>
@@ -69,23 +98,20 @@ export function TagBulkActionBar({
         </Button>
       </div>
 
-      {properties.length > 0 ? (
+      {editableProperties.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
+          <SelectMenu
             aria-label="Property to set"
+            size="xs"
             value={property?.id ?? ""}
-            onChange={(e) => {
-              const next = properties.find((p) => p.id === e.target.value);
+            onChange={(nextId) => {
+              const next = editableProperties.find((p) => p.id === nextId);
               setPropertyId(next?.id ?? "");
               setValue(next?.kind === "checkbox" ? false : null);
             }}
-            className={SELECT_CLASS}
-          >
-            <option value="">Property…</option>
-            {properties.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
+            options={propertyMenuOptions}
+            className="max-w-44"
+          />
           {property ? (
             <>
               <TagPropertyValueCell

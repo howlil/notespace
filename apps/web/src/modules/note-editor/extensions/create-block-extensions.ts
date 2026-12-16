@@ -19,7 +19,6 @@ import {
 } from "./knowledge-nodes";
 import { InlineMathNode, MathBlockNode } from "./math-nodes";
 import { BookmarkBlockNode, ImageBlockNode, MediaBlockNode } from "./media-nodes";
-import { MermaidBlockNode } from "./mermaid-node";
 import { OrderedListStyle } from "./ordered-list-style";
 import {
   NotespaceTable,
@@ -33,7 +32,7 @@ import { ToggleContentNode, ToggleNode, ToggleSummaryNode } from "./toggle-node"
 
 export interface BlockEditorCallbacks {
   onNavigateReference?: ReferenceNavigateHandler;
-  onUploadFiles?: (files: File[]) => void | Promise<void>;
+  onUploadFiles?: (files: File[], options?: { compact?: boolean }) => void | Promise<void>;
   onCopyMarkdown?: (markdown: string, blockIds: string[]) => void;
   onSelectionChange?: (selection: BlockSelectionState) => void;
 }
@@ -69,7 +68,7 @@ export function createBlockEditorCallbacks(
       : {}),
     ...(initial.onUploadFiles
       ? {
-          onUploadFiles: (files) => source().onUploadFiles?.(files),
+          onUploadFiles: (files, options) => source().onUploadFiles?.(files, options),
         }
       : {}),
     ...(initial.onCopyMarkdown
@@ -111,13 +110,22 @@ export function createBlockEditorExtensions(
     }),
     Underline,
     Placeholder.configure({
-      placeholder: ({ node }) => {
+      placeholder: ({ editor, node, pos }) => {
         if (node.type.name === "heading") {
           const level = typeof node.attrs.level === "number" ? node.attrs.level : 1;
           return `Heading ${level}`;
         }
         if (node.type.name === "toggleSummary") {
           return "Toggle";
+        }
+        if (typeof pos === "number" && pos >= 0 && pos <= editor.state.doc.content.size) {
+          const $pos = editor.state.doc.resolve(pos);
+          for (let depth = $pos.depth; depth > 0; depth -= 1) {
+            const parentName = $pos.node(depth).type.name;
+            if (parentName === "tableCell" || parentName === "tableHeader") {
+              return "";
+            }
+          }
         }
         return placeholderText;
       },
@@ -138,7 +146,6 @@ export function createBlockEditorExtensions(
     SafeLinkMark,
     InlineMathNode,
     MathBlockNode,
-    MermaidBlockNode,
     CodeBlockNode,
     NotespaceTable,
     NotespaceTableRow,

@@ -7,7 +7,6 @@ import {
   FilePlus2,
   GitBranch,
   LocateFixed,
-  Maximize2,
   PanelRightOpen,
   Pencil,
   Plus,
@@ -52,7 +51,6 @@ export type NativeMindmapContextMenuProps = {
   onSelectEdgeStyle: (edgeStyle: MindmapEdgeStyle) => void;
   onCopyMarkdown: () => void;
   onExportSvg?: () => void;
-  onFocusMindmap?: () => void;
   onOpenCard?: () => void;
   onLocateCardInPdf?: () => void;
   onUnlinkCard?: () => void;
@@ -94,7 +92,6 @@ export function NativeMindmapContextMenu({
   onSelectEdgeStyle,
   onCopyMarkdown,
   onExportSvg,
-  onFocusMindmap,
   onOpenCard,
   onLocateCardInPdf,
   onUnlinkCard,
@@ -128,16 +125,16 @@ export function NativeMindmapContextMenu({
   return (
     <FloatingRectPortal
       rect={anchor}
-      width={236}
-      height={390}
+      width={272}
+      height={420}
       placement="below"
       gap={4}
       role="menu"
       ariaLabel={isRoot ? "Mindmap root actions" : "Mindmap node actions"}
-      className="z-[var(--z-context-menu)] w-60 rounded-xl border border-line bg-surface p-1.5 text-ink"
+      className="z-[var(--z-context-menu)] w-[272px] overflow-hidden rounded-xl border border-line bg-surface p-1.5 text-ink"
       onMouseDown={(event) => event.stopPropagation()}
     >
-      <div ref={menuRef} className="grid gap-0.5">
+      <div ref={menuRef} className="grid min-w-0 gap-0.5">
         {/* Branch color palette */}
         <div className="grid gap-1.5 px-1.5 pt-0.5 pb-1.5">
           <SectionLabel title={isRoot ? "Mindmap root" : "Branch color"} />
@@ -169,17 +166,15 @@ export function NativeMindmapContextMenu({
         <MenuDivider />
 
         {/* Node tree actions */}
-        {!isLinkedCard && (
-          <MenuItem
-            icon={<Pencil className="size-3.5" />}
-            label="Edit label"
-            shortcut="F2"
-            onClick={() => {
-              onClose();
-              onEditText();
-            }}
-          />
-        )}
+        <MenuItem
+          icon={<Pencil className="size-3.5" />}
+          label={isLinkedCard ? "Edit card" : "Edit label"}
+          shortcut="F2"
+          onClick={() => {
+            onClose();
+            onEditText();
+          }}
+        />
         <MenuItem
           icon={<GitBranch className="size-3.5" />}
           label="Add child"
@@ -220,14 +215,17 @@ export function NativeMindmapContextMenu({
           <div className="grid grid-cols-4 gap-1" role="group" aria-label="Mindmap layout">
             {MINDMAP_LAYOUT_DIRECTIONS.map((dir) => {
               const active = layout === dir;
+              const label = LAYOUT_SHORT_LABELS[dir];
               return (
                 <button
                   key={dir}
                   type="button"
+                  title={label}
+                  aria-label={`Layout: ${label}`}
                   aria-pressed={active}
                   className={cn(
                     menuSegmentedBtnClass,
-                    "h-6 px-1 text-2xs",
+                    "h-7 px-1",
                     active
                       ? "border-accent bg-tint text-accent"
                       : "border-line bg-canvas text-muted hover:bg-tint hover:text-ink",
@@ -237,7 +235,32 @@ export function NativeMindmapContextMenu({
                     onClose();
                   }}
                 >
-                  {LAYOUT_SHORT_LABELS[dir]}
+                  <svg viewBox="0 0 18 14" className="h-3.5 w-4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {dir === "right" && (
+                      <>
+                        <circle cx="3" cy="7" r="1.5" fill="currentColor" stroke="none" />
+                        <path d="M5 7h4m0-4h6M9 3v8m0 0h6" />
+                      </>
+                    )}
+                    {dir === "left" && (
+                      <>
+                        <circle cx="15" cy="7" r="1.5" fill="currentColor" stroke="none" />
+                        <path d="M13 7H9m0-4H3m6 0v8m0 0H3" />
+                      </>
+                    )}
+                    {dir === "balanced" && (
+                      <>
+                        <circle cx="9" cy="7" r="1.6" fill="currentColor" stroke="none" />
+                        <path d="M7 7H5m0-3.5H2M5 3.5v7M5 10.5H2M11 7h2m0-3.5h3M13 3.5v7m0 0h3" />
+                      </>
+                    )}
+                    {dir === "down" && (
+                      <>
+                        <circle cx="9" cy="2.5" r="1.5" fill="currentColor" stroke="none" />
+                        <path d="M9 4.5V7m-5 0h10M4 7v4.5M14 7v4.5" />
+                      </>
+                    )}
+                  </svg>
                 </button>
               );
             })}
@@ -245,14 +268,17 @@ export function NativeMindmapContextMenu({
           <div className="grid grid-cols-2 gap-1" role="group" aria-label="Connector style">
             {MINDMAP_EDGE_STYLES.map((style) => {
               const active = edgeStyle === style;
+              const label = EDGE_LABELS[style];
               return (
                 <button
                   key={style}
                   type="button"
+                  title={label}
+                  aria-label={`Connector: ${label}`}
                   aria-pressed={active}
                   className={cn(
                     menuSegmentedBtnClass,
-                    "h-6 text-2xs",
+                    "h-7",
                     active
                       ? "border-accent bg-tint text-accent"
                       : "border-line bg-canvas text-muted hover:bg-tint hover:text-ink",
@@ -262,7 +288,13 @@ export function NativeMindmapContextMenu({
                     onClose();
                   }}
                 >
-                  {EDGE_LABELS[style]}
+                  <svg viewBox="0 0 24 14" className="h-3.5 w-6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {style === "bezier" ? (
+                      <path d="M3 11 C10 11, 14 3, 21 3" />
+                    ) : (
+                      <path d="M3 11 H12 V3 H21" />
+                    )}
+                  </svg>
                 </button>
               );
             })}
@@ -318,16 +350,6 @@ export function NativeMindmapContextMenu({
           )
         )}
 
-        {onFocusMindmap && (
-          <MenuItem
-            icon={<Maximize2 className="size-3.5" />}
-            label="Focus mindmap"
-            onClick={() => {
-              onClose();
-              onFocusMindmap();
-            }}
-          />
-        )}
         <MenuItem
           icon={<Copy className="size-3.5" />}
           label="Copy as Markdown"

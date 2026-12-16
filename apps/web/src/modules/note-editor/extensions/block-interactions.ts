@@ -20,6 +20,13 @@ import {
   type NoteBlockNode,
 } from "../../../entities/note";
 import { sanitizeExternalHtmlToDoc } from "../model/note-doc-helpers";
+import {
+  createCompactResourceBlock,
+  createExternalImageBlock,
+  extractExternalImagesFromDataTransfer,
+  extractExternalResourcesFromDataTransfer,
+  hasPotentialExternalResourceDrop,
+} from "../model/external-image-drop";
 import { blocksToMarkdown, markdownToNoteDocument } from "../model/note-markdown-codec";
 import {
   copyBlocksAsMarkdown,
@@ -932,7 +939,7 @@ export const FindReplaceExtension = Extension.create({
 export const NOTESPACE_BLOCKS_MIME = "application/x-notespace-blocks";
 
 export interface SmartClipboardExtensionOptions {
-  onUploadFiles?: (files: File[]) => void | Promise<void>;
+  onUploadFiles?: (files: File[], options?: { compact?: boolean }) => void | Promise<void>;
 }
 
 interface SerializedBlocksClipboardPayload {
@@ -1199,6 +1206,71 @@ export const SmartClipboardExtension = Extension.create<SmartClipboardExtensionO
               }
               return true;
             },
+
+            dragover(_view, event) {
+              if (!editor.isEditable) return false;
+              if (!hasPotentialExternalResourceDrop(event.dataTransfer)) return false;
+              event.preventDefault();
+              if (event.dataTransfer) {
+                event.dataTransfer.dropEffect = "copy";
+              }
+              return false;
+            },
+          },
+
+          handleDrop(view, event, _slice, moved) {
+            if (moved || !editor.isEditable) return false;
+            const extracted = extractExternalResourcesFromDataTransfer(event.dataTransfer);
+            if (extracted.length === 0) return false;
+
+            event.preventDefault();
+            event.stopPropagation();
+
+            const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+            if (coords) {
+              const clampedPos = Math.max(0, Math.min(coords.pos, view.state.doc.content.size));
+              view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(clampedPos))));
+            }
+
+            const directBlocks = extracted.flatMap<NoteBlockNode>((item) => {
+              if (item.kind === "image-url") {
+                return [createExternalImageBlock({ src: item.src, alt: item.label })];
+              }
+              if (item.kind === "link") {
+                const isPdfLink = /\.pdf(?:$|\?|#)/i.test(item.url);
+                return [createCompactResourceBlock({
+                  mediaType: "file",
+                  src: item.url,
+                  title: item.label || item.url,
+                  mimeType: isPdfLink ? "application/pdf" : "text/uri-list",
+                })];
+              }
+              return [];
+            });
+            const imageFiles = extracted
+              .filter((item): item is Extract<typeof item, { kind: "file" }> => item.kind === "file" && item.resourceType === "image")
+              .map((item) => item.file);
+            const otherFiles = extracted
+              .filter((item): item is Extract<typeof item, { kind: "file" }> => item.kind === "file" && item.resourceType !== "image")
+              .map((item) => item.file);
+
+            if (directBlocks.length > 0) {
+              const pmNodes = noteBlocksToPmNodes(directBlocks, view.state.schema);
+              if (pmNodes.length > 0) {
+                insertPmBlocksAtSelection(view, pmNodes, false);
+              }
+            }
+
+            const onUploadFiles = getOnUploadFiles();
+            if (onUploadFiles) {
+              if (imageFiles.length > 0) {
+                void onUploadFiles(imageFiles);
+              }
+              if (otherFiles.length > 0) {
+                void onUploadFiles(otherFiles, { compact: true });
+              }
+            }
+            return true;
           },
 
           handlePaste(view, event) {
@@ -1251,6 +1323,15 @@ export const SmartClipboardExtension = Extension.create<SmartClipboardExtensionO
                   event.preventDefault();
                   return true;
                 }
+              }
+              // Handle pasted <img src="data:image/...;base64,..."> thumbnails that sanitizeExternalHtmlToDoc drops
+              const pastedDataImages = extractExternalImagesFromDataTransfer(clipboardData)
+                .filter((item): item is { kind: "file"; file: File } => item.kind === "file")
+                .map((item) => item.file);
+              if (pastedDataImages.length > 0 && onUploadFiles) {
+                event.preventDefault();
+                void onUploadFiles(pastedDataImages);
+                return true;
               }
             }
 

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, LoaderCircle, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Info, LoaderCircle, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, IconButton } from "../controls/button";
@@ -24,6 +24,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const dismissToast = useCallback((id: string) => {
     setToasts((items) => items.filter((item) => item.id !== id));
   }, []);
+  const dismissAllToasts = useCallback(() => {
+    setToasts([]);
+  }, []);
   const updateToast = useCallback((id: string, patch: ToastPatch) => {
     setToasts((items) => updateToastItem(items, id, patch));
   }, []);
@@ -35,7 +38,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ showToast, updateToast, dismissToast }), [showToast, updateToast, dismissToast]);
   return <ToastContext.Provider value={value}>
     {children}
-    <ToastViewport toasts={toasts} dismiss={dismissToast} />
+    <ToastViewport toasts={toasts} dismiss={dismissToast} dismissAll={dismissAllToasts} />
   </ToastContext.Provider>;
 }
 
@@ -43,11 +46,11 @@ function ToastGlyph({ kind }: { kind: ToastKind }) {
   const className = cn("shrink-0",
     kind === "error" ? "text-danger" : kind === "success" ? "text-success" :
     kind === "warning" ? "text-warning" : "text-accent");
-  if (kind === "loading") return <LoaderCircle size={14} className={cn(className, "animate-spin motion-reduce:animate-none")} aria-hidden="true" />;
-  if (kind === "error") return <AlertCircle size={14} className={className} aria-hidden="true" />;
-  if (kind === "warning") return <AlertTriangle size={14} className={className} aria-hidden="true" />;
-  if (kind === "success") return <CheckCircle2 size={14} className={className} aria-hidden="true" />;
-  return <Info size={14} className={className} aria-hidden="true" />;
+  if (kind === "loading") return <LoaderCircle size={15} className={cn(className, "animate-spin motion-reduce:animate-none")} aria-hidden="true" />;
+  if (kind === "error") return <AlertCircle size={15} className={className} aria-hidden="true" />;
+  if (kind === "warning") return <AlertTriangle size={15} className={className} aria-hidden="true" />;
+  if (kind === "success") return <CheckCircle2 size={15} className={className} aria-hidden="true" />;
+  return <Info size={15} className={className} aria-hidden="true" />;
 }
 
 function ToastCard({ toast, dismiss }: { toast: ToastItem; dismiss: (id: string) => void }) {
@@ -65,7 +68,7 @@ function ToastCard({ toast, dismiss }: { toast: ToastItem; dismiss: (id: string)
     exit={{ opacity: 0, y: 6, scale: 0.98 }}
     transition={{ duration: 0.14, ease: "easeOut" }}
     className={cn(
-      "pointer-events-auto relative flex min-w-0 gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-ink",
+      "pointer-events-auto relative flex min-w-0 gap-2.5 rounded-lg border border-line bg-surface px-3 py-2.5 text-ink",
       hasDescription ? "items-start" : "items-center",
     )}
   >
@@ -100,10 +103,18 @@ function ToastCard({ toast, dismiss }: { toast: ToastItem; dismiss: (id: string)
   </motion.article>;
 }
 
-function ToastViewport({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id: string) => void }) {
+function ToastViewport({
+  toasts,
+  dismiss,
+  dismissAll,
+}: {
+  toasts: ToastItem[];
+  dismiss: (id: string) => void;
+  dismissAll: () => void;
+}) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [expandedByClick, setExpandedByClick] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [pageHidden, setPageHidden] = useState(false);
   const clocks = useRef(new Map<string, { version: number; remaining: number }>());
   const regionRef = useRef<HTMLElement>(null);
@@ -117,8 +128,7 @@ function ToastViewport({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id:
     }
     dismiss(id);
   }, [dismiss]);
-  const expanded = hovered || focused || expandedByClick;
-  const paused = expanded || pageHidden;
+  const paused = hovered || focused || expanded || pageHidden;
   const active = toasts[0];
 
   useEffect(() => {
@@ -130,7 +140,7 @@ function ToastViewport({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id:
   useEffect(() => {
     const live = new Set(toasts.map((toast) => toast.id));
     for (const id of clocks.current.keys()) if (!live.has(id)) clocks.current.delete(id);
-    if (toasts.length === 0) setExpandedByClick(false);
+    if (toasts.length <= 1) setExpanded(false);
   }, [toasts]);
   useEffect(() => {
     if (!active) return;
@@ -164,12 +174,12 @@ function ToastViewport({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id:
   }, [toasts]);
 
   if (toasts.length === 0) return null;
-  const visible = toasts.slice(0, MAX_VISIBLE_TOASTS);
-  const hiddenCount = toasts.length - visible.length;
+  const stackDepth = Math.min(toasts.length, MAX_VISIBLE_TOASTS);
+  const displayedToasts = expanded ? toasts : toasts.slice(0, 1);
 
   return <section ref={regionRef} aria-label="Notifications"
-    className="pointer-events-none fixed right-[max(14px,env(safe-area-inset-right))] bottom-[max(14px,env(safe-area-inset-bottom))] z-[var(--z-toast)] max-w-[min(360px,calc(100vw_-_28px))] max-[480px]:right-[max(12px,env(safe-area-inset-right))] max-[480px]:bottom-[max(12px,env(safe-area-inset-bottom))] max-[480px]:left-[max(12px,env(safe-area-inset-left))] max-[480px]:max-w-none">
-    <div className="pointer-events-auto"
+    className="pointer-events-none fixed right-[max(14px,env(safe-area-inset-right))] bottom-[max(14px,env(safe-area-inset-bottom))] z-[var(--z-toast)] w-[min(360px,calc(100vw_-_28px))] max-[480px]:right-[max(12px,env(safe-area-inset-right))] max-[480px]:bottom-[max(12px,env(safe-area-inset-bottom))] max-[480px]:left-[max(12px,env(safe-area-inset-left))] max-[480px]:w-auto">
+    <div className="pointer-events-auto flex flex-col items-stretch"
       onPointerEnter={(event) => { if (event.pointerType === "mouse") setHovered(true); }}
       onPointerLeave={() => setHovered(false)}
       onFocusCapture={(event) => {
@@ -180,20 +190,66 @@ function ToastViewport({ toasts, dismiss }: { toasts: ToastItem[]; dismiss: (id:
       onBlurCapture={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
       }}>
-      {toasts.length > 1 && <button type="button"
-        className="mb-1.5 ml-auto block rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted hover:text-ink focus-visible:text-accent"
-        aria-expanded={expanded}
-        aria-label={expanded ? "Collapse notifications" : `Expand ${toasts.length} notifications`}
-        onClick={() => setExpandedByClick((open) => !open)}>
-        {expanded ? "Collapse" : `${toasts.length} notifications`}
-        {hiddenCount > 0 ? ` · +${hiddenCount}` : ""}
-      </button>}
-      <div className="relative">
-        {!expanded && visible.length > 1 && <div aria-hidden="true" className="pointer-events-none absolute inset-x-2 -top-1.5 h-6 rounded-lg border border-line bg-surface" />}
-        {!expanded && visible.length > 2 && <div aria-hidden="true" className="pointer-events-none absolute inset-x-4 -top-3 h-6 rounded-lg border border-line bg-surface" />}
-        <div className={cn("relative flex flex-col gap-1.5", expanded && "flex-col-reverse")}>
+      {toasts.length > 1 && (
+        <div className="mb-2 flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Collapse notifications" : `Expand ${toasts.length} notifications`}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded ? (
+              <>
+                <ChevronDown size={12} aria-hidden="true" />
+                <span>Collapse</span>
+              </>
+            ) : (
+              <>
+                <ChevronUp size={12} aria-hidden="true" />
+                <span>{toasts.length} notifications</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="Clear all notifications"
+            className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            onClick={() => {
+              setExpanded(false);
+              dismissAll();
+            }}
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+      <div className={cn(
+        "relative",
+        !expanded && stackDepth === 2 && "pt-1.5",
+        !expanded && stackDepth >= 3 && "pt-3",
+      )}>
+        {!expanded && stackDepth >= 3 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-4 top-0 h-5 rounded-t-lg border border-b-0 border-line/70 bg-canvas"
+          />
+        )}
+        {!expanded && stackDepth >= 2 && (
+          <div
+            aria-hidden="true"
+            className={cn(
+              "pointer-events-none absolute inset-x-2 h-5 rounded-t-lg border border-b-0 border-line/85 bg-surface",
+              stackDepth >= 3 ? "top-1.5" : "top-0",
+            )}
+          />
+        )}
+        <div className={cn(
+          "relative flex flex-col gap-2",
+          expanded && "max-h-[min(60vh,420px)] flex-col-reverse overflow-y-auto no-scrollbar",
+        )}>
           <AnimatePresence initial={false} mode="popLayout">
-            {(expanded ? visible : visible.slice(0, 1)).map((toast) =>
+            {displayedToasts.map((toast) =>
               <ToastCard key={toast.id} toast={toast} dismiss={dismissWithFocus} />)}
           </AnimatePresence>
         </div>

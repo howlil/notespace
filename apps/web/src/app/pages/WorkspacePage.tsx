@@ -109,8 +109,9 @@ function CanvasBreadcrumb({
             to="/workspaces/$workspaceId"
             params={{ workspaceId: item.id }}
             search={{ noteId: undefined }}
+            title={item.title}
             onClick={(event) => handleAncestorClick(event, item)}
-            className="max-w-[140px] truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-tint hover:text-ink"
+            className="max-w-[200px] truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-tint hover:text-ink"
           >
             {item.title}
           </Link>
@@ -163,15 +164,16 @@ function CanvasBreadcrumb({
             to="/workspaces/$workspaceId"
             params={{ workspaceId: item.id }}
             search={{ noteId: undefined }}
+            title={item.title}
             onClick={(event) => handleAncestorClick(event, item)}
-            className="max-w-[140px] truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-tint hover:text-ink"
+            className="max-w-[200px] truncate rounded px-1 py-0.5 text-muted transition-colors hover:bg-tint hover:text-ink"
           >
             {item.title}
           </Link>
         </span>
       ))}
       <ChevronRight size={11} className="shrink-0 opacity-60" aria-hidden="true" />
-      <span className="max-w-[180px] truncate px-1 font-medium text-ink" aria-current="page">
+      <span title={currentTitle} className="max-w-[320px] truncate px-1 font-medium text-ink" aria-current="page">
         {currentTitle}
       </span>
       </nav>
@@ -206,7 +208,7 @@ function WorkspaceAuthoringSession({
   const handleToggleRightPanel = useCallback(() => {
     const snap = rightDockStore.getSnapshot();
     if (snap.open) closeRightDock();
-    else openRightDockMode(snap.mode);
+    else openRightDockMode(snap.mode === "outline" ? "library" : snap.mode);
   }, []);
   const [createdWorkspaces, setCreatedWorkspaces] = useState<Array<{ id: string; title: string; parentId: string | null }>>([]);
 

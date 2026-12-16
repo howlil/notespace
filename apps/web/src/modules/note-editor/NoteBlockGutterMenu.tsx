@@ -2,17 +2,32 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronLeft,
   ChevronRight,
   ClipboardCopy,
+  Code2,
   Copy,
   FilePlus2,
   FileText,
+  Heading1,
+  Heading2,
+  Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   IndentDecrease,
   IndentIncrease,
   LayoutTemplate,
   Link2,
+  List,
+  ListOrdered,
+  ListTodo,
+  MessageSquare,
   Palette,
+  Pilcrow,
+  Quote,
   RefreshCw,
+  Sigma,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -143,6 +158,60 @@ type GutterMenuItem = {
 
 type SubmenuKind = "main" | "turnInto" | "color" | "newCard";
 
+function renderTurnIntoIcon(kind: BlockGutterTurnIntoKind): ReactNode {
+  const cls = "shrink-0 text-muted";
+  switch (kind) {
+    case "paragraph":
+    case "text":
+      return <Pilcrow size={13} className={cls} aria-hidden="true" />;
+    case "h1":
+      return <Heading1 size={13} className={cls} aria-hidden="true" />;
+    case "h2":
+      return <Heading2 size={13} className={cls} aria-hidden="true" />;
+    case "h3":
+      return <Heading3 size={13} className={cls} aria-hidden="true" />;
+    case "h4":
+      return <Heading4 size={13} className={cls} aria-hidden="true" />;
+    case "h5":
+      return <Heading5 size={13} className={cls} aria-hidden="true" />;
+    case "h6":
+      return <Heading6 size={13} className={cls} aria-hidden="true" />;
+    case "bullet":
+      return <List size={13} className={cls} aria-hidden="true" />;
+    case "numbered":
+    case "letter":
+    case "roman":
+      return <ListOrdered size={13} className={cls} aria-hidden="true" />;
+    case "task":
+      return <ListTodo size={13} className={cls} aria-hidden="true" />;
+    case "toggle":
+    case "toggle_h1":
+    case "toggle_h2":
+    case "toggle_h3":
+      return <ChevronRight size={13} className={cls} aria-hidden="true" />;
+    case "quote":
+      return <Quote size={13} className={cls} aria-hidden="true" />;
+    case "callout":
+      return <MessageSquare size={13} className={cls} aria-hidden="true" />;
+    case "code":
+      return <Code2 size={13} className={cls} aria-hidden="true" />;
+    case "math":
+      return <Sigma size={13} className={cls} aria-hidden="true" />;
+    default:
+      return <Pilcrow size={13} className={cls} aria-hidden="true" />;
+  }
+}
+
+function turnIntoSection(kind: BlockGutterTurnIntoKind): string {
+  if (kind === "paragraph" || kind === "text" || kind === "h1" || kind === "h2" || kind === "h3" || kind === "h4" || kind === "h5" || kind === "h6") {
+    return "text";
+  }
+  if (kind === "bullet" || kind === "numbered" || kind === "letter" || kind === "roman" || kind === "task" || kind === "toggle" || kind === "toggle_h1" || kind === "toggle_h2" || kind === "toggle_h3") {
+    return "lists";
+  }
+  return "blocks";
+}
+
 function normalizeBlockKind(kind: BlockGutterTurnIntoKind | null | undefined): BlockGutterTurnIntoKind | null {
   if (!kind) return null;
   return kind === "text" ? "paragraph" : kind;
@@ -240,6 +309,8 @@ export function NoteBlockGutterMenu({
         .map((opt) => ({
           id: `turnInto:${opt.kind}`,
           label: opt.label,
+          section: turnIntoSection(opt.kind),
+          icon: renderTurnIntoIcon(opt.kind),
           checked: normalizedActive !== null && (opt.kind === normalizedActive || opt.legacyKind === normalizedActive),
           onSelect: () => {
             if (onTurnIntoBlock) {
@@ -630,10 +701,10 @@ export function NoteBlockGutterMenu({
 
   const submenuTitle =
     submenu === "turnInto"
-      ? "← Turn into"
+      ? "Turn into"
       : submenu === "color"
-        ? "← Color"
-        : "← Turn into new card";
+        ? "Color"
+        : "Turn into new card";
 
   let lastSection: string | undefined;
 
@@ -677,17 +748,20 @@ export function NoteBlockGutterMenu({
         />
 
         {submenu !== "main" && (
-          <button
-            type="button"
-            onClick={() => {
-              setSubmenu("main");
-              setSearch("");
-              setSelectedIndex(0);
-            }}
-            className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-xs font-medium text-muted hover:bg-tint hover:text-ink"
-          >
-            <span>{submenuTitle}</span>
-          </button>
+          <div className="border-b border-line/70 pb-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSubmenu("main");
+                setSearch("");
+                setSelectedIndex(0);
+              }}
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs font-medium text-muted transition-colors hover:bg-tint hover:text-ink"
+            >
+              <ChevronLeft size={13} aria-hidden="true" />
+              <span>{submenuTitle}</span>
+            </button>
+          </div>
         )}
 
         {menuItems.length === 0 ? (
@@ -698,7 +772,7 @@ export function NoteBlockGutterMenu({
               const active = index === effectiveIndex;
               const showSectionHeader =
                 item.section && item.section !== lastSection && (submenu === "color" || index > 0);
-              const showDivider = submenu === "main" && item.section && item.section !== lastSection && index > 0;
+              const showDivider = (submenu === "main" || submenu === "turnInto") && item.section && item.section !== lastSection && index > 0;
               lastSection = item.section;
               return (
                 <div key={item.id}>

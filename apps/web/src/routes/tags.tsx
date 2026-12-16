@@ -30,6 +30,29 @@ export const Route = createFileRoute("/tags")({
   component: TagsRoute,
 });
 
+function createNoteWithTitle(title: string, initialDocument?: NoteDocument) {
+  const trimmed = title.trim();
+  let document: NoteDocument;
+  if (initialDocument) {
+    document = initialDocument;
+  } else if (trimmed) {
+    document = {
+      type: "doc",
+      version: 2,
+      content: [
+        {
+          type: "heading",
+          attrs: { blockId: generateBlockId(), level: 1 },
+          content: [{ type: "text", text: trimmed }],
+        },
+      ],
+    };
+  } else {
+    document = emptyNoteDocument();
+  }
+  return createNote(document, { kind: "note" });
+}
+
 function TagsRoute() {
   const { tagId } = Route.useSearch();
   return (
@@ -51,25 +74,9 @@ function TagsRoute() {
       updateTagView={updateTagView}
       deleteTagView={deleteTagView}
       putCardPropertyValue={putCardPropertyValue}
-      createNoteWithTitle={(title) => {
-        const trimmed = title.trim();
-        const document: NoteDocument = trimmed
-          ? {
-              type: "doc",
-              version: 2,
-              content: [
-                {
-                  type: "heading",
-                  attrs: { blockId: generateBlockId(), level: 1 },
-                  content: [{ type: "text", text: trimmed }],
-                },
-              ],
-            }
-          : emptyNoteDocument();
-        return createNote(document, { kind: "note" });
-      }}
+      createNoteWithTitle={createNoteWithTitle}
       assignNoteTag={assignNoteTag}
-      loadWorkspaces={() => fetchAllWorkspaces()}
+      loadWorkspaces={fetchAllWorkspaces}
     />
   );
 }

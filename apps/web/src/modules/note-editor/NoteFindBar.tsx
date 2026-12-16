@@ -61,7 +61,7 @@ export function NoteFindBar({
       role="search"
       aria-label="Find and replace in note"
       data-note-find-bar=""
-      className="absolute right-2 top-2 z-20 flex w-[308px] flex-col gap-1.5 rounded-lg border border-line bg-surface p-2"
+      className="absolute right-2 top-2 z-[var(--z-sticky)] flex w-[308px] flex-col gap-1.5 rounded-lg border border-line bg-surface p-2"
       onMouseDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
@@ -72,8 +72,8 @@ export function NoteFindBar({
           aria-expanded={showReplace}
           title={showReplace ? "Hide replace" : "Show replace"}
           className={cn(
-            "flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted transition-colors",
-            "hover:bg-tint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+            "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors",
+            "hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
             showReplace && "bg-tint text-ink",
           )}
           onClick={onToggleReplace}
@@ -86,7 +86,7 @@ export function NoteFindBar({
           value={query}
           placeholder="Find…"
           aria-label="Find text"
-          className="h-6 min-w-0 flex-1 rounded border border-line bg-canvas px-2 text-xs text-ink placeholder:text-muted focus:border-accent focus:outline-none"
+          className="h-6 min-w-0 flex-1 rounded-md border border-line bg-canvas px-2 text-xs text-ink placeholder:text-muted focus:border-accent focus-visible:outline-2 focus-visible:outline-accent"
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -109,7 +109,7 @@ export function NoteFindBar({
           aria-pressed={caseSensitive}
           title="Match case"
           className={cn(
-            "flex h-6 w-6 shrink-0 items-center justify-center rounded text-2xs font-semibold transition-colors",
+            "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-2xs font-semibold transition-colors",
             caseSensitive ? "bg-tint text-accent" : "text-muted hover:bg-tint hover:text-ink",
           )}
           onClick={onToggleCaseSensitive}
@@ -121,7 +121,7 @@ export function NoteFindBar({
           aria-label="Previous match"
           title="Previous match (Shift+Enter)"
           disabled={matchCount === 0}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink disabled:opacity-40"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink disabled:opacity-50"
           onClick={onPrev}
         >
           <ChevronUp size={13} aria-hidden="true" />
@@ -131,7 +131,7 @@ export function NoteFindBar({
           aria-label="Next match"
           title="Next match (Enter)"
           disabled={matchCount === 0}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink disabled:opacity-40"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink disabled:opacity-50"
           onClick={onNext}
         >
           <ChevronDown size={13} aria-hidden="true" />
@@ -140,7 +140,7 @@ export function NoteFindBar({
           type="button"
           aria-label="Close find bar"
           title="Close (Escape)"
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
           onClick={onClose}
         >
           <X size={13} aria-hidden="true" />
@@ -154,7 +154,7 @@ export function NoteFindBar({
             value={replaceQuery}
             placeholder="Replace with…"
             aria-label="Replace text"
-            className="h-6 min-w-0 flex-1 rounded border border-line bg-canvas px-2 text-xs text-ink placeholder:text-muted focus:border-accent focus:outline-none"
+            className="h-6 min-w-0 flex-1 rounded-md border border-line bg-canvas px-2 text-xs text-ink placeholder:text-muted focus:border-accent focus-visible:outline-2 focus-visible:outline-accent"
             onChange={(event) => onReplaceQueryChange(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -170,7 +170,7 @@ export function NoteFindBar({
           <button
             type="button"
             disabled={matchCount === 0}
-            className="h-6 shrink-0 rounded border border-line bg-canvas px-2 text-2xs font-medium text-ink transition-colors hover:bg-tint disabled:opacity-40"
+            className="h-6 shrink-0 rounded-md border border-line bg-canvas px-2 text-2xs font-medium text-ink transition-colors hover:bg-tint disabled:opacity-50"
             onClick={onReplace}
           >
             Replace
@@ -178,7 +178,7 @@ export function NoteFindBar({
           <button
             type="button"
             disabled={matchCount === 0}
-            className="h-6 shrink-0 rounded border border-line bg-canvas px-2 text-2xs font-medium text-ink transition-colors hover:bg-tint disabled:opacity-40"
+            className="h-6 shrink-0 rounded-md border border-line bg-canvas px-2 text-2xs font-medium text-ink transition-colors hover:bg-tint disabled:opacity-50"
             onClick={onReplaceAll}
           >
             All

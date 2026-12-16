@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "@tanstack/react-router";
-import { ExternalLink, Link2, Mail, Phone, Plus } from "lucide-react";
+import { Check, ExternalLink, Link2, Mail, Phone, Plus, X } from "lucide-react";
 import { noteFirstLine } from "../../entities/note";
 import { listNotes, type NoteSummary } from "../../platform/api/note-api";
 import {
@@ -332,10 +332,185 @@ function RelationPropertyCell({
   );
 }
 
+function MultiSelectPropertyCell({
+  property,
+  selectedIds,
+  compact,
+  onCommit,
+  onUpdatePropertyOptions,
+}: {
+  property: TagProperty;
+  selectedIds: string[];
+  compact: boolean;
+  onCommit: (nextValue: unknown) => Promise<void> | void;
+  onUpdatePropertyOptions?: (nextOptions: TagPropertyOption[]) => Promise<void> | void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [anchorRect, setAnchorRect] = useState<FloatingAnchorRect | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const portalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const syncRect = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (rect) {
+        setAnchorRect({ top: rect.top, left: rect.left, bottom: rect.bottom });
+      }
+    };
+    const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && (portalRef.current?.contains(target) || triggerRef.current?.contains(target))) {
+        return;
+      }
+      setOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("scroll", syncRect, true);
+    window.addEventListener("resize", syncRect);
+    document.addEventListener("mousedown", handleMouseDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("scroll", syncRect, true);
+      window.removeEventListener("resize", syncRect);
+      document.removeEventListener("mousedown", handleMouseDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [open]);
+
+  const toggleOption = (optId: string) => {
+    const active = selectedIds.includes(optId);
+    const next = active ? selectedIds.filter((id) => id !== optId) : [...selectedIds, optId];
+    void onCommit(next.length > 0 ? next : null);
+  };
+
+  const selectedOptions = selectedIds
+    .map((id) => property.options.find((o) => o.id === id))
+    .filter((o): o is TagPropertyOption => Boolean(o));
+
+  const portalPos = anchorRect
+    ? computeFloatingRectPosition(anchorRect, { width: 204, height: Math.min(240, 44 + property.options.length * 28), placement: "below" })
+    : null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {selectedOptions.map((opt) => {
+        const tone = optionToneClasses(opt.color);
+        return (
+          <span
+            key={opt.id}
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-2xs font-medium",
+              tone.bg,
+              tone.text,
+            )}
+          >
+            <span className="max-w-[110px] truncate">{opt.label}</span>
+            <button
+              type="button"
+              aria-label={`Remove ${opt.label}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleOption(opt.id);
+              }}
+              className="opacity-70 transition-opacity hover:opacity-100"
+            >
+              <X className="size-2.5" aria-hidden="true" />
+            </button>
+          </span>
+        );
+      })}
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={`Edit ${property.name}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (open) {
+            setOpen(false);
+          } else {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setAnchorRect({ top: rect.top, left: rect.left, bottom: rect.bottom });
+            setOpen(true);
+          }
+        }}
+        className="inline-flex h-5 items-center gap-0.5 rounded border border-dashed border-line px-1.5 text-2xs text-muted transition-colors hover:border-accent hover:text-ink"
+      >
+        <Plus className="size-2.5" aria-hidden="true" />
+        {selectedOptions.length === 0 && <span>Add</span>}
+      </button>
+
+      {open && portalPos && typeof document !== "undefined" && createPortal(
+        <div
+          ref={portalRef}
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label={`Select ${property.name}`}
+          style={{
+            position: "fixed",
+            top: portalPos.top,
+            left: portalPos.left,
+            width: 204,
+          }}
+          className="z-[var(--z-popover)] rounded-lg border border-line bg-surface p-1.5"
+        >
+          <div className="max-h-48 space-y-0.5 overflow-y-auto no-scrollbar">
+            {property.options.length === 0 ? (
+              <div className="px-2 py-1.5 text-2xs text-muted">No options yet</div>
+            ) : (
+              property.options.map((opt) => {
+                const active = selectedIds.includes(opt.id);
+                const tone = optionToneClasses(opt.color);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => toggleOption(opt.id)}
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-tint"
+                  >
+                    <span className={cn("truncate rounded px-1.5 py-0.5 text-2xs font-medium", tone.bg, tone.text)}>
+                      {opt.label}
+                    </span>
+                    {active && <Check className="size-3 shrink-0 text-accent" aria-hidden="true" />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+          {onUpdatePropertyOptions && !compact && (
+            <div className="mt-1 border-t border-line/70 pt-1">
+              <InlineAddOptionTrigger
+                property={property}
+                compact={false}
+                smallInput
+                onUpdatePropertyOptions={onUpdatePropertyOptions}
+                onOptionCreated={(createdOptionId) => onCommit([...selectedIds, createdOptionId])}
+              />
+            </div>
+          )}
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
+}
+
 export function TagPropertyValueCell({
   property,
   value,
   compact = false,
+  wrap = false,
   cardTitles,
   onOpenCard,
   onCommit,
@@ -344,6 +519,7 @@ export function TagPropertyValueCell({
   property: TagProperty;
   value: unknown;
   compact?: boolean;
+  wrap?: boolean;
   cardTitles?: ReadonlyMap<string, string>;
   onOpenCard?: (noteId: string) => void;
   onCommit: (nextValue: unknown) => Promise<void> | void;
@@ -354,10 +530,35 @@ export function TagPropertyValueCell({
   const cancelledRef = useRef(false);
 
   useEffect(() => {
-    if (property.kind !== "select" && property.kind !== "multi_select" && property.kind !== "checkbox" && property.kind !== "relation") {
+    if (
+      property.kind !== "select"
+      && property.kind !== "multi_select"
+      && property.kind !== "checkbox"
+      && property.kind !== "relation"
+      && property.kind !== "rollup"
+      && property.kind !== "formula"
+    ) {
       setTextDraft(value === null || value === undefined ? "" : String(value));
     }
   }, [property.kind, value]);
+
+  if (property.kind === "rollup" || property.kind === "formula") {
+    const empty = value === null || value === undefined || value === "";
+    const text = empty ? "—" : typeof value === "boolean" ? (value ? "Yes" : "No") : String(value);
+    const isErr = text === "#ERR" || text === "#CYCLE";
+    return (
+      <span
+        className={cn(
+          "inline-block max-w-full text-xs tabular-nums",
+          wrap ? "whitespace-normal break-words" : "truncate",
+          isErr ? "font-medium text-danger" : empty ? "text-muted/60" : "text-ink",
+        )}
+        title={isErr ? "Check property configuration" : text}
+      >
+        {text}
+      </span>
+    );
+  }
 
   if (property.kind === "checkbox") {
     return (
@@ -408,37 +609,13 @@ export function TagPropertyValueCell({
   if (property.kind === "multi_select") {
     const selectedIds = Array.isArray(value) ? value.map(String) : [];
     return (
-      <div className="flex flex-wrap items-center gap-1">
-        {property.options.map((opt) => {
-          const active = selectedIds.includes(opt.id);
-          const tone = optionToneClasses(opt.color);
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => {
-                const next = active
-                  ? selectedIds.filter((id) => id !== opt.id)
-                  : [...selectedIds, opt.id];
-                void onCommit(next.length > 0 ? next : null);
-              }}
-              className={cn(
-                "rounded px-1.5 py-0.5 text-2xs font-medium transition-opacity",
-                active ? `${tone.bg} ${tone.text}` : "border border-line/70 text-muted opacity-60 hover:opacity-100",
-              )}
-            >
-              {opt.label}
-            </button>
-          );
-        })}
-        <InlineAddOptionTrigger
-          property={property}
-          compact={compact}
-          smallInput
-          onUpdatePropertyOptions={onUpdatePropertyOptions}
-          onOptionCreated={(createdOptionId) => onCommit([...selectedIds, createdOptionId])}
-        />
-      </div>
+      <MultiSelectPropertyCell
+        property={property}
+        selectedIds={selectedIds}
+        compact={compact}
+        onCommit={onCommit}
+        onUpdatePropertyOptions={onUpdatePropertyOptions}
+      />
     );
   }
 

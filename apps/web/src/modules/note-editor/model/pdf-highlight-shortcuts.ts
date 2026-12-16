@@ -1,8 +1,7 @@
 import { NOTE_HIGHLIGHT_TONES, type NoteHighlightTone } from "../../../entities/note.ts";
 
 export type PendingHighlightShortcut =
-  | { type: "save"; tone?: NoteHighlightTone; placeOnCanvas: boolean }
-  | { type: "annotate" };
+  | { type: "save"; tone?: NoteHighlightTone; placeOnCanvas: boolean };
 
 type ShortcutKey = {
   key: string;
@@ -13,9 +12,8 @@ type ShortcutKey = {
 
 /**
  * Maps a key pressed while the selection toolbar is visible to its action:
- * S = highlight, A = highlight + annotation, D = highlight + place on
- * Whiteboard (only where placement exists), 1-7 = pick tone and save, Enter =
- * save. `N` stays as a legacy alias of A. Modified keys never match so browser
+ * S = highlight, D = highlight + place on Whiteboard (only where placement exists),
+ * 1-7 = pick tone and save, Enter = save. Modified keys never match so browser
  * and reader shortcuts keep their own owner.
  */
 export function resolvePendingHighlightShortcut(
@@ -31,9 +29,6 @@ export function resolvePendingHighlightShortcut(
   switch (event.key.toLowerCase()) {
     case "s":
       return { type: "save", placeOnCanvas: false };
-    case "a":
-    case "n":
-      return { type: "annotate" };
     case "d":
       return options.canPlaceOnCanvas ? { type: "save", placeOnCanvas: true } : null;
     default:

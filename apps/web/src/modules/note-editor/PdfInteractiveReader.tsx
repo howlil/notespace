@@ -1,6 +1,5 @@
 import {
   ArrowLeftRight,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -10,14 +9,11 @@ import {
   Crop,
   ExternalLink,
   FileText,
-  GripVertical,
   Highlighter,
   Link2,
   List,
   Maximize2,
-  MessageSquarePlus,
   PanelLeft,
-  Pencil,
   RotateCw,
   Search,
   Trash2,
@@ -108,7 +104,6 @@ export type PdfInteractiveReaderProps = {
   }) => Promise<void>;
   onSelectHighlight?: (highlight: NoteHighlight) => void;
   onUpdateHighlightColor?: (highlightId: string, color: NoteHighlightTone) => Promise<void>;
-  onUpdateHighlightNote?: (highlight: NoteHighlight, annotation: string) => Promise<void>;
   onDeleteHighlight?: (highlightId: string) => Promise<void>;
   onOpenHighlightCard?: (highlightNoteId: string) => void;
   /** Places an already-created highlight card straight onto the active Whiteboard Canvas. */
@@ -205,7 +200,6 @@ const SCALE_STEP = 0.25;
 const DEFAULT_ASPECT_RATIO = 1.294;
 const PDF_READER_SYNC_ORIGIN = "pdf-interactive-reader";
 const SEARCH_MATCH_FILL = "rgba(250, 204, 21, 0.36)";
-const SEARCH_MATCH_BORDER = "rgba(217, 119, 6, 0.65)";
 const ACTIVE_SEARCH_MATCH_FILL = "rgba(251, 146, 60, 0.52)";
 const ACTIVE_SEARCH_MATCH_BORDER = "rgba(234, 88, 12, 0.9)";
 
@@ -333,60 +327,6 @@ function isPdfCancelError(err: unknown, pdfjs: PdfjsModule): boolean {
   }
   const name = err instanceof Error ? err.name : "";
   return name === "AbortException" || name === "RenderingCancelledException";
-}
-
-type AutoGrowTextareaProps = {
-  textareaRef: { current: HTMLTextAreaElement | null };
-  value: string;
-  onChange: (value: string) => void;
-  onSubmit: () => void;
-  onCancel: () => void;
-  placeholder: string;
-  ariaLabel: string;
-  disabled?: boolean;
-};
-
-function AutoGrowTextarea({
-  textareaRef,
-  value,
-  onChange,
-  onSubmit,
-  onCancel,
-  placeholder,
-  ariaLabel,
-  disabled = false,
-}: AutoGrowTextareaProps) {
-  useIsomorphicLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
-  }, [textareaRef, value]);
-
-  return (
-    <textarea
-      ref={(el) => {
-        textareaRef.current = el;
-      }}
-      rows={2}
-      value={value}
-      disabled={disabled}
-      aria-label={ariaLabel}
-      placeholder={placeholder}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          onSubmit();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          onCancel();
-        }
-      }}
-      className="max-h-36 w-full resize-none overflow-y-auto rounded-md border border-line bg-canvas px-2 py-1.5 text-xs leading-relaxed text-ink placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
-    />
-  );
 }
 
 function isPageRefProxy(value: unknown): value is PdfPageRefProxy {
@@ -759,6 +699,11 @@ type PdfPageViewProps = {
   onTextSelected: (input: { page: number; quote: string; rects: NormalizedRect[] }) => void;
   onAreaCropped: (input: { page: number; rect: NormalizedRect; cropBlob: Blob }) => void;
   onClickHighlight: (highlight: NoteHighlight) => void;
+  onDragHighlightPointerDown?: (
+    event: ReactPointerEvent<HTMLElement>,
+    noteId: string,
+    label: string,
+  ) => void;
   onClearPopovers: () => void;
 };
 
@@ -791,12 +736,14 @@ const PdfPageView = memo(function PdfPageView({
   onTextSelected,
   onAreaCropped,
   onClickHighlight,
+  onDragHighlightPointerDown,
   onClearPopovers,
 }: PdfPageViewProps) {
   const pageWrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const selectingCleanupRef = useRef<(() => void) | null>(null);
+  const highlightDraggedRef = useRef<boolean>(false);
   const [links, setLinks] = useState<PdfLinkAnnotation[]>([]);
   const [viewportMetrics, setViewportMetrics] = useState<{ scale: number; userUnit: number }>({
     scale: 1,
@@ -859,7 +806,9 @@ const PdfPageView = memo(function PdfPageView({
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
 
-        const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2.5) : 1;
+        const rawDpr = typeof window !== "undefined" ? Math.max(2, Math.min(window.devicePixelRatio || 1, 2.5)) : 2;
+        const maxSide = Math.max(viewport.width, viewport.height, 1);
+        const dpr = Math.min(rawDpr, 2800 / maxSide);
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
         canvas.style.width = `${viewport.width}px`;
@@ -1255,7 +1204,7 @@ const PdfPageView = memo(function PdfPageView({
 
           {/* Search match highlights */}
           {searchMatches.length > 0 && (
-            <div className="pointer-events-none absolute inset-0 z-10">
+            <div className="pointer-events-none absolute inset-0 z-10 mix-blend-multiply">
               {searchMatches.map((match) => {
                 const isActiveMatch = activeSearchMatchId === match.id;
                 return match.rects.map((rawRect, idx) => {
@@ -1268,10 +1217,7 @@ const PdfPageView = memo(function PdfPageView({
                           ? (el) => onRegisterSearchMatchElement(match.id, el)
                           : undefined
                       }
-                      className={cn(
-                        "absolute rounded-xs border",
-                        isActiveMatch && "ring-2 ring-accent",
-                      )}
+                      className="absolute rounded-xs"
                       style={{
                         left: `${rect.x * 100}%`,
                         top: `${rect.y * 100}%`,
@@ -1280,9 +1226,9 @@ const PdfPageView = memo(function PdfPageView({
                         backgroundColor: isActiveMatch
                           ? ACTIVE_SEARCH_MATCH_FILL
                           : SEARCH_MATCH_FILL,
-                        borderColor: isActiveMatch
-                          ? ACTIVE_SEARCH_MATCH_BORDER
-                          : SEARCH_MATCH_BORDER,
+                        boxShadow: isActiveMatch
+                          ? `inset 0 -2px 0 0 ${ACTIVE_SEARCH_MATCH_BORDER}`
+                          : undefined,
                       }}
                     />
                   );
@@ -1354,13 +1300,18 @@ const PdfPageView = memo(function PdfPageView({
           )}
 
           {/* Permanent highlight overlays */}
-          <div className="pointer-events-none absolute inset-0 z-30">
+          <div className="pointer-events-none absolute inset-0 z-30 mix-blend-multiply">
             {highlights.map((highlight) => {
               const swatch =
                 PDF_HIGHLIGHT_SWATCHES[highlight.color] ?? PDF_HIGHLIGHT_SWATCHES.yellow;
               const rects = getHighlightRects(highlight);
+              const isArea = highlight.kind === "area";
               const isLocated = locatedHighlightId === highlight.id;
               const isSelected = activeHighlightId === highlight.id;
+              const isEmphasized = isLocated || isSelected;
+              const canDragHighlight = !cropCursorActive
+                && Boolean(highlight.highlightNoteId && onDragHighlightPointerDown);
+              const dragLabel = highlight.quote || `Highlight p.${highlight.page}`;
 
               return rects.map((rawRect, idx) => {
                 const rect = rotation === 0 ? rawRect : rotateNormalizedRect(rawRect, rotation);
@@ -1377,18 +1328,51 @@ const PdfPageView = memo(function PdfPageView({
                     aria-label={
                       highlight.quote ? `Highlight: ${highlight.quote}` : "Area highlight"
                     }
-                    title={highlight.annotation ?? highlight.quote ?? "PDF highlight"}
+                    title={
+                      canDragHighlight
+                        ? "Drag to Whiteboard · Click for options"
+                        : (highlight.quote ?? "PDF highlight")
+                    }
+                    onPointerDown={(event) => {
+                      if (!canDragHighlight || event.button !== 0 || event.metaKey || event.ctrlKey) return;
+                      const noteId = highlight.highlightNoteId;
+                      if (!noteId || !onDragHighlightPointerDown) return;
+                      highlightDraggedRef.current = false;
+                      const startX = event.clientX;
+                      const startY = event.clientY;
+                      const onMove = (moveEvent: PointerEvent) => {
+                        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= 6) {
+                          highlightDraggedRef.current = true;
+                          onClearPopovers();
+                          window.removeEventListener("pointermove", onMove, true);
+                        }
+                      };
+                      const onEnd = () => {
+                        window.removeEventListener("pointermove", onMove, true);
+                        window.removeEventListener("pointerup", onEnd, true);
+                        window.removeEventListener("pointercancel", onEnd, true);
+                      };
+                      window.addEventListener("pointermove", onMove, true);
+                      window.addEventListener("pointerup", onEnd, true);
+                      window.addEventListener("pointercancel", onEnd, true);
+                      onDragHighlightPointerDown(event, noteId, dragLabel);
+                    }}
                     onClick={(event) => {
                       event.stopPropagation();
+                      if (highlightDraggedRef.current) {
+                        highlightDraggedRef.current = false;
+                        return;
+                      }
                       onClickHighlight(highlight);
                     }}
                     className={cn(
-                      "absolute rounded-xs border transition-shadow",
+                      "absolute rounded-xs border-0 p-0 transition-[filter,box-shadow] focus:outline-none focus-visible:outline-none focus-visible:brightness-90",
                       cropCursorActive
                         ? "pointer-events-none"
-                        : "pointer-events-auto cursor-pointer",
-                      isLocated && "animate-pulse ring-2 ring-accent",
-                      !isLocated && isSelected && "ring-2 ring-accent",
+                        : canDragHighlight
+                          ? "pointer-events-auto cursor-grab hover:brightness-95 active:cursor-grabbing"
+                          : "pointer-events-auto cursor-pointer hover:brightness-95",
+                      isLocated && "animate-pulse",
                     )}
                     style={{
                       left: `${rect.x * 100}%`,
@@ -1396,7 +1380,11 @@ const PdfPageView = memo(function PdfPageView({
                       width: `${rect.width * 100}%`,
                       height: `${rect.height * 100}%`,
                       backgroundColor: swatch.fill,
-                      borderColor: swatch.border,
+                      boxShadow: isArea
+                        ? `inset 0 0 0 ${isEmphasized ? "2px" : "1.5px"} ${swatch.border}`
+                        : isEmphasized
+                          ? `inset 0 -2px 0 0 ${swatch.border}`
+                          : undefined,
                     }}
                   />
                 );
@@ -1458,18 +1446,14 @@ export function PdfInteractiveReader({
   onCreateAreaHighlight,
   onSelectHighlight,
   onUpdateHighlightColor,
-  onUpdateHighlightNote,
   onDeleteHighlight,
   onOpenHighlightCard,
-  onPlaceHighlightOnCanvas,
   onDragHighlightPointerDown,
 }: PdfInteractiveReaderProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const thumbnailListRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const activeNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const thumbElementsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -1487,7 +1471,6 @@ export function PdfInteractiveReader({
   const restoredDocKeyRef = useRef<string | null>(null);
   const pendingInitialScrollPageRef = useRef<number | null>(null);
   const pendingZoomAnchorRef = useRef<PendingZoomAnchor | null>(null);
-  const canvasBtnDraggedRef = useRef<boolean>(false);
   const copyTimerRef = useRef<number | null>(null);
   const highlightsPropRef = useRef<readonly NoteHighlight[]>(highlights);
   const activeHighlightIdRef = useRef<string | null>(null);
@@ -1532,15 +1515,11 @@ export function PdfInteractiveReader({
   const [brushMode, setBrushMode] = useState<boolean>(false);
   const [modifierCropHeld, setModifierCropHeld] = useState<boolean>(false);
   const [pendingHighlight, setPendingHighlight] = useState<PendingHighlight | null>(null);
-  const [pendingShowNote, setPendingShowNote] = useState<boolean>(false);
   const [selectedColor, setSelectedColor] = useState<NoteHighlightTone>("yellow");
-  const [annotationInput, setAnnotationInput] = useState<string>("");
   const [savingHighlight, setSavingHighlight] = useState<boolean>(false);
 
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
-  const [editingHighlightNote, setEditingHighlightNote] = useState<boolean>(false);
-  const [highlightNoteDraft, setHighlightNoteDraft] = useState<string>("");
   const [mutatingHighlight, setMutatingHighlight] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [syncOverlay, setSyncOverlay] = useState<{
@@ -1616,8 +1595,6 @@ export function PdfInteractiveReader({
             );
             if (matched) {
               setActiveHighlightId(null);
-              setEditingHighlightNote(false);
-              setHighlightNoteDraft("");
             }
           }
         }
@@ -2360,8 +2337,6 @@ export function PdfInteractiveReader({
   // Dismiss popovers when clicking outside or pressing Escape
   const dismissPending = useCallback(() => {
     setPendingHighlight(null);
-    setPendingShowNote(false);
-    setAnnotationInput("");
     if (typeof window !== "undefined") {
       window.getSelection()?.removeAllRanges();
     }
@@ -2369,17 +2344,11 @@ export function PdfInteractiveReader({
 
   const dismissActiveHighlight = useCallback(() => {
     setActiveHighlightId(null);
-    setEditingHighlightNote(false);
-    setHighlightNoteDraft("");
   }, []);
 
   const clearPopovers = useCallback(() => {
     setPendingHighlight(null);
-    setPendingShowNote(false);
-    setAnnotationInput("");
     setActiveHighlightId(null);
-    setEditingHighlightNote(false);
-    setHighlightNoteDraft("");
   }, []);
 
   useEffect(() => {
@@ -2627,9 +2596,6 @@ export function PdfInteractiveReader({
   const handleTextSelected = useCallback(
     (input: { page: number; quote: string; rects: NormalizedRect[] }) => {
       setActiveHighlightId(null);
-      setEditingHighlightNote(false);
-      setPendingShowNote(false);
-      setAnnotationInput("");
 
       if (brushMode) {
         if (typeof window !== "undefined") {
@@ -2673,9 +2639,6 @@ export function PdfInteractiveReader({
   const handleAreaCropped = useCallback(
     (input: { page: number; rect: NormalizedRect; cropBlob: Blob }) => {
       setActiveHighlightId(null);
-      setEditingHighlightNote(false);
-      setPendingShowNote(false);
-      setAnnotationInput("");
       setPendingHighlight({
         kind: "area",
         page: input.page,
@@ -2691,11 +2654,7 @@ export function PdfInteractiveReader({
   const handleClickHighlight = useCallback(
     (highlight: NoteHighlight) => {
       setPendingHighlight(null);
-      setPendingShowNote(false);
-      setAnnotationInput("");
       setActiveHighlightId(highlight.id);
-      setEditingHighlightNote(false);
-      setHighlightNoteDraft(highlight.annotation ?? "");
       onSelectHighlight?.(highlight);
     },
     [onSelectHighlight],
@@ -2721,7 +2680,6 @@ export function PdfInteractiveReader({
       const tone = colorOverride ?? selectedColor;
       setSelectedColor(tone);
       setSavingHighlight(true);
-      const trimmedAnnotation = annotationInput.trim() || undefined;
       try {
         if (pendingHighlight.kind === "text") {
           await onCreateTextHighlight({
@@ -2729,7 +2687,6 @@ export function PdfInteractiveReader({
             quote: pendingHighlight.quote,
             rects: pendingHighlight.rects,
             color: tone,
-            annotation: trimmedAnnotation,
             ...textAnchorExtras(pendingHighlight.page, pendingHighlight.quote, pendingHighlight.rects),
             ...(placeOnCanvas ? { placeOnCanvas: true } : {}),
           });
@@ -2742,7 +2699,6 @@ export function PdfInteractiveReader({
             rect: pendingHighlight.rect,
             cropBlob: pendingHighlight.cropBlob,
             color: tone,
-            annotation: trimmedAnnotation,
             sourceAssetId: sourceAssetId || undefined,
             ...(placeOnCanvas ? { placeOnCanvas: true } : {}),
           });
@@ -2752,13 +2708,10 @@ export function PdfInteractiveReader({
           type: "created",
           sourceNoteId,
           color: tone,
-          annotation: trimmedAnnotation,
           page: pendingHighlight.page,
           origin: PDF_READER_SYNC_ORIGIN,
         });
         setPendingHighlight(null);
-        setPendingShowNote(false);
-        setAnnotationInput("");
       } catch {
         // Caller owns persistence error messaging; keep popover open for retry.
       } finally {
@@ -2766,7 +2719,6 @@ export function PdfInteractiveReader({
       }
     },
     [
-      annotationInput,
       onCreateAreaHighlight,
       onCreateTextHighlight,
       pendingHighlight,
@@ -2778,7 +2730,7 @@ export function PdfInteractiveReader({
     ],
   );
 
-  // Selection-toolbar shortcuts (S highlight, A annotate, D place, 1-7 tone, Enter save); map lives in pdf-highlight-shortcuts.ts
+  // Selection-toolbar shortcuts (S highlight, D place, 1-7 tone, Enter save); map lives in pdf-highlight-shortcuts.ts
   useEffect(() => {
     if (!pendingHighlight || savingHighlight) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -2786,13 +2738,6 @@ export function PdfInteractiveReader({
       const action = resolvePendingHighlightShortcut(event, { canPlaceOnCanvas });
       if (!action) return;
       event.preventDefault();
-      if (action.type === "annotate") {
-        if (pendingHighlight.kind === "text") {
-          setPendingShowNote(true);
-        }
-        requestAnimationFrame(() => pendingNoteInputRef.current?.focus());
-        return;
-      }
       void savePendingHighlight(action.tone ?? selectedColor, action.placeOnCanvas);
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -2823,33 +2768,6 @@ export function PdfInteractiveReader({
       }
     },
     [effectiveHighlights, mutatingHighlight, onUpdateHighlightColor, sourceNoteId],
-  );
-
-  const handleSaveHighlightNote = useCallback(
-    async (highlight: NoteHighlight) => {
-      if (!onUpdateHighlightNote || mutatingHighlight) return;
-      const trimmed = highlightNoteDraft.trim();
-      setMutatingHighlight(true);
-      try {
-        await onUpdateHighlightNote(highlight, trimmed);
-        emitHighlightSyncEvent({
-          type: "annotation-updated",
-          sourceNoteId,
-          highlightId: highlight.id,
-          highlightNoteId: highlight.highlightNoteId,
-          color: highlight.color,
-          annotation: trimmed,
-          page: highlight.page,
-          origin: PDF_READER_SYNC_ORIGIN,
-        });
-        setEditingHighlightNote(false);
-      } catch {
-        // Caller owns persistence error messaging.
-      } finally {
-        setMutatingHighlight(false);
-      }
-    },
-    [highlightNoteDraft, mutatingHighlight, onUpdateHighlightNote, sourceNoteId],
   );
 
   const handleDeleteActiveHighlight = useCallback(
@@ -2890,13 +2808,7 @@ export function PdfInteractiveReader({
   const renderPagePopover = (pageNumber: number, pageHeightPx: number): ReactNode => {
     if (pendingHighlight && pendingHighlight.page === pageNumber) {
       const isText = pendingHighlight.kind === "text";
-      const popoverWidth = canPlaceOnCanvas
-        ? isText
-          ? 284
-          : 268
-        : !isText || pendingShowNote
-          ? 268
-          : 216;
+      const popoverWidth = 200;
       const displayAnchor =
         rotation === 0
           ? pendingHighlight.anchor
@@ -2925,7 +2837,8 @@ export function PdfInteractiveReader({
             left: `${pos.left}px`,
             top: pos.top !== undefined ? `${pos.top}px` : undefined,
             bottom: pos.bottom !== undefined ? `${pos.bottom}px` : undefined,
-            width: `${Math.min(popoverWidth, Math.max(200, pageWidth - 16))}px`,
+            width: "max-content",
+            maxWidth: `${Math.max(200, pageWidth - 16)}px`,
           }}
         >
           <div className="flex items-center justify-between gap-1.5">
@@ -2933,13 +2846,9 @@ export function PdfInteractiveReader({
               {NOTE_HIGHLIGHT_TONES.map((tone, toneIdx) => {
                 const swatch = PDF_HIGHLIGHT_SWATCHES[tone];
                 const shortcutKey = toneIdx + 1;
-                const isSelected = selectedColor === tone && (pendingShowNote || !isText);
-                const label =
-                  isText && !pendingShowNote
-                    ? `Highlight ${swatch.label} (${shortcutKey})`
-                    : !isText
-                      ? `Save ${swatch.label} area highlight (${shortcutKey})`
-                      : `${swatch.label} (${shortcutKey})`;
+                const label = isText
+                  ? `Highlight ${swatch.label} (${shortcutKey})`
+                  : `Save ${swatch.label} area highlight (${shortcutKey})`;
                 return (
                   <button
                     key={tone}
@@ -2948,18 +2857,9 @@ export function PdfInteractiveReader({
                     aria-label={label}
                     title={label}
                     onClick={() => {
-                      if (isText && pendingShowNote) {
-                        setSelectedColor(tone);
-                      } else {
-                        void savePendingHighlight(tone, false);
-                      }
+                      void savePendingHighlight(tone, false);
                     }}
-                    className={cn(
-                      "size-4 rounded-full border transition-transform disabled:opacity-50",
-                      isSelected
-                        ? "scale-110 ring-2 ring-accent"
-                        : "border-line hover:scale-110",
-                    )}
+                    className="size-4 rounded-full border border-line transition-transform hover:scale-110 disabled:opacity-50"
                     style={{ backgroundColor: swatch.swatch }}
                   />
                 );
@@ -2968,46 +2868,6 @@ export function PdfInteractiveReader({
 
             <div className="flex shrink-0 items-center gap-0.5">
               <div className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-              {isText && (
-                <button
-                  type="button"
-                  aria-label="Add note"
-                  aria-pressed={pendingShowNote}
-                  title="Add note (A)"
-                  onClick={() => {
-                    setPendingShowNote((prev) => {
-                      const next = !prev;
-                      if (next) {
-                        requestAnimationFrame(() => pendingNoteInputRef.current?.focus());
-                      }
-                      return next;
-                    });
-                  }}
-                  className={cn(
-                    "flex size-6 items-center justify-center rounded-md transition-colors",
-                    pendingShowNote
-                      ? "bg-tint text-accent"
-                      : "text-muted hover:bg-tint hover:text-ink",
-                  )}
-                >
-                  <MessageSquarePlus size={13} aria-hidden="true" />
-                </button>
-              )}
-              {canPlaceOnCanvas && (
-                <button
-                  type="button"
-                  disabled={savingHighlight}
-                  aria-label="Add highlight to Whiteboard"
-                  title="Add to Whiteboard (D)"
-                  onClick={() => {
-                    void savePendingHighlight(selectedColor, true);
-                  }}
-                  className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md bg-tint px-1.5 text-xs font-medium whitespace-nowrap text-accent transition-colors hover:bg-button hover:text-button-text disabled:opacity-50"
-                >
-                  <ArrowUpRight size={12} aria-hidden="true" />
-                  <span>Add here (D)</span>
-                </button>
-              )}
               {isText ? (
                 <button
                   type="button"
@@ -3036,50 +2896,10 @@ export function PdfInteractiveReader({
             </div>
           </div>
 
-          {isText && !pendingShowNote && (
-            <div className="mt-1 flex items-center justify-between text-2xs text-muted">
-              <span>1–7 color · N note</span>
-              <span>Enter to save</span>
-            </div>
-          )}
-
-          {(pendingShowNote || !isText) && (
-            <div className="mt-2 space-y-1.5 border-t border-line pt-2">
-              <AutoGrowTextarea
-                textareaRef={pendingNoteInputRef}
-                value={annotationInput}
-                disabled={savingHighlight}
-                ariaLabel="Highlight note"
-                onChange={setAnnotationInput}
-                onSubmit={() => {
-                  void savePendingHighlight(selectedColor, false);
-                }}
-                onCancel={dismissPending}
-                placeholder={
-                  isText
-                    ? "Add a note… (Enter saves, Shift+Enter newline)"
-                    : "Optional note… (Enter saves, Shift+Enter newline)"
-                }
-              />
-              <div className="flex items-center justify-end gap-1">
-                <Button type="button" variant="ghost" size="xs" onClick={dismissPending}>
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="xs"
-                  title="Save highlight (Enter)"
-                  disabled={savingHighlight}
-                  onClick={() => {
-                    void savePendingHighlight(selectedColor, false);
-                  }}
-                >
-                  {savingHighlight ? "Saving…" : "Save"}
-                </Button>
-              </div>
-            </div>
-          )}
+          <div className="mt-1 flex items-center justify-between text-2xs text-muted">
+            <span>1–7 color</span>
+            <span>Enter to save</span>
+          </div>
         </div>
       );
     }
@@ -3091,24 +2911,11 @@ export function PdfInteractiveReader({
         rotation === 0
           ? rawRects
           : rawRects.map((rect) => rotateNormalizedRect(rect, rotation));
-      const canQuickPlaceOnCanvas = Boolean(
-        canPlaceOnCanvas && onPlaceHighlightOnCanvas && activeHighlight.highlightNoteId,
-      );
-      const canFallbackDrag = Boolean(
-        !canQuickPlaceOnCanvas && onDragHighlightPointerDown && activeHighlight.highlightNoteId,
-      );
-      const canEditNote = Boolean(onUpdateHighlightNote);
       const canOpenCard = Boolean(
         !canPlaceOnCanvas && onOpenHighlightCard && activeHighlight.highlightNoteId,
       );
       const canDelete = Boolean(onDeleteHighlight);
-      const hasActions =
-        canQuickPlaceOnCanvas || canFallbackDrag || canEditNote || canOpenCard || canDelete;
-      const popoverWidth = editingHighlightNote
-        ? 276
-        : canQuickPlaceOnCanvas
-          ? 272
-          : 236;
+      const popoverWidth = 220;
       const pos = computeAnchoredPopoverStyle(
         rects[0],
         rects[rects.length - 1],
@@ -3128,10 +2935,6 @@ export function PdfInteractiveReader({
         pageTextCacheRef.current.get(activeHighlight.page) ?? [],
       );
       const anchorWarning = anchorWarningMessage(anchorVerdict);
-      const dragLabel =
-        activeHighlight.quote ||
-        activeHighlight.annotation ||
-        `Highlight p.${activeHighlight.page}`;
 
       return (
         <div
@@ -3145,7 +2948,10 @@ export function PdfInteractiveReader({
             left: `${pos.left}px`,
             top: pos.top !== undefined ? `${pos.top}px` : undefined,
             bottom: pos.bottom !== undefined ? `${pos.bottom}px` : undefined,
-            width: `${Math.min(popoverWidth, Math.max(200, pageWidth - 16))}px`,
+            width: anchorWarning
+              ? `${Math.min(popoverWidth, Math.max(200, pageWidth - 16))}px`
+              : "max-content",
+            maxWidth: `${Math.max(200, pageWidth - 16)}px`,
           }}
         >
           {anchorWarning && (
@@ -3183,150 +2989,53 @@ export function PdfInteractiveReader({
               })}
             </div>
 
-            {hasActions && (
-              <div className="flex shrink-0 items-center gap-0.5">
-                <div className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
-                {canEditNote && (
-                  <button
-                    type="button"
-                    aria-label={activeHighlight.annotation ? "Edit note" : "Add note"}
-                    aria-pressed={editingHighlightNote}
-                    title={activeHighlight.annotation ? "Edit note" : "Add note"}
-                    onClick={() => {
-                      setEditingHighlightNote((prev) => {
-                        const next = !prev;
-                        if (next) {
-                          setHighlightNoteDraft(activeHighlight.annotation ?? "");
-                          requestAnimationFrame(() => activeNoteInputRef.current?.focus());
-                        }
-                        return next;
-                      });
-                    }}
-                    className={cn(
-                      "flex size-6 items-center justify-center rounded-md transition-colors",
-                      editingHighlightNote
-                        ? "bg-tint text-accent"
-                        : "text-muted hover:bg-tint hover:text-ink",
-                    )}
-                  >
-                    {activeHighlight.annotation ? (
-                      <Pencil size={12} aria-hidden="true" />
-                    ) : (
-                      <MessageSquarePlus size={13} aria-hidden="true" />
-                    )}
-                  </button>
-                )}
-                {canQuickPlaceOnCanvas && activeHighlight.highlightNoteId && onPlaceHighlightOnCanvas && (
-                  <button
-                    type="button"
-                    aria-label="Place highlight on Canvas"
-                    title={
-                      onDragHighlightPointerDown
-                        ? "Click or drag to place on Canvas"
-                        : "Place on Canvas"
-                    }
-                    onPointerDown={(event) => {
-                      if (!onDragHighlightPointerDown || !activeHighlight.highlightNoteId) return;
-                      canvasBtnDraggedRef.current = false;
-                      const startX = event.clientX;
-                      const startY = event.clientY;
-                      const handleMove = (moveEvent: PointerEvent) => {
-                        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) > 6) {
-                          canvasBtnDraggedRef.current = true;
-                          window.removeEventListener("pointermove", handleMove);
-                        }
-                      };
-                      const handleEnd = () => {
-                        window.removeEventListener("pointermove", handleMove);
-                        window.removeEventListener("pointerup", handleEnd);
-                        window.removeEventListener("pointercancel", handleEnd);
-                      };
-                      window.addEventListener("pointermove", handleMove);
-                      window.addEventListener("pointerup", handleEnd);
-                      window.addEventListener("pointercancel", handleEnd);
-                      onDragHighlightPointerDown(
-                        event,
-                        activeHighlight.highlightNoteId,
-                        dragLabel,
-                      );
-                    }}
-                    onClick={() => {
-                      if (canvasBtnDraggedRef.current) {
-                        canvasBtnDraggedRef.current = false;
-                        return;
-                      }
-                      onPlaceHighlightOnCanvas(activeHighlight.highlightNoteId!);
-                      dismissActiveHighlight();
-                    }}
-                    className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md bg-tint px-1.5 text-xs font-medium whitespace-nowrap text-accent transition-colors hover:bg-button hover:text-button-text"
-                  >
-                    <ArrowUpRight size={12} aria-hidden="true" />
-                    <span>Canvas</span>
-                  </button>
-                )}
-                {canFallbackDrag && activeHighlight.highlightNoteId && onDragHighlightPointerDown && (
-                  <button
-                    type="button"
-                    aria-label="Drag highlight onto Canvas"
-                    title="Drag onto Canvas"
-                    onPointerDown={(event) =>
-                      onDragHighlightPointerDown(
-                        event,
-                        activeHighlight.highlightNoteId!,
-                        dragLabel,
-                      )
-                    }
-                    className="flex size-6 cursor-grab items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink active:cursor-grabbing"
-                  >
-                    <GripVertical size={13} aria-hidden="true" />
-                  </button>
-                )}
-                {canOpenCard && activeHighlight.highlightNoteId && onOpenHighlightCard && (
-                  <button
-                    type="button"
-                    aria-label="Open highlight card"
-                    title="Open highlight card"
-                    onClick={() => {
-                      onOpenHighlightCard(activeHighlight.highlightNoteId!);
-                      dismissActiveHighlight();
-                    }}
-                    className="flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
-                  >
-                    <ExternalLink size={12} aria-hidden="true" />
-                  </button>
-                )}
+            <div className="flex shrink-0 items-center gap-0.5">
+              <div className="mx-0.5 h-3.5 w-px bg-line" aria-hidden="true" />
+              {canOpenCard && activeHighlight.highlightNoteId && onOpenHighlightCard && (
                 <button
                   type="button"
-                  aria-label="Copy link to highlight"
-                  title="Copy link"
+                  aria-label="Open highlight card"
+                  title="Open highlight card"
                   onClick={() => {
-                    const href = `/cards/${encodeURIComponent(sourceNoteId)}?page=${activeHighlight.page}&highlightId=${encodeURIComponent(activeHighlight.id)}`;
-                    copyTextWithFeedback(`link-${activeHighlight.id}`, href);
+                    onOpenHighlightCard(activeHighlight.highlightNoteId!);
+                    dismissActiveHighlight();
                   }}
                   className="flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
                 >
-                  {copiedId === `link-${activeHighlight.id}` ? (
-                    <Check size={12} className="text-success" aria-hidden="true" />
-                  ) : (
-                    <Link2 size={12} aria-hidden="true" />
-                  )}
+                  <ExternalLink size={12} aria-hidden="true" />
                 </button>
-                {canDelete && (
-                  <button
-                    type="button"
-                    disabled={mutatingHighlight}
-                    aria-label="Delete highlight"
-                    title="Delete highlight"
-                    onClick={() => {
-                      setConfirmingDeleteId((prev) => (prev === activeHighlight.id ? null : activeHighlight.id));
-                    }}
-                    className="flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-danger disabled:opacity-50"
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
+              )}
+              <button
+                type="button"
+                aria-label="Copy link to highlight"
+                title="Copy link"
+                onClick={() => {
+                  const href = `/cards/${encodeURIComponent(sourceNoteId)}?page=${activeHighlight.page}&highlightId=${encodeURIComponent(activeHighlight.id)}`;
+                  copyTextWithFeedback(`link-${activeHighlight.id}`, href);
+                }}
+                className="flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
+              >
+                {copiedId === `link-${activeHighlight.id}` ? (
+                  <Check size={12} className="text-success" aria-hidden="true" />
+                ) : (
+                  <Link2 size={12} aria-hidden="true" />
                 )}
-              </div>
-            )}
+              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  disabled={mutatingHighlight}
+                  aria-label="Delete highlight"
+                  title="Delete highlight"
+                  onClick={() => {
+                    setConfirmingDeleteId((prev) => (prev === activeHighlight.id ? null : activeHighlight.id));
+                  }}
+                  className="flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-danger disabled:opacity-50"
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
 
           {confirmingDeleteId === activeHighlight.id && (
@@ -3352,50 +3061,6 @@ export function PdfInteractiveReader({
                   }}
                 >
                   Delete
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {!editingHighlightNote && activeHighlight.annotation && (
-            <p className="mt-1.5 mb-0 line-clamp-4 whitespace-pre-wrap border-t border-line pt-1.5 text-xs text-muted">
-              {activeHighlight.annotation}
-            </p>
-          )}
-
-          {editingHighlightNote && canEditNote && (
-            <div className="mt-2 space-y-1.5 border-t border-line pt-2">
-              <AutoGrowTextarea
-                textareaRef={activeNoteInputRef}
-                value={highlightNoteDraft}
-                disabled={mutatingHighlight}
-                ariaLabel="Edit highlight note"
-                onChange={setHighlightNoteDraft}
-                onSubmit={() => {
-                  void handleSaveHighlightNote(activeHighlight);
-                }}
-                onCancel={() => setEditingHighlightNote(false)}
-                placeholder="Write a note… (Enter saves, Shift+Enter newline)"
-              />
-              <div className="flex items-center justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setEditingHighlightNote(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="xs"
-                  disabled={mutatingHighlight}
-                  onClick={() => {
-                    void handleSaveHighlightNote(activeHighlight);
-                  }}
-                >
-                  {mutatingHighlight ? "Saving…" : "Save"}
                 </Button>
               </div>
             </div>
@@ -3541,38 +3206,42 @@ export function PdfInteractiveReader({
             >
               <ZoomIn size={14} aria-hidden="true" />
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size={iconBtnSize}
-              active={fitMode === "page"}
-              aria-label={fitMode === "page" ? "Switch to fit width" : "Switch to fit page"}
-              aria-pressed={fitMode === "page"}
-              title={fitMode === "page" ? "Fit page (click for Fit width)" : "Fit width (click for Fit page)"}
-              disabled={numPages <= 0}
-              onClick={() => {
-                setFitMode((prev) => (prev === "width" ? "page" : "width"));
-                setScaleFactor(1);
-              }}
-            >
-              {fitMode === "page" ? (
-                <ArrowLeftRight size={13} aria-hidden="true" />
-              ) : (
-                <Maximize2 size={13} aria-hidden="true" />
-              )}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size={iconBtnSize}
-              active={rotation !== 0}
-              aria-label="Rotate page 90 degrees"
-              title={rotation === 0 ? "Rotate 90°" : `Rotate 90° (${rotation}°)`}
-              disabled={numPages <= 0}
-              onClick={() => setRotation((prev) => normalizeRotation(prev + 90))}
-            >
-              <RotateCw size={13} aria-hidden="true" />
-            </Button>
+            {!compact && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size={iconBtnSize}
+                  active={fitMode === "page"}
+                  aria-label={fitMode === "page" ? "Switch to fit width" : "Switch to fit page"}
+                  aria-pressed={fitMode === "page"}
+                  title={fitMode === "page" ? "Fit page (click for Fit width)" : "Fit width (click for Fit page)"}
+                  disabled={numPages <= 0}
+                  onClick={() => {
+                    setFitMode((prev) => (prev === "width" ? "page" : "width"));
+                    setScaleFactor(1);
+                  }}
+                >
+                  {fitMode === "page" ? (
+                    <ArrowLeftRight size={13} aria-hidden="true" />
+                  ) : (
+                    <Maximize2 size={13} aria-hidden="true" />
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size={iconBtnSize}
+                  active={rotation !== 0}
+                  aria-label="Rotate page 90 degrees"
+                  title={rotation === 0 ? "Rotate 90°" : `Rotate 90° (${rotation}°)`}
+                  disabled={numPages <= 0}
+                  onClick={() => setRotation((prev) => normalizeRotation(prev + 90))}
+                >
+                  <RotateCw size={13} aria-hidden="true" />
+                </Button>
+              </>
+            )}
           </div>
         );
 
@@ -3657,33 +3326,32 @@ export function PdfInteractiveReader({
         if (isUnifiedBar) {
           return (
             <div className="flex h-10 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-line bg-surface px-2.5">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+              <div className="flex min-w-[140px] flex-1 items-center gap-1.5 overflow-hidden">
                 {headerLeftSlot}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex min-w-0 shrink items-center gap-1 overflow-x-auto no-scrollbar">
                 {sidebarToggleButton}
                 <div className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
                 {pageStepper}
                 <div className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
                 {zoomCluster}
+                <div className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+                {searchAndCropTools}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
-                {searchAndCropTools}
-                {headerRightSlot && (
-                  <>
-                    <div className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
-                    {headerRightSlot}
-                  </>
-                )}
-              </div>
+              {headerRightSlot && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <div className="mx-0.5 h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
+                  {headerRightSlot}
+                </div>
+              )}
             </div>
           );
         }
 
         return (
-          <div className="flex h-9 shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-line bg-surface px-2">
+          <div className="flex h-9 min-w-0 shrink-0 flex-nowrap items-center justify-between gap-1 overflow-x-auto border-b border-line bg-surface px-1.5 no-scrollbar">
             <div className="flex shrink-0 items-center gap-0.5">
               {sidebarToggleButton}
               {pageStepper}
@@ -3871,7 +3539,7 @@ export function PdfInteractiveReader({
           }}
           onTouchStart={handleUserScrollIntent}
           onPointerDown={handleUserScrollIntent}
-          className={cn("relative flex-1 overflow-auto bg-canvas", compact ? "p-2" : "p-4")}
+          className="relative flex-1 overflow-auto bg-canvas"
         >
           {loadingDoc && (
             <div className="flex h-48 items-center justify-center text-xs text-muted">
@@ -3880,7 +3548,7 @@ export function PdfInteractiveReader({
           )}
 
           {docError && (
-            <div className="rounded-lg border border-line bg-surface p-4 text-xs text-danger">
+            <div className="m-3 rounded-lg border border-line bg-surface p-4 text-xs text-danger">
               {docError}
             </div>
           )}
@@ -3888,8 +3556,8 @@ export function PdfInteractiveReader({
           {!loadingDoc && !docError && pdfDoc && pdfjs && pageWidth > 0 && (
             <div
               className={cn(
-                "flex min-w-full flex-col items-center",
-                compact ? "gap-3" : "gap-4",
+                "flex w-max min-w-full flex-col items-center",
+                compact ? "gap-3 p-2" : "gap-4 p-4",
               )}
             >
               {pageNumbers.map((pageNum) => {
@@ -3944,6 +3612,7 @@ export function PdfInteractiveReader({
                     onTextSelected={handleTextSelected}
                     onAreaCropped={handleAreaCropped}
                     onClickHighlight={handleClickHighlight}
+                    onDragHighlightPointerDown={onDragHighlightPointerDown}
                     onClearPopovers={clearPopovers}
                   />
                 );

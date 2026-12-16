@@ -198,6 +198,14 @@
   *::before,
   *::after {
     box-sizing: border-box;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   html,
@@ -241,17 +249,22 @@
 
   button:focus-visible,
   a:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-  }
-
+  [tabindex]:focus-visible,
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline: none;
   }
+}
+
+/* Suppress focus, hover, and active ring/outline styles globally across all features. */
+*:focus,
+*:focus-visible,
+*:hover,
+*:active {
+  outline: none !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-inset-ring-shadow: 0 0 #0000 !important;
 }
 
 @utility no-scrollbar {

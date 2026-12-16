@@ -43,6 +43,9 @@ export type CanvasContextMenuNoteProps = {
   onCopyLink?: () => void;
   onManageTags?: () => void;
   onLocateHighlight?: () => void;
+  locateHighlightLabel?: string;
+  locateHighlightSourceTitle?: string;
+  locateHighlightTitle?: string;
   onToggleFold: () => void;
   onColorChange: (color: NoteCardColor) => void;
   onShapeChange: (shape: NoteCardShape) => void;
@@ -124,7 +127,25 @@ export function NoteCardContextMenu({ note, onClose }: { note: CanvasContextMenu
 
       <MenuActionRow icon={<Pencil className="size-3.5" />} label="Edit" shortcut="Enter" onClick={() => { onClose(); note.onEdit(); }} />
       {note.onLocateHighlight && (
-        <MenuActionRow icon={<ExternalLink className="size-3.5" />} label="Locate highlight" onClick={() => { onClose(); note.onLocateHighlight?.(); }} />
+        <button
+          type="button"
+          role="menuitem"
+          title={note.locateHighlightTitle}
+          onClick={() => { onClose(); note.onLocateHighlight?.(); }}
+          className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-tint"
+        >
+          <ExternalLink className="mt-0.5 size-3.5 shrink-0 text-muted" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-medium text-ink">
+              {note.locateHighlightLabel ?? "Show in source"}
+            </span>
+            {note.locateHighlightSourceTitle && (
+              <span className="block truncate text-2xs text-muted">
+                {note.locateHighlightSourceTitle}
+              </span>
+            )}
+          </span>
+        </button>
       )}
       <MenuActionRow
         icon={note.folded ? <ChevronsUpDown className="size-3.5" /> : <ChevronsDownUp className="size-3.5" />}

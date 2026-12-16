@@ -20,7 +20,7 @@ export function EmptyState({
     <div
       className={cn(
         compact
-          ? "rounded-md border border-line bg-canvas px-3 py-4 text-center text-xs text-muted"
+          ? "rounded-lg border border-line bg-canvas px-3 py-4 text-center text-xs text-muted"
           : "flex flex-col items-center justify-center gap-2 rounded-lg border border-line bg-surface px-6 py-12 text-center",
         className,
       )}

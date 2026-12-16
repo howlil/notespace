@@ -8,18 +8,17 @@ import {
   FileText,
   Film,
   Globe,
-  Image as ImageIcon,
   Music,
   Pencil,
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { isNoteAssetSrc, type NoteMediaBlockType } from "../../../entities/note";
 import { Button, IconButton, Input, cn } from "../../../shared/ui";
 import { parseYouTubeVideoId } from "../model/note-media";
 import { AudioPlayerBar } from "../MediaPlayerControls";
-import { InlinePdfCardChip, NoteMediaEmbed } from "../NoteMediaEmbed";
+import { CompactResourceRow, NoteMediaEmbed } from "../NoteMediaEmbed";
 
 function isSafeHttpUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -87,6 +86,7 @@ function ImageBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
   const [loadedSrcKey, setLoadedSrcKey] = useState<string | null>(null);
   const [failedSrcKey, setFailedSrcKey] = useState<string | null>(null);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   const srcKey = `${rawSrc}::${retryCount}`;
 
@@ -96,6 +96,14 @@ function ImageBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
       updateAttributes({ src: "" });
     }
   }, [isBlobUrl, updateAttributes]);
+
+  // Handle synchronously cached images where onLoad already completed before hydration/effect
+  useEffect(() => {
+    const img = imgRef.current;
+    if (validSrc && img && img.complete && img.naturalWidth > 0) {
+      setLoadedSrcKey(srcKey);
+    }
+  }, [srcKey, validSrc]);
 
   const status: ImageLoadStatus = isImporting
     ? "importing"
@@ -140,33 +148,18 @@ function ImageBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
       data-block-id={blockId}
       data-image-status={status}
       contentEditable={false}
-      className={cn(
-        "notespace-image-block my-2 rounded-lg border bg-surface p-2 transition-colors",
-        selected ? "border-accent" : "border-line",
-      )}
+      className="notespace-image-block group/image relative my-2"
     >
-      <div className="flex items-center justify-between gap-2 pb-1.5 text-xs text-muted">
-        <span className="inline-flex min-w-0 items-center gap-1.5">
-          <ImageIcon className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
-          <span className="truncate">{alt || "Image"}</span>
-        </span>
-        <div className="flex shrink-0 items-center gap-1">
-          {(status === "error" || status === "missing") && validSrc && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation();
-                setFailedSrcKey(null);
-                setRetryCount((c) => c + 1);
-              }}
-            >
-              <RefreshCw className="size-3" aria-hidden="true" />
-              <span>Retry</span>
-            </Button>
-          )}
+      {status === "importing" ? (
+        <div className="flex h-28 items-center justify-center rounded-lg border border-dashed border-line bg-canvas text-xs text-muted">
+          Uploading image…
+        </div>
+      ) : status === "missing" ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2.5 text-xs text-danger">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            <span>Image source is missing or invalid.</span>
+          </span>
           <IconButton
             type="button"
             variant="ghost"
@@ -181,60 +174,87 @@ function ImageBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
             <Trash2 className="size-3" aria-hidden="true" />
           </IconButton>
         </div>
-      </div>
-
-      {status === "importing" ? (
-        <div className="flex h-32 items-center justify-center rounded-md border border-dashed border-line bg-canvas text-xs text-muted">
-          Uploading image…
-        </div>
-      ) : status === "missing" ? (
-        <div className="flex items-center gap-2 rounded-md border border-danger/35 bg-danger/10 px-3 py-3 text-xs text-danger">
-          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-          <span>Image source is missing or invalid.</span>
-        </div>
       ) : (
         <div
-          className="relative mx-auto max-w-full overflow-hidden rounded-md bg-canvas"
+          className="relative max-w-full overflow-hidden rounded-lg"
           style={effectiveWidth ? { width: effectiveWidth, maxWidth: "100%" } : undefined}
         >
           {status === "error" ? (
-            <div className="flex flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-danger">
-              <AlertCircle className="size-5" aria-hidden="true" />
+            <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-line bg-canvas px-4 py-5 text-center text-xs text-danger">
+              <AlertCircle className="size-4" aria-hidden="true" />
               <span>Could not load image.</span>
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setFailedSrcKey(null);
-                  setRetryCount((c) => c + 1);
-                }}
-              >
-                <RefreshCw className="size-3" aria-hidden="true" />
-                <span>Retry</span>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setFailedSrcKey(null);
+                    setRetryCount((c) => c + 1);
+                  }}
+                >
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </Button>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Remove image"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    deleteNode();
+                  }}
+                >
+                  <Trash2 className="size-3" aria-hidden="true" />
+                </IconButton>
+              </div>
             </div>
           ) : (
             <>
               {status === "loading" && (
-                <div className="flex h-24 items-center justify-center text-xs text-muted">
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-canvas text-xs text-muted">
                   Loading image…
                 </div>
               )}
               <img
+                ref={imgRef}
                 key={srcKey}
                 src={rawSrc}
                 alt={alt}
-                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
                 draggable={false}
                 onLoad={() => setLoadedSrcKey(srcKey)}
                 onError={() => setFailedSrcKey(srcKey)}
                 className={cn(
-                  "block h-auto max-w-full rounded-md",
-                  status === "loading" ? "sr-only" : "w-full",
+                  "block h-auto max-w-full rounded-lg transition-opacity duration-150",
+                  status === "loading" ? "min-h-24 opacity-0" : "opacity-100",
                 )}
               />
+              <div
+                className={cn(
+                  "absolute top-1.5 right-1.5 flex items-center gap-0.5 rounded-md border border-line/80 bg-surface/90 p-0.5 transition-opacity",
+                  selected ? "opacity-100" : "opacity-0 group-hover/image:opacity-100 focus-within:opacity-100",
+                )}
+              >
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Remove image"
+                  title="Remove image"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    deleteNode();
+                  }}
+                >
+                  <Trash2 className="size-3" aria-hidden="true" />
+                </IconButton>
+              </div>
             </>
           )}
 
@@ -249,17 +269,19 @@ function ImageBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
         </div>
       )}
 
-      <figcaption className="mt-1.5">
-        <input
-          type="text"
-          value={caption}
-          placeholder="Add a caption…"
-          aria-label="Image caption"
-          onChange={(event) => updateAttributes({ caption: event.target.value })}
-          onKeyDown={(event) => event.stopPropagation()}
-          className="w-full rounded-sm bg-transparent px-1 py-0.5 text-center text-xs text-muted outline-none placeholder:text-muted/60 focus:bg-canvas focus:text-ink"
-        />
-      </figcaption>
+      {(caption.length > 0 || selected) && status !== "importing" && status !== "missing" && (
+        <figcaption className="mt-1">
+          <input
+            type="text"
+            value={caption}
+            placeholder="Add a caption…"
+            aria-label="Image caption"
+            onChange={(event) => updateAttributes({ caption: event.target.value })}
+            onKeyDown={(event) => event.stopPropagation()}
+            className="w-full rounded-sm bg-transparent px-1 py-0.5 text-center text-xs text-muted outline-none placeholder:text-muted/60 focus:bg-canvas focus:text-ink"
+          />
+        </figcaption>
+      )}
     </NodeViewWrapper>
   );
 }
@@ -399,6 +421,36 @@ function MediaBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
         : isFailed
           ? "failed"
           : "ready";
+
+  const isCompactRow = !isImporting && (
+    mediaType === "file"
+    || (mediaType === "pdf" && Boolean(noteId))
+    || (mediaType === "embed" && !youtubeId && validSrc)
+  );
+
+  if (isCompactRow) {
+    return (
+      <NodeViewWrapper
+        as="div"
+        data-type="mediaBlock"
+        data-block-id={blockId}
+        data-media-type={mediaType}
+        data-media-status={statusAttr}
+        contentEditable={false}
+        className="notespace-media-block"
+      >
+        <CompactResourceRow
+          mediaType={mediaType}
+          src={rawSrc}
+          title={displayTitle}
+          mimeType={mimeType || undefined}
+          targetNoteId={noteId || undefined}
+          selected={selected}
+          onDelete={deleteNode}
+        />
+      </NodeViewWrapper>
+    );
+  }
 
   return (
     <NodeViewWrapper
@@ -588,14 +640,10 @@ function MediaBlockNodeView({ node, updateAttributes, deleteNode, selected }: No
         ) : mediaType === "audio" ? (
           <AudioPlayerBar key={srcKey} src={rawSrc} label={displayTitle} />
         ) : mediaType === "pdf" ? (
-          noteId && !isNoteAssetSrc(rawSrc) && !isSafeHttpUrl(rawSrc) ? (
-            <InlinePdfCardChip title={displayTitle} targetNoteId={noteId} />
-          ) : (
-            <NoteMediaEmbed
-              item={{ mediaType: "pdf", label: displayTitle, src: rawSrc }}
-              noteId={noteId || undefined}
-            />
-          )
+          <NoteMediaEmbed
+            item={{ mediaType: "pdf", label: displayTitle, src: rawSrc }}
+            noteId={noteId || undefined}
+          />
         ) : (
           <div className="flex items-center justify-between gap-2 text-xs text-muted">
             <span className="truncate">{displayTitle}</span>

@@ -1,8 +1,8 @@
-import { MapPin } from "lucide-react";
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { notifyEntityEvent } from "../../../../platform/api/library-invalidation";
-import { getNote, type Note } from "../../../../platform/api/note-api";
+import type { Note } from "../../../../platform/api/note-api";
 import { uploadNoteMediaAsset } from "../../../../platform/api/media-asset-api";
 import {
   createNoteHighlight,
@@ -11,11 +11,11 @@ import {
   updateNoteHighlight,
   type NoteHighlight as ApiNoteHighlight,
 } from "../../../../platform/api/note-highlight-api";
-import type { NotePropertyDisplay, Tag } from "../../../../platform/api/tag-api";
 import {
   noteFirstLine,
   notePlainText,
   type CanvasNoteReference,
+  type NoteBlockNode,
   type NoteDocument,
   type NoteHighlightTone,
 } from "../../../../entities/note";
@@ -25,21 +25,16 @@ import {
   extractAnnotationFromHighlightSummary,
   extractPrimaryMediaFromDoc,
   findBlockById,
-  formatPropertyDisplayValue,
-  formatTimestamp,
   getSharedNoteStore,
   hydrateHighlightTones,
-  markdownToNoteDocument,
   MarkdownNoteEditor,
   NoteConflictBanner,
-  noteDocumentToMarkdown,
   NoteReadView,
   parseSourceLocationFromHref,
-  PDF_HIGHLIGHT_SWATCHES,
+  PdfCleanPreview,
   PdfInteractiveReader,
   readCachedHighlightTone,
   subscribeHighlightSync,
-  updateHighlightNoteAnnotation,
   useNoteSurfaceActions,
   type CanvasNoteEntry,
   type NoteActivationPoint,
@@ -56,7 +51,6 @@ import {
 
 export type CanvasViewport = { zoom: number; scrollX: number; scrollY: number };
 
-const MARKDOWN_LINK_RE = /\[[^\]]+\]\(([^)\s]+)\)/g;
 const PDF_READER_SYNC_ORIGIN = "pdf-interactive-reader";
 
 function applyAnnotationToHighlightExcerpt(item: ApiNoteHighlight, nextAnnotation: string): string {
@@ -65,24 +59,50 @@ function applyAnnotationToHighlightExcerpt(item: ApiNoteHighlight, nextAnnotatio
   return [leading, trimmed].filter(Boolean).join("\n\n");
 }
 
-function findFirstSourceLocation(text: string) {
-  let fallback: ReturnType<typeof parseSourceLocationFromHref> = null;
-  MARKDOWN_LINK_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MARKDOWN_LINK_RE.exec(text)) !== null) {
-    if (match.index > 0 && text[match.index - 1] === "!") continue;
-    const parsed = parseSourceLocationFromHref(match[1]);
-    if (!parsed) continue;
-    if (
-      parsed.page !== undefined
-      || parsed.highlightId !== undefined
-      || parsed.timestampSeconds !== undefined
-    ) {
-      return parsed;
+type HighlightCardView = {
+  bodyDocument: NoteDocument;
+  sourceBlock: NoteBlockNode | null;
+  sourceBlockIndex: number;
+};
+
+function extractHighlightCardView(doc: NoteDocument): HighlightCardView {
+  let sourceBlock: NoteBlockNode | null = null;
+  let sourceBlockIndex = -1;
+
+  for (let i = doc.content.length - 1; i >= 0; i -= 1) {
+    const block = doc.content[i];
+    if (!block || block.type !== "paragraph") continue;
+    const plain = notePlainText({ type: "doc", version: 2, content: [block] }).trim();
+    if (!/^source:\s*/i.test(plain)) continue;
+    for (const inline of block.content ?? []) {
+      if (inline.type === "text") {
+        const linkMark = inline.marks?.find((m) => m.type === "link");
+        if (linkMark && linkMark.type === "link" && parseSourceLocationFromHref(linkMark.attrs.href)) {
+          sourceBlock = block;
+          sourceBlockIndex = i;
+          break;
+        }
+      } else if (inline.type === "noteReference" && inline.attrs.targetType === "note" && inline.attrs.targetId) {
+        sourceBlock = block;
+        sourceBlockIndex = i;
+        break;
+      }
     }
-    if (!fallback) fallback = parsed;
+    if (sourceBlock) break;
   }
-  return fallback;
+
+  const remainingContent = sourceBlockIndex >= 0
+    ? doc.content.filter((_, idx) => idx !== sourceBlockIndex)
+    : doc.content;
+  const bodyDocument: NoteDocument = remainingContent.length > 0
+    ? { type: "doc", version: 2, content: remainingContent }
+    : doc;
+
+  return {
+    bodyDocument,
+    sourceBlock,
+    sourceBlockIndex,
+  };
 }
 
 export function NoteCardStatus({
@@ -177,11 +197,10 @@ export type CanvasNoteCardProps = {
   viewport: CanvasViewport;
   selected: boolean;
   editing: boolean;
+  dropTarget?: boolean;
   fullFoldedTitle?: boolean;
   activationPoint?: NoteActivationPoint | null;
   highlightBlockId?: string | null;
-  tags?: readonly Tag[];
-  properties?: readonly NotePropertyDisplay[];
   onEditingChange: (elementId: string | null) => void;
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   readDocument: (noteId: string) => NoteDocument | undefined;
@@ -202,10 +221,9 @@ function NoteCardBody({
   fullFoldedTitle,
   detail,
   zoom,
+  cardHeight,
   bodyMaxHeight,
   highlightBlockId,
-  tags,
-  properties,
   onDocumentChange,
   onAutoResize,
   onNotifySuccess,
@@ -221,10 +239,9 @@ function NoteCardBody({
   fullFoldedTitle?: boolean;
   detail: NoteCardDetail;
   zoom: number;
+  cardHeight: number;
   bodyMaxHeight?: number;
   highlightBlockId?: string | null;
-  tags?: readonly Tag[];
-  properties?: readonly NotePropertyDisplay[];
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   onAutoResize: (elementId: string, height: number) => void;
   onNotifySuccess?: (message: string) => void;
@@ -234,22 +251,33 @@ function NoteCardBody({
   renderEditor: (note: Note) => ReactNode;
 }) {
   const readScrollRef = useRef<HTMLDivElement>(null);
-  const surfaceActions = useNoteSurfaceActions();
   const noteId = entry.status === "ready" ? entry.note.id : "";
   const readyDocument = useMemo(
     () => (entry.status === "ready" ? ensureNoteDocument(entry.note.document) : null),
     [entry],
   );
   const noteKind = entry.status === "ready" ? entry.note.kind : undefined;
-  const highlightSourceLoc = useMemo(
-    () => (noteKind === "highlight" && readyDocument ? findFirstSourceLocation(noteDocumentToMarkdown(readyDocument)) : null),
+  const highlightView = useMemo(
+    () => (noteKind === "highlight" && readyDocument ? extractHighlightCardView(readyDocument) : null),
     [noteKind, readyDocument],
   );
+  const pdfSourceMedia = useMemo(() => {
+    if (noteKind !== "source" || !readyDocument) return null;
+    const primary = extractPrimaryMediaFromDoc(readyDocument);
+    return primary?.mediaType === "pdf" ? primary : null;
+  }, [noteKind, readyDocument]);
   // Interactive task checkboxes, toggles, and inline marks write Canonical Doc JSON v2 straight to the shared store.
   const handleReadDocumentChange = useCallback((nextDoc: NoteDocument) => {
     if (!noteId) return;
+    if (highlightView?.sourceBlock && highlightView.sourceBlockIndex >= 0) {
+      const content = [...nextDoc.content];
+      const insertAt = Math.min(highlightView.sourceBlockIndex, content.length);
+      content.splice(insertAt, 0, highlightView.sourceBlock);
+      onDocumentChange(noteId, { ...nextDoc, content });
+      return;
+    }
     onDocumentChange(noteId, nextDoc);
-  }, [noteId, onDocumentChange]);
+  }, [highlightView, noteId, onDocumentChange]);
   const onCopyBlockLink = useCallback((blockIndex: number, existingBlockId?: string) => {
     if (!noteId || !readyDocument) return;
     const targetBlock = existingBlockId
@@ -267,7 +295,7 @@ function NoteCardBody({
       onNotifySuccess?.("Block link copied.");
     }).catch(() => undefined);
   }, [noteId, readyDocument, onNotifySuccess]);
-  const readAutoFitActive = !editable && !folded && detail !== "label" && entry.status === "ready";
+  const readAutoFitActive = !editable && !folded && detail !== "label" && entry.status === "ready" && !pdfSourceMedia;
 
   useEffect(() => {
     if (!readAutoFitActive || typeof ResizeObserver === "undefined") return;
@@ -281,23 +309,29 @@ function NoteCardBody({
     const observer = new ResizeObserver(reportSize);
     observer.observe(contentNode);
     return () => observer.disconnect();
-  }, [readAutoFitActive, elementId, onAutoResize, readyDocument, tags, highlightSourceLoc]);
+  }, [readAutoFitActive, elementId, onAutoResize, readyDocument]);
 
   if (entry.status !== "ready") return <NoteCardStatus entry={entry} onRetry={onRetry} onRemoveMissing={onRemoveMissing} onRestore={onRestore} />;
   if (editable) return renderEditor(entry.note);
   if (folded) return <NoteLabel document={entry.note.document} zoom={zoom} lines={fullFoldedTitle ? "full" : 1} />;
   if (detail === "label") return <NoteLabel document={entry.note.document} zoom={zoom} lines={2} />;
-  const visibleTags = tags?.slice(0, 3) ?? [];
-  const hiddenTagCount = tags && tags.length > 3 ? tags.length - 3 : 0;
-  const visibleProps = (properties ?? [])
-    .map((prop) => ({
-      id: prop.propertyId,
-      name: prop.propertyName,
-      display: formatPropertyDisplayValue({ kind: prop.kind, options: prop.options }, prop.value),
-    }))
-    .filter((item) => item.display !== "")
-    .slice(0, 3);
-  const openInSideCards = surfaceActions.openInSideCards;
+  if (pdfSourceMedia) {
+    const baseSrc = pdfSourceMedia.src.split("#")[0] ?? pdfSourceMedia.src;
+    const initialPage = pdfSourceMedia.page ?? 1;
+    const previewHeight = Math.max(360, cardHeight);
+    return (
+      <div className="h-full w-full overflow-hidden rounded-[inherit]">
+        <PdfCleanPreview
+          item={pdfSourceMedia}
+          baseSrc={baseSrc}
+          pdfSrc={`${baseSrc}#page=${initialPage}`}
+          initialPage={initialPage}
+          fullBleed
+          maxHeight={previewHeight}
+        />
+      </div>
+    );
+  }
   return (
     <div
       ref={readScrollRef}
@@ -305,68 +339,14 @@ function NoteCardBody({
       className="no-scrollbar overflow-y-auto overscroll-contain"
       style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
     >
-      <div data-note-card-content="">
+      <div data-note-card-content="" data-highlight-card-body={highlightView ? "" : undefined}>
         <NoteReadView
           noteId={entry.note.id}
-          document={entry.note.document}
+          document={highlightView ? highlightView.bodyDocument : entry.note.document}
           highlightBlockId={highlightBlockId}
           onDocumentChange={handleReadDocumentChange}
           onCopyBlockLink={onCopyBlockLink}
         />
-        {highlightSourceLoc && openInSideCards && (
-          <div className={"pointer-events-none flex flex-wrap items-center gap-1 px-3.5 pt-0.5 " + (visibleTags.length > 0 ? "pb-1" : "pb-2.5")}>
-            <button
-              type="button"
-              data-highlight-locate=""
-              className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-line bg-canvas/80 px-2 py-0.5 text-xs font-medium text-muted transition-colors hover:border-accent hover:bg-tint hover:text-ink"
-              onPointerDown={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                openInSideCards(highlightSourceLoc.noteId, {
-                  page: highlightSourceLoc.page,
-                  highlightId: highlightSourceLoc.highlightId,
-                  timestampSeconds: highlightSourceLoc.timestampSeconds,
-                });
-              }}
-            >
-              <MapPin className="size-3 shrink-0" aria-hidden="true" />
-              <span>
-                {highlightSourceLoc.page
-                  ? `Locate in PDF · p. ${highlightSourceLoc.page}`
-                  : highlightSourceLoc.timestampSeconds !== undefined
-                    ? `Locate · ${formatTimestamp(highlightSourceLoc.timestampSeconds)}`
-                    : "Locate in source"}
-              </span>
-            </button>
-          </div>
-        )}
-        {(visibleTags.length > 0 || visibleProps.length > 0) && (
-          <div className="pointer-events-none flex flex-wrap items-center gap-1 px-3.5 pb-2.5 pt-0.5" data-note-card-tags="">
-            {visibleTags.map((tag) => (
-              <span
-                key={tag.id}
-                className="pointer-events-none rounded-full border border-line/70 bg-canvas/70 px-1.5 py-0.5 text-2xs leading-tight text-muted"
-              >
-                #{tag.name}
-              </span>
-            ))}
-            {hiddenTagCount > 0 && (
-              <span className="pointer-events-none rounded-full border border-line/70 bg-canvas/70 px-1.5 py-0.5 text-2xs leading-tight text-muted">
-                +{hiddenTagCount}
-              </span>
-            )}
-            {visibleProps.map((prop) => (
-              <span
-                key={prop.id}
-                className="pointer-events-none max-w-[140px] truncate rounded border border-line/70 bg-tint/60 px-1.5 py-0.5 text-2xs leading-tight text-ink"
-              >
-                {prop.name}: {prop.display}
-              </span>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );
@@ -522,6 +502,60 @@ function CanvasInlinePdfReader({
       rect: item.kind === "area" ? item.rects[0] : undefined,
     })), [highlights]);
 
+  const [dragGhost, setDragGhost] = useState<{ noteId: string; label: string; x: number; y: number } | null>(null);
+
+  const handleDragHighlightPointerDown = useCallback((
+    event: ReactPointerEvent<HTMLElement>,
+    highlightNoteId: string,
+    label: string,
+  ) => {
+    const placeNote = surfaceActions.placeNoteOnCanvas;
+    if (event.button !== 0 || !placeNote) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dragging = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!dragging && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= 6) {
+        dragging = true;
+      }
+      if (dragging) {
+        setDragGhost({ noteId: highlightNoteId, label, x: moveEvent.clientX, y: moveEvent.clientY });
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+      setDragGhost(null);
+    };
+
+    const onUp = (upEvent: PointerEvent) => {
+      cleanup();
+      setDragGhost(null);
+      if (!dragging) return;
+      const target = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+      if (
+        target instanceof Element
+        && target.closest("[data-notespace-canvas-surface]")
+        && !target.closest("[data-canvas-inline-pdf]")
+      ) {
+        placeNote(highlightNoteId, { clientPoint: { x: upEvent.clientX, y: upEvent.clientY } });
+      }
+    };
+
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+  }, [surfaceActions]);
+
   const reportPdfError = (error: unknown, fallback: string) => {
     const message = error instanceof Error && error.message ? error.message : fallback;
     setActionError(message);
@@ -546,6 +580,7 @@ function CanvasInlinePdfReader({
 
   return (
     <div
+      data-canvas-inline-pdf=""
       className="pointer-events-auto flex flex-col overflow-hidden rounded-lg"
       style={{ height: Math.max(320, height) }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -594,9 +629,7 @@ function CanvasInlinePdfReader({
         highlights={readerHighlights}
         compact
         canPlaceOnCanvas={Boolean(surfaceActions.placeNoteOnCanvas)}
-        onPlaceHighlightOnCanvas={surfaceActions.placeNoteOnCanvas
-          ? (highlightNoteId) => surfaceActions.placeNoteOnCanvas?.(highlightNoteId)
-          : undefined}
+        onDragHighlightPointerDown={surfaceActions.placeNoteOnCanvas ? handleDragHighlightPointerDown : undefined}
         onOpenHighlightCard={surfaceActions.openInSideCards
           ? (highlightNoteId) => surfaceActions.openInSideCards?.(highlightNoteId)
           : undefined}
@@ -693,49 +726,6 @@ function CanvasInlinePdfReader({
             throw error;
           }
         }}
-        onUpdateHighlightNote={async (highlight, nextAnnotation) => {
-          const matched = highlightsRef.current.find((h) => h.id === highlight.id);
-          const highlightNoteId = highlight.highlightNoteId ?? matched?.highlightNoteId;
-          if (!highlightNoteId) return;
-
-          setActionError(null);
-          const normalizedAnnotation = nextAnnotation.trim();
-          const previous = highlightsRef.current;
-          setHighlights((prev) => prev.map((h) => (
-            h.id === highlight.id
-              ? { ...h, excerpt: applyAnnotationToHighlightExcerpt(h, normalizedAnnotation) }
-              : h
-          )));
-          try {
-            const cachedDoc = store.readDocument(highlightNoteId);
-            let currentText = cachedDoc ? noteDocumentToMarkdown(cachedDoc) : undefined;
-            if (currentText === undefined) {
-              const loaded = await getNote(highlightNoteId);
-              store.seed(loaded);
-              if (loaded.deletedAt) {
-                throw new Error("Cannot edit a trashed highlight card.");
-              }
-              currentText = noteDocumentToMarkdown(loaded.document);
-            }
-            const nextText = updateHighlightNoteAnnotation(currentText, normalizedAnnotation);
-            store.queue(highlightNoteId, markdownToNoteDocument(nextText));
-            await store.flush(highlightNoteId);
-            emitHighlightSyncEvent({
-              type: "annotation-updated",
-              sourceNoteId: note.id,
-              highlightId: highlight.id,
-              highlightNoteId,
-              color: matched?.color,
-              annotation: normalizedAnnotation,
-              page: matched?.page && matched.page > 0 ? matched.page : undefined,
-              origin: syncOrigin,
-            });
-          } catch (error) {
-            setHighlights(previous);
-            reportPdfError(error, "Could not update highlight note.");
-            throw error;
-          }
-        }}
         onDeleteHighlight={async (highlightId) => {
           setActionError(null);
           const matched = highlightsRef.current.find((h) => h.id === highlightId);
@@ -760,6 +750,18 @@ function CanvasInlinePdfReader({
           }
         }}
       />
+      {dragGhost && typeof document !== "undefined" && createPortal(
+        <div
+          className="pointer-events-none fixed z-[var(--z-popover)] w-52 rounded-lg border border-accent bg-surface p-2.5"
+          style={{ left: dragGhost.x + 12, top: dragGhost.y + 12 }}
+        >
+          <div className="truncate text-xs font-semibold text-ink">
+            {dragGhost.label}
+          </div>
+          <div className="text-xs text-muted">Drop on Canvas to place linked</div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
@@ -773,11 +775,10 @@ export function CanvasNoteCard({
   viewport,
   selected,
   editing,
+  dropTarget = false,
   fullFoldedTitle = false,
   activationPoint,
   highlightBlockId,
-  tags,
-  properties,
   onEditingChange,
   onDocumentChange,
   readDocument,
@@ -785,79 +786,9 @@ export function CanvasNoteCard({
   onRestore,
   onRemoveMissing,
   onAutoResize,
-  onMoveNote,
   onNotifySuccess,
   onError,
 }: CanvasNoteCardProps) {
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
-    dragCleanupRef.current?.();
-  }, []);
-
-  const handleDragHandlePointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !onMoveNote) return;
-    event.preventDefault();
-    event.stopPropagation();
-    dragCleanupRef.current?.();
-
-    const startClientX = event.clientX;
-    const startClientY = event.clientY;
-    const originX = element.x;
-    const originY = element.y;
-    const zoom = viewport.zoom > 0 ? viewport.zoom : 1;
-    let lastX = originX;
-    let lastY = originY;
-    let moved = false;
-
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerCancel);
-      window.removeEventListener("keydown", onKeyDown, true);
-      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
-    };
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      const dx = (moveEvent.clientX - startClientX) / zoom;
-      const dy = (moveEvent.clientY - startClientY) / zoom;
-      if (!moved && Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-      moved = true;
-      lastX = originX + dx;
-      lastY = originY + dy;
-      onMoveNote(element.id, lastX, lastY, false);
-    };
-
-    const onPointerUp = () => {
-      cleanup();
-      if (moved) {
-        onMoveNote(element.id, lastX, lastY, true);
-      }
-    };
-
-    const onPointerCancel = () => {
-      cleanup();
-      if (moved) {
-        onMoveNote(element.id, originX, originY, false);
-      }
-    };
-
-    const onKeyDown = (keyEvent: KeyboardEvent) => {
-      if (keyEvent.key !== "Escape") return;
-      keyEvent.preventDefault();
-      keyEvent.stopImmediatePropagation();
-      cleanup();
-      if (moved) {
-        onMoveNote(element.id, originX, originY, false);
-      }
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerCancel);
-    window.addEventListener("keydown", onKeyDown, true);
-  }, [element.id, element.x, element.y, onMoveNote, viewport.zoom]);
-
   const isHighlightCard = (entry.status === "ready" || entry.status === "trashed")
     && entry.note.kind === "highlight";
   const highlightNoteId = isHighlightCard ? entry.note.id : null;
@@ -883,10 +814,6 @@ export function CanvasNoteCard({
     );
   }, [highlightNoteId]);
 
-  const highlightSwatch = isHighlightCard && highlightTone
-    ? PDF_HIGHLIGHT_SWATCHES[highlightTone]
-    : null;
-
   const folded = reference.compact === true;
   const editable = editing && entry.status === "ready";
   const detail = noteCardDetail(viewport.zoom, editable);
@@ -901,7 +828,7 @@ export function CanvasNoteCard({
   const frameClass = "absolute border bg-surface text-ink transition-[height,min-height] duration-200 ease-out motion-reduce:transition-none "
     + (reference.shape === "square" ? "rounded-none " : "rounded-lg ")
     + (collapsed ? "overflow-hidden " : "overflow-visible ")
-    + (selected || editable ? "border-accent/70 ring-2 ring-accent/15" : "border-line")
+    + (dropTarget ? "border-dashed border-accent bg-tint/40" : selected || editable ? "border-accent/70" : "border-line")
     + (editable ? " pointer-events-auto" : " pointer-events-none");
 
   return (
@@ -915,6 +842,7 @@ export function CanvasNoteCard({
       data-note-shape={reference.shape === "square" ? "square" : undefined}
       data-note-selected={selected ? "true" : undefined}
       data-note-editing={editable ? "true" : undefined}
+      data-note-drop-target={dropTarget ? "true" : undefined}
       data-note-state={entry.status}
       data-highlight-card-tone={isHighlightCard ? highlightTone : undefined}
       onPointerDown={(event) => event.stopPropagation()}
@@ -928,27 +856,10 @@ export function CanvasNoteCard({
       onWheel={editable ? (event) => event.stopPropagation() : undefined}
       onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) onEditingChange(null); }}
     >
-      {editable && (
-        <div
-          data-note-drag-handle="true"
-          aria-label="Drag card"
-          title="Drag to move card"
-          className={
-            "flex h-4 w-full shrink-0 cursor-grab items-center justify-center border-b border-line/60 bg-tint/40 transition-colors hover:bg-tint active:cursor-grabbing "
-            + (reference.shape === "square" ? "rounded-none" : "rounded-t-lg")
-          }
-          onPointerDown={handleDragHandlePointerDown}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <span className="h-0.5 w-7 rounded-full bg-muted/40" aria-hidden="true" />
+      {dropTarget && (
+        <div className="pointer-events-none absolute top-1.5 right-1.5 z-10 rounded-full border border-accent/40 bg-surface px-2 py-0.5 text-2xs font-medium text-accent">
+          Drop to add line
         </div>
-      )}
-      {highlightSwatch && (
-        <span
-          className="pointer-events-none absolute inset-y-2 left-0 z-10 w-[3px] rounded-r-full"
-          style={{ backgroundColor: highlightSwatch.border }}
-          aria-hidden="true"
-        />
       )}
       {saveState === "conflict" && (
         <div
@@ -972,10 +883,9 @@ export function CanvasNoteCard({
         fullFoldedTitle={fullFoldedTitle && folded}
         detail={detail}
         zoom={viewport.zoom}
+        cardHeight={element.height}
         bodyMaxHeight={bodyMaxHeight}
         highlightBlockId={highlightBlockId}
-        tags={tags}
-        properties={properties}
         onDocumentChange={onDocumentChange}
         onAutoResize={onAutoResize}
         onNotifySuccess={onNotifySuccess}
@@ -997,23 +907,42 @@ export function CanvasNoteCard({
               />
             );
           }
+          const noteDoc = ensureNoteDocument(note.document);
+          const editHighlightView = note.kind === "highlight" ? extractHighlightCardView(noteDoc) : null;
           return (
             <div
-              className="no-scrollbar overflow-y-auto overscroll-contain px-3.5 py-2.5 [&_[data-notespace-block-editor]]:overscroll-contain"
+              data-highlight-card-body={editHighlightView ? "" : undefined}
+              className={
+                bodyMaxHeight
+                  ? "no-scrollbar overflow-y-auto overscroll-contain px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
+                  : "overflow-visible px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
+              }
               style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
               onWheel={(event) => event.stopPropagation()}
             >
               <MarkdownNoteEditor
                 noteId={note.id}
                 workspaceId={workspaceId}
-                document={note.document}
+                compactGutter
+                document={editHighlightView ? editHighlightView.bodyDocument : noteDoc}
                 minHeight={NOTE_CARD_MIN_HEIGHT}
                 activationPoint={activationPoint}
-                bodyMaxHeight={bodyMaxHeight}
-                onDocumentChange={(document) => onDocumentChange(note.id, document)}
-                readDocument={readDocument}
-                // +20 = the wrapper's py-2.5, so the text keeps its breathing room instead of scrolling.
-                onResize={(height) => onAutoResize(element.id, height + 20)}
+                onDocumentChange={(document) => {
+                  if (editHighlightView?.sourceBlock && editHighlightView.sourceBlockIndex >= 0) {
+                    const content = [...document.content];
+                    const insertAt = Math.min(editHighlightView.sourceBlockIndex, content.length);
+                    content.splice(insertAt, 0, editHighlightView.sourceBlock);
+                    onDocumentChange(note.id, { ...document, content });
+                    return;
+                  }
+                  onDocumentChange(note.id, document);
+                }}
+                readDocument={(id) => {
+                  const live = readDocument(id);
+                  return live && editHighlightView ? extractHighlightCardView(ensureNoteDocument(live)).bodyDocument : live;
+                }}
+                // +22 = the wrapper's pt-2.5 (10px) + pb-3 (12px), matching NoteReadView's exact padding.
+                onResize={(height) => onAutoResize(element.id, height + 22)}
                 onError={onError}
                 onEscape={() => onEditingChange(null)}
               />

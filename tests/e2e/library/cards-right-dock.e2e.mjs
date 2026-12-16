@@ -1,7 +1,7 @@
 /* Global Card Library (/cards) and Far-Right Vertical Icon Rail + Docked Right Drawer (M3). */
 import { after, before, test } from "node:test";
 import {
-  api, assert, cleanupWorkspace, click, createWorkspace, expectCount,
+  api, assert, cleanupWorkspace, click, createWorkspace, evaluate, expectCount,
   fill, goto, role, start, stop, text, visible, waitUrl,
 } from "../support/harness.mjs";
 
@@ -110,7 +110,9 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
     // Click card -> opens dedicated full-page Card view (/cards/:noteId), NOT Side Panel.
     await click(text(noteTitle));
     await waitUrl(new RegExp(`/cards/${noteId}$`));
-    await visible(role("heading", noteTitle, { exact: true }));
+    const titleInput = role("textbox", "Card title", { exact: true });
+    await visible(titleInput);
+    assert.equal(await evaluate(titleInput, (el) => el.value), noteTitle);
     await expectCount(role("button", "Note info and backlinks", { exact: true }), 0);
     await expectCount(role("button", "Toggle side panel", { exact: true }), 0);
     await expectCount("[data-notespace-right-drawer]", 0);
@@ -139,11 +141,10 @@ test("Cards route filters, switches layout, opens Side Cards, and places linked 
     await click(drawerCard);
     await visible("[data-notespace-right-drawer='sidecards']");
 
-    // Toggle Info & Backlinks (⌘3) and Outline (⌘4), then collapse via Close button.
-    await click(role("button", "Info & Backlinks", { exact: true }));
+    // Toggle Info (Alt+3), confirm Outline is absent on workspace boards, then collapse via Close button.
+    await click(role("button", "Info", { exact: true }));
     await visible("[data-notespace-right-drawer='info']");
-    await click(role("button", "Outline", { exact: true }));
-    await visible("[data-notespace-right-drawer='outline']");
+    await expectCount('[data-right-rail-mode="outline"]', 0);
     await click(role("button", "Close right drawer", { exact: true }));
     // Closing drawer leaves zero open drawer or rail strip.
     await expectCount("[data-notespace-right-drawer]", 0);

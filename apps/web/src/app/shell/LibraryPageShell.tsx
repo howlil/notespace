@@ -260,11 +260,11 @@ function ExplorerHeader({ explorer }: { explorer: ExplorerPresentation }) {
           {explorer.open ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
         </IconButton>
       </div>
-      <div className="border-b border-line/60 px-2 pt-1.5 pb-2.5">
+      <div className="border-b border-line px-2 pt-1.5 pb-2.5">
         <button
           type="button"
           data-notespace-titlebar-search
-          className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-transparent bg-ink/[0.045] px-2 text-left text-sm text-muted transition-colors duration-100 hover:border-line/70 hover:bg-ink/[0.075] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+          className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-line/70 bg-surface/75 px-2 text-left text-sm text-muted transition-colors duration-100 hover:border-line hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           aria-label="Search Notespace"
           aria-haspopup="dialog"
           aria-keyshortcuts="Control+O Meta+O Control+K Meta+K"
@@ -347,7 +347,7 @@ function ExplorerPanel({
           type="button"
           tabIndex={-1}
           aria-label="Close Explorer"
-          className="absolute inset-0 z-[var(--z-shell-backdrop)] bg-black/35"
+          className="absolute inset-0 z-[var(--z-shell-backdrop)] bg-black/30"
           onClick={explorer.close}
         />
       )}
@@ -453,7 +453,7 @@ export function LibraryPageShell({ sidebar, rightDock, children, canvas = false 
             <div
               data-explorer-edge-trigger
               aria-hidden="true"
-              className="absolute left-0 bottom-0 z-30 w-2.5"
+              className="absolute left-0 bottom-0 z-[var(--z-shell-backdrop)] w-2.5"
               style={{ top: isMacosCustom ? 36 : 0 }}
               onPointerEnter={explorer.openPeek}
               onPointerLeave={explorer.scheduleClosePeek}
@@ -461,7 +461,7 @@ export function LibraryPageShell({ sidebar, rightDock, children, canvas = false 
             {!explorer.peeking && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute left-1 z-20 h-7 w-[3px] rounded-full bg-ink/15"
+                className="pointer-events-none absolute left-1 z-[var(--z-sticky)] h-7 w-[3px] rounded-full bg-ink/15"
                 style={{ top: isMacosCustom ? 44 : 12 }}
               />
             )}

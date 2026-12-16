@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { Highlighter, Tags } from "lucide-react";
-import { CardsAppIcon, JournalAppIcon, WorkspaceMapAppIcon, cn } from "../../../shared/ui";
+import {
+  CardsAppIcon,
+  HighlightsAppIcon,
+  JournalAppIcon,
+  TagsAppIcon,
+  WorkspaceMapAppIcon,
+} from "../../../shared/ui";
 import { SidebarNavRow } from "./SidebarNavRow";
 
 type Props = {
@@ -56,17 +61,7 @@ export function LibrarySidebar({
             className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 font-medium focus-visible:outline-2 focus-visible:outline-accent"
             aria-current={activeRoute === "highlights" ? "page" : undefined}
           >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "grid size-[22px] shrink-0 place-items-center rounded-md border",
-                activeRoute === "highlights"
-                  ? "border-accent/40 bg-tint text-accent"
-                  : "border-line bg-surface text-muted",
-              )}
-            >
-              <Highlighter size={13} strokeWidth={1.75} />
-            </span>
+            <HighlightsAppIcon active={activeRoute === "highlights"} />
             <span className="truncate">Highlights</span>
           </Link>
         </SidebarNavRow>
@@ -76,17 +71,7 @@ export function LibrarySidebar({
             className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2 font-medium focus-visible:outline-2 focus-visible:outline-accent"
             aria-current={activeRoute === "tags" ? "page" : undefined}
           >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "grid size-[22px] shrink-0 place-items-center rounded-md border",
-                activeRoute === "tags"
-                  ? "border-accent/40 bg-tint text-accent"
-                  : "border-line bg-surface text-muted",
-              )}
-            >
-              <Tags size={13} strokeWidth={1.75} />
-            </span>
+            <TagsAppIcon active={activeRoute === "tags"} />
             <span className="truncate">Tags</span>
           </Link>
         </SidebarNavRow>

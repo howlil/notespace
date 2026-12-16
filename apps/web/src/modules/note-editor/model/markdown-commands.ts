@@ -147,13 +147,6 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
     insert: "[video-placeholder]()\n",
   },
   {
-    id: "audio",
-    label: "Audio",
-    description: "Paste a link or upload an audio",
-    keywords: ["audio", "mp3", "wav", "podcast", "voice"],
-    insert: "[audio-placeholder]()\n",
-  },
-  {
     id: "file",
     label: "File",
     description: "Upload a file attachment",
@@ -184,8 +177,8 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   {
     id: "code",
     label: "Code block",
-    description: "Fenced code or Mermaid diagram",
-    keywords: ["code", "fence", "pre", "snippet", "mermaid"],
+    description: "Fenced code block",
+    keywords: ["code", "fence", "pre", "snippet"],
     insert: "```\n\n```",
     cursorOffset: 4,
   },

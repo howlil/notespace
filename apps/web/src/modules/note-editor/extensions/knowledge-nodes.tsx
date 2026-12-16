@@ -147,9 +147,10 @@ function NoteReferenceNodeView({
     ? node.attrs.timestamp
     : null;
 
+  const isCalendarDateId = /^\d{4}-\d{2}-\d{2}$/.test(targetId);
   const shouldLookupNote = targetType === "note"
     || targetType === "block"
-    || (targetType === "date" && Boolean(targetId));
+    || (targetType === "date" && Boolean(targetId) && !isCalendarDateId);
   const entry = useReferencedCanvasNote(shouldLookupNote ? targetId : "");
   const surfaceActions = useNoteSurfaceActions();
 
@@ -398,11 +399,13 @@ function NoteReferenceNodeView({
         onClick={handleClick}
         onAuxClick={handleAuxClick}
         className={cn(
-          "inline-flex max-w-[260px] cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 align-baseline text-xs font-medium transition-colors",
-          selected && "ring-1 ring-accent",
+          "inline-flex max-w-[260px] cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 align-baseline text-xs font-medium transition-colors",
           isUnresolved
-            ? "border-danger/35 bg-danger/10 text-danger line-through decoration-danger/60 hover:bg-danger/15"
-            : "border-accent/30 bg-tint/70 text-accent hover:bg-tint",
+            ? "border border-danger/35 bg-danger/10 text-danger line-through decoration-danger/60 hover:bg-danger/15"
+            : targetType === "workspace"
+              ? "border border-line bg-canvas text-ink hover:bg-tint"
+              : "bg-tint/80 text-accent hover:bg-tint",
+          selected && !isUnresolved && "bg-tint",
         )}
       >
         <Icon className="size-3 shrink-0" aria-hidden="true" />

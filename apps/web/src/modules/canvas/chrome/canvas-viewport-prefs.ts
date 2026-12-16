@@ -9,10 +9,8 @@ export type SubWhiteboardView = "list" | "preview";
  */
 export type CanvasDisplayPrefs = {
   navMode: CanvasNavMode;
-  minimapOpen: boolean;
   fullFoldedTitles: boolean;
   dottedGrid: boolean;
-  showTagsAndProperties: boolean;
   largeTextAtSmallZoom: boolean;
   subWhiteboardView: SubWhiteboardView;
   gridMode: boolean | null;
@@ -21,10 +19,8 @@ export type CanvasDisplayPrefs = {
 
 export const DEFAULT_CANVAS_DISPLAY_PREFS: CanvasDisplayPrefs = {
   navMode: "trackpad",
-  minimapOpen: false,
   fullFoldedTitles: false,
   dottedGrid: false,
-  showTagsAndProperties: true,
   largeTextAtSmallZoom: false,
   subWhiteboardView: "list",
   gridMode: null,
@@ -78,18 +74,12 @@ export function loadCanvasDisplayPrefs(): CanvasDisplayPrefs {
     const record = parsed as Record<string, unknown>;
     return {
       navMode: record.navMode === "mouse" ? "mouse" : "trackpad",
-      minimapOpen: typeof record.minimapOpen === "boolean"
-        ? record.minimapOpen
-        : DEFAULT_CANVAS_DISPLAY_PREFS.minimapOpen,
       fullFoldedTitles: typeof record.fullFoldedTitles === "boolean"
         ? record.fullFoldedTitles
         : DEFAULT_CANVAS_DISPLAY_PREFS.fullFoldedTitles,
       dottedGrid: typeof record.dottedGrid === "boolean"
         ? record.dottedGrid
         : DEFAULT_CANVAS_DISPLAY_PREFS.dottedGrid,
-      showTagsAndProperties: typeof record.showTagsAndProperties === "boolean"
-        ? record.showTagsAndProperties
-        : DEFAULT_CANVAS_DISPLAY_PREFS.showTagsAndProperties,
       largeTextAtSmallZoom: typeof record.largeTextAtSmallZoom === "boolean"
         ? record.largeTextAtSmallZoom
         : DEFAULT_CANVAS_DISPLAY_PREFS.largeTextAtSmallZoom,

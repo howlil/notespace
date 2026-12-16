@@ -122,10 +122,10 @@ function WorkspacePaperStackCard({
         </span>
 
         <div className="absolute inset-x-0 bottom-0 flex h-[60%] flex-col justify-end rounded-t-2xl border-t border-line bg-surface px-3.5 pb-3.5 pt-2">
-          <h3 className="m-0 truncate text-base font-semibold leading-snug text-ink">
+          <h3 title={workspace.title} className="m-0 line-clamp-2 text-sm font-semibold leading-snug text-ink">
             {workspace.title}
           </h3>
-          <p className="m-0 mt-0.5 truncate text-xs text-muted">{metadata}</p>
+          <p title={metadata} className="m-0 mt-1 truncate text-xs text-muted">{metadata}</p>
         </div>
       </article>
     </Link>
@@ -331,7 +331,7 @@ export function HomePage({ onCreateWorkspace }: Props) {
                             }
                           }}
                         >
-                          <span className="max-w-[160px] truncate">Resume {latestWorkspace.title}</span>
+                          <span title={latestWorkspace.title} className="max-w-[240px] truncate">Resume {latestWorkspace.title}</span>
                           <ArrowRight size={13} aria-hidden="true" />
                         </Link>
                       </Button>

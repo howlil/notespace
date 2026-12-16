@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { Note } from "../../../platform/api/note-api";
@@ -8,6 +8,7 @@ import type { CanvasNoteStore, NoteActivationPoint } from "../../note-editor";
 import {
   NativeMindmapCanvas,
   type MindmapCardPreview,
+  type MindmapCardRenderOptions,
   type NativeMindmap,
   type NativeMindmapNode,
   type NativeMindmapSelection,
@@ -38,7 +39,6 @@ export function CanvasOverlayLayers({
   dark,
   trashNoteId,
   fullFoldedTitles = false,
-  showTagsAndProperties = true,
   historyNoteId = null,
   noteActivationPoint,
   highlightedBlock,
@@ -48,9 +48,12 @@ export function CanvasOverlayLayers({
   onCancelEditArrow,
   mindmaps,
   selectedMindmap = null,
+  selectedMindmapIds,
   editingMindmapNodeId = null,
   externalMindmapDropTarget = null,
+  dropTargetNoteElementId = null,
   resolveMindmapCardPreview,
+  renderMindmapCardBody,
   onChangeMindmaps,
   onSelectMindmapNode,
   onEditingMindmapNodeChange,
@@ -58,7 +61,6 @@ export function CanvasOverlayLayers({
   onLocateMindmapCardInPdf,
   onTurnMindmapNodeIntoCard,
   onDetachMindmapNodeToWhiteboard,
-  onFocusMindmap,
   onCopyMindmapMarkdown,
   onExportMindmapSvg,
   onMindmapUndo,
@@ -71,7 +73,6 @@ export function CanvasOverlayLayers({
   onEditingNoteChange,
   onTrashNoteChange,
   onHistoryNoteChange,
-  onOpenFrameMenu,
   workspaceTitles,
   workspaceParents,
   currentWorkspaceId,
@@ -98,7 +99,6 @@ export function CanvasOverlayLayers({
   dark: boolean;
   trashNoteId: string | null;
   fullFoldedTitles?: boolean;
-  showTagsAndProperties?: boolean;
   historyNoteId?: string | null;
   noteActivationPoint: NoteActivationPoint | null;
   highlightedBlock: { noteId: string; blockId: string } | null;
@@ -108,9 +108,12 @@ export function CanvasOverlayLayers({
   onCancelEditArrow?: () => void;
   mindmaps?: readonly NativeMindmap[];
   selectedMindmap?: NativeMindmapSelection | null;
+  selectedMindmapIds?: ReadonlySet<string>;
   editingMindmapNodeId?: string | null;
   externalMindmapDropTarget?: NativeMindmapSelection | null;
+  dropTargetNoteElementId?: string | null;
   resolveMindmapCardPreview?: (noteId: string) => MindmapCardPreview | null | undefined;
+  renderMindmapCardBody?: (noteId: string, options: MindmapCardRenderOptions) => ReactNode;
   onChangeMindmaps?: (next: NativeMindmap[], meta?: { recordHistory?: boolean }) => void;
   onSelectMindmapNode?: (selection: NativeMindmapSelection | null) => void;
   onEditingMindmapNodeChange?: (nodeId: string | null) => void;
@@ -123,7 +126,6 @@ export function CanvasOverlayLayers({
     node: NativeMindmapNode;
     worldPoint: { x: number; y: number };
   }) => void;
-  onFocusMindmap?: (mindmapId: string) => void;
   onCopyMindmapMarkdown?: (mindmapId: string, markdown: string) => void;
   onExportMindmapSvg?: (mindmapId: string, svg: string) => void;
   onMindmapUndo?: () => void;
@@ -136,7 +138,6 @@ export function CanvasOverlayLayers({
   onEditingNoteChange: (elementId: string | null) => void;
   onTrashNoteChange: (noteId: string | null) => void;
   onHistoryNoteChange?: (noteId: string | null) => void;
-  onOpenFrameMenu?: (frameId: string, point: { x: number; y: number }) => void;
   workspaceTitles?: ReadonlyMap<string, string>;
   workspaceParents?: ReadonlyMap<string, string | null>;
   currentWorkspaceId?: string;
@@ -193,7 +194,6 @@ export function CanvasOverlayLayers({
         elements={scene.elements}
         viewport={viewport}
         appDark={dark}
-        onOpenFrameMenu={onOpenFrameMenu}
       />
       {onStartEditArrow && onCommitArrowLabel && onCancelEditArrow && (
         <CanvasConnectionLabelLayer
@@ -221,15 +221,16 @@ export function CanvasOverlayLayers({
           onChangeMindmaps={onChangeMindmaps}
           viewport={viewport}
           selection={selectedMindmap}
+          selectedMindmapIds={selectedMindmapIds}
           onSelectNode={onSelectMindmapNode}
           editingNodeId={editingMindmapNodeId}
           onEditingNodeChange={onEditingMindmapNodeChange}
           resolveCardPreview={resolveMindmapCardPreview}
+          renderCardBody={renderMindmapCardBody}
           onOpenCard={onOpenMindmapCard}
           onLocateCardInPdf={onLocateMindmapCardInPdf}
           onTurnNodeIntoCard={onTurnMindmapNodeIntoCard}
           onDetachNodeToWhiteboard={onDetachMindmapNodeToWhiteboard}
-          onFocusMindmap={onFocusMindmap}
           onCopyMarkdown={onCopyMindmapMarkdown}
           onExportSvg={onExportMindmapSvg}
           onUndo={onMindmapUndo}
@@ -274,8 +275,8 @@ export function CanvasOverlayLayers({
         viewport={viewport}
         selectedElementId={selection.selectedElementId}
         editingElementId={editingNoteElementId}
+        dropTargetElementId={dropTargetNoteElementId}
         fullFoldedTitles={fullFoldedTitles}
-        showTagsAndProperties={showTagsAndProperties}
         historyNoteId={historyNoteId}
         trashNoteId={trashNoteId}
         activationPoint={noteActivationPoint}

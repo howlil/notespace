@@ -1,4 +1,4 @@
-import { BookOpen, CalendarDays, Highlighter } from "lucide-react";
+import { BookOpen, CalendarDays, Highlighter, Tags } from "lucide-react";
 import { cn } from "../class-names";
 
 type IconProps = {
@@ -163,6 +163,24 @@ export function JournalAppIcon({ className, active = false }: { className?: stri
   return (
     <span className={navAppIconClass(active, className)} aria-hidden="true">
       <CalendarDays size={13} />
+    </span>
+  );
+}
+
+/** Calm neutral squircle emblem for top-level Highlights navigation. */
+export function HighlightsAppIcon({ className, active = false }: { className?: string; active?: boolean }) {
+  return (
+    <span className={navAppIconClass(active, className)} aria-hidden="true">
+      <Highlighter size={13} strokeWidth={1.75} />
+    </span>
+  );
+}
+
+/** Calm neutral squircle emblem for top-level Tags navigation. */
+export function TagsAppIcon({ className, active = false }: { className?: string; active?: boolean }) {
+  return (
+    <span className={navAppIconClass(active, className)} aria-hidden="true">
+      <Tags size={13} strokeWidth={1.75} />
     </span>
   );
 }

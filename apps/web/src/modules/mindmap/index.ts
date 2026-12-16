@@ -17,6 +17,7 @@ export {
   type MindmapBranchPaletteEntry,
   type MindmapBranchTone,
   type MindmapCardPreview,
+  type MindmapCardRenderOptions,
   type MindmapEdgeStyle,
   type MindmapLayoutDirection,
   type MindmapNodeSide,
@@ -95,11 +96,6 @@ export {
   type NativeMindmapCanvasProps,
   type NativeMindmapSelection,
 } from "./NativeMindmapCanvas";
-
-export {
-  NativeMindmapFocusView,
-  type NativeMindmapFocusViewProps,
-} from "./NativeMindmapFocusView";
 
 export {
   NativeMindmapContextMenu,

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { ArrowUpRight, ChevronRight, Link2, MapPin, Plus, Spline, Tag as TagIcon } from "lucide-react";
+import { ArrowUpRight, BookOpen, ChevronRight, ExternalLink, Link2, MapPin, Plus, Spline, Tag as TagIcon } from "lucide-react";
 import type { ConnectedObject } from "../../entities/connected-object";
+import { noteFirstLine } from "../../entities/note";
 import {
   subscribeEntityEvents,
   subscribeLibraryChanges,
@@ -23,7 +24,9 @@ import {
   AsyncStateView,
   Badge,
   Button,
+  CardEntityIcon,
   EmptyState,
+  IconButton,
   SearchInput,
   SelectMenu,
   Skeleton,
@@ -32,11 +35,12 @@ import {
 import { useNoteSurfaceActions, type SideCardOpenOptions } from "./note-surface-actions";
 import { TagPickerChips } from "./TagPickerChips";
 import { CardTagPropertiesSection } from "./TagPropertyEditors";
-import { useSharedNoteStore } from "./use-note-store";
+import { useCanvasNoteSnapshot, useSharedNoteStore } from "./use-note-store";
 
 export type NoteInfoContentProps = {
   noteId: string | null;
   active?: boolean;
+  showCardHeader?: boolean;
   currentWorkspaceId?: string;
   onAfterNavigate?: () => void;
   onFocusNote?: (noteId: string) => void;
@@ -45,9 +49,12 @@ export type NoteInfoContentProps = {
   onFocusElement?: (elementId: string) => void;
   onNavigateNote?: (noteId: string, options?: { blockId?: string; openInSidePanel?: boolean }) => void;
   onOpenNoteInSideCards?: (noteId: string, options?: SideCardOpenOptions) => void;
+  onOpenCardPage?: (noteId: string) => void;
   onPlaceNote?: (noteId: string) => void;
   onFilterByTag?: (tag: Tag) => void;
 };
+
+type ConnectionTab = "backlinks" | "outgoing" | "board";
 
 type InfoLoadState =
   | { status: "loading" }
@@ -106,6 +113,7 @@ function readOutgoingTargetBlockId(ref: NoteOutgoingRefInfo): string | undefined
 export function NoteInfoContent({
   noteId,
   active = true,
+  showCardHeader = false,
   currentWorkspaceId,
   onAfterNavigate,
   onFocusNote,
@@ -113,23 +121,43 @@ export function NoteInfoContent({
   onFocusElement,
   onNavigateNote,
   onOpenNoteInSideCards,
+  onOpenCardPage,
   onPlaceNote,
   onFilterByTag,
 }: NoteInfoContentProps) {
   const router = useRouter({ warn: false });
   const surfaceActions = useNoteSurfaceActions();
   const noteStore = useSharedNoteStore();
+  const noteSnapshot = useCanvasNoteSnapshot(noteStore);
   const [state, setState] = useState<InfoLoadState>({ status: "loading" });
   const [retryCount, setRetryCount] = useState(0);
   const [backlinkQuery, setBacklinkQuery] = useState("");
   const [backlinkSort, setBacklinkSort] = useState<BacklinkSortMode>("recent");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [connectionTab, setConnectionTab] = useState<ConnectionTab>("backlinks");
+  const autoPickedTabForNoteRef = useRef<string | null>(null);
   const silentRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setBacklinkQuery("");
     setCollapsedGroups({});
+    autoPickedTabForNoteRef.current = null;
   }, [noteId]);
+
+  useEffect(() => {
+    if (!noteId || state.status !== "ready") return;
+    if (autoPickedTabForNoteRef.current === noteId) return;
+    autoPickedTabForNoteRef.current = noteId;
+    if (state.info.backlinks.length > 0) {
+      setConnectionTab("backlinks");
+    } else if ((state.info.outgoing ?? []).length > 0) {
+      setConnectionTab("outgoing");
+    } else if (connectedObjects && connectedObjects.length > 0) {
+      setConnectionTab("board");
+    } else {
+      setConnectionTab("backlinks");
+    }
+  }, [connectedObjects, noteId, state]);
 
   useEffect(() => {
     if (!active || !noteId) return undefined;
@@ -253,16 +281,11 @@ export function NoteInfoContent({
     return groups;
   }, [backlinkQuery, backlinkSort, rawBacklinks]);
 
-  const filteredBacklinkCount = useMemo(
-    () => backlinkGroups.reduce((sum, group) => sum + group.items.length, 0),
-    [backlinkGroups],
-  );
-
   if (!noteId) {
     return (
       <EmptyState
         compact
-        message="Select a card to inspect its workspaces and incoming backlinks."
+        message="Select a card to inspect its workspaces and connections."
       />
     );
   }
@@ -371,16 +394,28 @@ export function NoteInfoContent({
     });
   };
 
-  const onlyOnCurrentCanvas = Boolean(
+  const isPlacedOnCurrentBoard = Boolean(
     currentWorkspaceId
     && state.status === "ready"
-    && state.info.placements.length === 1
-    && state.info.placements[0]?.workspaceId === currentWorkspaceId,
+    && state.info.placements.some((p) => p.workspaceId === currentWorkspaceId),
   );
 
   const canOpenAnyCard = Boolean(
     onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || router,
   );
+
+  const liveNoteEntry = noteId ? noteSnapshot.entries[noteId] : undefined;
+  const liveCardTitle =
+    liveNoteEntry && (liveNoteEntry.status === "ready" || liveNoteEntry.status === "trashed")
+      ? noteFirstLine(liveNoteEntry.note.document).trim() || "Untitled card"
+      : "Card details";
+
+  const outgoingList = state.status === "ready" ? (state.info.outgoing ?? []) : [];
+  const boardList = connectedObjects ?? [];
+  const totalConnections = rawBacklinks.length + outgoingList.length + boardList.length;
+
+  const activeConnectionTab: ConnectionTab =
+    connectionTab === "board" && !connectedObjects ? "backlinks" : connectionTab;
 
   return (
     <AsyncStateView
@@ -397,16 +432,54 @@ export function NoteInfoContent({
       onRetry={() => setRetryCount((value) => value + 1)}
     >
       {state.status === "ready" && (
-        <div className="grid gap-4">
-          <section aria-label="Tags">
-            <div className="mb-1.5 flex items-center justify-between px-1">
-              <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
+        <div className="flex flex-col divide-y divide-line/60">
+          {showCardHeader && (
+            <div className="flex items-center justify-between gap-2 pb-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <CardEntityIcon size={14} className="shrink-0 text-muted" />
+                <h2 className="m-0 min-w-0 truncate text-sm font-semibold text-ink">
+                  {liveCardTitle}
+                </h2>
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                {onOpenNoteInSideCards && (
+                  <IconButton
+                    type="button"
+                    size="xs"
+                    aria-label="Open card in Side Cards"
+                    title="Open in Side Cards"
+                    onClick={() => onOpenNoteInSideCards(state.info.noteId)}
+                  >
+                    <BookOpen size={13} aria-hidden="true" />
+                  </IconButton>
+                )}
+                {onOpenCardPage && (
+                  <IconButton
+                    type="button"
+                    size="xs"
+                    aria-label="Open card full page"
+                    title="Open full page"
+                    onClick={() => onOpenCardPage(state.info.noteId)}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </IconButton>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Section 1: Tags & Tag Properties */}
+          <section aria-label="Tags" className={cn("space-y-2", showCardHeader ? "py-3.5" : "pb-3.5")}>
+            <div className="flex items-center justify-between">
+              <h3 className="m-0 flex items-center gap-1.5 text-xs font-medium text-muted">
                 <TagIcon size={12} aria-hidden="true" />
                 <span>Tags</span>
               </h3>
-              <span className="text-2xs font-medium tabular-nums text-muted">
-                {(state.info.tags ?? []).length}
-              </span>
+              {(state.info.tags ?? []).length > 0 && (
+                <span className="text-2xs tabular-nums text-muted">
+                  {(state.info.tags ?? []).length}
+                </span>
+              )}
             </div>
             <TagPickerChips
               tags={state.info.tags ?? []}
@@ -426,14 +499,15 @@ export function NoteInfoContent({
             />
           </section>
 
-          <section aria-label="Placed in Workspaces">
-            <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
-              <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
+          {/* Section 2: Workspaces */}
+          <section aria-label="Placed in Workspaces" className="space-y-2 py-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="m-0 flex items-center gap-1.5 text-xs font-medium text-muted">
                 <MapPin size={12} aria-hidden="true" />
-                <span>Placed in Workspaces</span>
+                <span>Workspaces</span>
               </h3>
               <div className="flex items-center gap-1.5">
-                {onPlaceNote && (
+                {onPlaceNote && !isPlacedOnCurrentBoard && (
                   <Button
                     type="button"
                     size="xs"
@@ -442,17 +516,19 @@ export function NoteInfoContent({
                     onClick={() => onPlaceNote(state.info.noteId)}
                   >
                     <Plus size={11} aria-hidden="true" />
-                    <span>{currentWorkspaceId ? "Place here" : "Place"}</span>
+                    <span>{currentWorkspaceId ? "Add to board" : "Place"}</span>
                   </Button>
                 )}
-                <span className="text-xs font-medium tabular-nums text-muted">
-                  {state.info.placements.length}
-                </span>
+                {state.info.placements.length > 0 && (
+                  <span className="text-2xs tabular-nums text-muted">
+                    {state.info.placements.length}
+                  </span>
+                )}
               </div>
             </div>
 
             {state.info.placements.length === 0 ? (
-              <p className="m-0 px-1 text-xs text-muted">Not placed in any workspace yet.</p>
+              <p className="m-0 text-xs text-muted">Not on any workspace yet.</p>
             ) : (
               <div className="grid gap-1">
                 {state.info.placements.map((placement) => {
@@ -461,7 +537,7 @@ export function NoteInfoContent({
                     <button
                       key={placement.instanceId}
                       type="button"
-                      className="flex w-full items-center justify-between gap-2 rounded-md border border-transparent px-2.5 py-1.5 text-left text-sm text-ink transition-colors duration-100 hover:bg-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      className="flex w-full items-center justify-between gap-2 rounded-md border border-line/70 bg-canvas px-2.5 py-1.5 text-left text-xs text-ink transition-colors duration-100 hover:border-accent/50 hover:bg-tint/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                       onClick={() => handlePlacementClick(placement, state.info.noteId)}
                     >
                       <span className="min-w-0 flex-1 truncate font-medium">
@@ -470,7 +546,7 @@ export function NoteInfoContent({
                       <span className="flex shrink-0 items-center gap-1.5">
                         {placement.compact && <Badge variant="outline">Folded</Badge>}
                         {isCurrent ? (
-                          <Badge variant="accent">Current</Badge>
+                          <Badge variant="accent">This board</Badge>
                         ) : (
                           <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
                         )}
@@ -478,274 +554,337 @@ export function NoteInfoContent({
                     </button>
                   );
                 })}
-                {onlyOnCurrentCanvas && (
-                  <p className="m-0 px-2.5 pt-0.5 text-xs text-muted">
-                    Only placed in this workspace
-                  </p>
-                )}
               </div>
             )}
           </section>
 
-          {connectedObjects && (
-            <section aria-label="Connected Objects">
-              <div className="mb-1.5 flex items-center justify-between px-1">
-                <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
-                  <Spline size={12} aria-hidden="true" />
-                  <span>Connected in this Workspace</span>
-                </h3>
-                <span className="text-2xs font-medium tabular-nums text-muted">{connectedObjects.length}</span>
-              </div>
-              {connectedObjects.length === 0 ? (
-                <EmptyState compact message="No connections drawn here yet" />
-              ) : (
-                <div className="grid gap-1">
-                  {connectedObjects.map((item) => (
-                    <button
-                      key={item.connectionId}
-                      type="button"
-                      disabled={!onFocusElement}
-                      className="flex w-full items-center justify-between gap-2 rounded-md border border-transparent px-2.5 py-1.5 text-left transition-colors duration-100 hover:bg-tint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                      onClick={() => {
-                        onAfterNavigate?.();
-                        onFocusElement?.(item.elementId);
-                      }}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-ink">{item.label}</span>
-                        {item.connectionLabel && <span className="block truncate text-2xs text-muted">{item.connectionLabel}</span>}
-                      </span>
-                      <Badge variant="outline" className="shrink-0">{DIRECTION_LABEL[item.direction]}</Badge>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          <section aria-label="Incoming Backlinks">
-            <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
-              <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
+          {/* Section 3: Unified Connections (Backlinks, Outgoing Links, On-board Arrows) */}
+          <section aria-label="Connections" className="space-y-2.5 pt-3.5">
+            <div className="flex items-center justify-between">
+              <h3 className="m-0 flex items-center gap-1.5 text-xs font-medium text-muted">
                 <Link2 size={12} aria-hidden="true" />
-                <span>Incoming Backlinks</span>
+                <span>Connections</span>
               </h3>
-              <span className="text-2xs font-medium tabular-nums text-muted">
-                {backlinkQuery.trim()
-                  ? `${filteredBacklinkCount} / ${rawBacklinks.length}`
-                  : rawBacklinks.length}
-              </span>
+              {totalConnections > 0 && (
+                <span className="text-2xs tabular-nums text-muted">{totalConnections}</span>
+              )}
             </div>
 
-            {rawBacklinks.length === 0 ? (
-              <p className="m-0 px-1 text-xs text-muted">No incoming backlinks yet</p>
+            {totalConnections === 0 ? (
+              <p className="m-0 rounded-lg border border-dashed border-line/80 bg-canvas/50 px-3 py-2.5 text-xs leading-relaxed text-muted">
+                No connections yet. Mention another card with <code className="rounded bg-tint px-1 py-0.5 text-2xs text-ink">@</code> or draw an arrow on the board to link ideas.
+              </p>
             ) : (
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5">
-                  <div className="min-w-0 flex-1">
-                    <SearchInput
-                      value={backlinkQuery}
-                      onChange={setBacklinkQuery}
-                      onClear={() => setBacklinkQuery("")}
-                      placeholder="Filter backlinks…"
-                      aria-label="Filter incoming backlinks"
-                    />
-                  </div>
-                  <SelectMenu
-                    aria-label="Sort incoming backlinks"
-                    size="sm"
-                    value={backlinkSort}
-                    onChange={(next) => setBacklinkSort(next as BacklinkSortMode)}
-                    options={[
-                      { value: "recent", label: "Recent" },
-                      { value: "title", label: "Title A–Z" },
-                      { value: "kind", label: "Reference type" },
-                    ]}
-                  />
+              <>
+                <div
+                  role="tablist"
+                  aria-label="Connection types"
+                  className={cn(
+                    "grid gap-1 rounded-lg border border-line/80 bg-canvas p-0.5",
+                    connectedObjects ? "grid-cols-3" : "grid-cols-2",
+                  )}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeConnectionTab === "backlinks"}
+                    onClick={() => setConnectionTab("backlinks")}
+                    className={cn(
+                      "flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                      activeConnectionTab === "backlinks"
+                        ? "bg-surface text-ink ring-1 ring-line"
+                        : "text-muted hover:text-ink",
+                    )}
+                  >
+                    <span>Backlinks</span>
+                    <span className="text-2xs tabular-nums opacity-70">{rawBacklinks.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeConnectionTab === "outgoing"}
+                    onClick={() => setConnectionTab("outgoing")}
+                    className={cn(
+                      "flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                      activeConnectionTab === "outgoing"
+                        ? "bg-surface text-ink ring-1 ring-line"
+                        : "text-muted hover:text-ink",
+                    )}
+                  >
+                    <span>Links</span>
+                    <span className="text-2xs tabular-nums opacity-70">{outgoingList.length}</span>
+                  </button>
+                  {connectedObjects && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeConnectionTab === "board"}
+                      onClick={() => setConnectionTab("board")}
+                      className={cn(
+                        "flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                        activeConnectionTab === "board"
+                          ? "bg-surface text-ink ring-1 ring-line"
+                          : "text-muted hover:text-ink",
+                      )}
+                    >
+                      <span>On board</span>
+                      <span className="text-2xs tabular-nums opacity-70">{boardList.length}</span>
+                    </button>
+                  )}
                 </div>
 
-                {backlinkGroups.length === 0 ? (
-                  <EmptyState compact message="No backlinks match your filter." />
-                ) : (
-                  <div className="grid gap-1.5">
-                    {backlinkGroups.map((group) => {
-                      const isCollapsed = Boolean(collapsedGroups[group.noteId]);
-                      const canOpen = Boolean(canOpenAnyCard || group.workspaceId);
-                      return (
-                        <div
-                          key={group.noteId}
-                          data-backlink-group={group.noteId}
-                          className="rounded-lg border border-line/80 bg-canvas"
-                        >
-                          <div className="flex items-center gap-1 px-1.5 py-1">
-                            <button
-                              type="button"
-                              aria-expanded={!isCollapsed}
-                              aria-label={`${isCollapsed ? "Expand" : "Collapse"} references from ${group.label}`}
-                              onClick={() =>
-                                setCollapsedGroups((prev) => ({
-                                  ...prev,
-                                  [group.noteId]: !prev[group.noteId],
-                                }))
-                              }
-                              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink"
-                            >
-                              <ChevronRight
-                                size={12}
-                                className={cn("transition-transform duration-150", !isCollapsed && "rotate-90")}
-                                aria-hidden="true"
+                {activeConnectionTab === "backlinks" && (
+                  <div role="tabpanel" aria-label="Incoming Backlinks" className="space-y-2">
+                    {rawBacklinks.length === 0 ? (
+                      <p className="m-0 py-2 text-center text-xs text-muted">
+                        No cards mention this card yet.
+                      </p>
+                    ) : (
+                      <>
+                        {rawBacklinks.length > 2 && (
+                          <div className="flex items-center gap-1.5">
+                            <div className="min-w-0 flex-1">
+                              <SearchInput
+                                value={backlinkQuery}
+                                onChange={setBacklinkQuery}
+                                onClear={() => setBacklinkQuery("")}
+                                placeholder="Filter backlinks…"
+                                aria-label="Filter incoming backlinks"
                               />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!canOpen}
-                              onClick={() => handleBacklinkClick(group.items[0])}
-                              className={cn(
-                                "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-                                canOpen ? "text-ink hover:bg-tint" : "cursor-not-allowed text-muted opacity-60",
-                              )}
-                            >
-                              <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">
-                                {group.label}
-                              </span>
-                              <Badge variant="neutral" className="shrink-0 tabular-nums">
-                                {group.items.length}
-                              </Badge>
-                            </button>
-                            {onPlaceNote && currentWorkspaceId && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                className="shrink-0 text-muted hover:text-accent"
-                                aria-label={`Place ${group.label} on current canvas`}
-                                onClick={() => onPlaceNote(group.noteId)}
-                              >
-                                <Plus size={11} aria-hidden="true" />
-                              </Button>
-                            )}
-                          </div>
-
-                          {!isCollapsed && (
-                            <div className="space-y-0.5 border-t border-line/60 px-1.5 py-1">
-                              {group.items.map((backlink, idx) => {
-                                const sourceBlockId = readBacklinkSourceBlockId(backlink);
-                                const excerpt = backlink.excerpt?.trim()
-                                  || backlink.workspaceTitle.trim()
-                                  || (backlink.workspaceId ? "Workspace reference" : "Referenced in note");
-                                return (
-                                  <button
-                                    key={`${backlink.noteId}:${backlink.kind}:${sourceBlockId ?? ""}:${backlink.targetBlockId ?? ""}:${idx}`}
-                                    type="button"
-                                    disabled={!canOpen}
-                                    data-backlink-source-block={sourceBlockId}
-                                    title={
-                                      canOpen
-                                        ? sourceBlockId
-                                          ? "Jump to referencing block"
-                                          : "Open referencing note"
-                                        : "Unplaced card — place it in a workspace to open"
-                                    }
-                                    onClick={() => handleBacklinkClick(backlink)}
-                                    className={cn(
-                                      "flex w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-                                      canOpen
-                                        ? "text-ink hover:bg-tint"
-                                        : "cursor-not-allowed text-muted opacity-60",
-                                    )}
-                                  >
-                                    <span className="line-clamp-2 min-w-0 flex-1 text-xs leading-snug text-muted">
-                                      {excerpt}
-                                    </span>
-                                    <Badge variant="outline" className="mt-0.5 shrink-0">
-                                      {BACKLINK_KIND_LABEL[backlink.kind]}
-                                    </Badge>
-                                  </button>
-                                );
-                              })}
                             </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                            <SelectMenu
+                              aria-label="Sort incoming backlinks"
+                              size="sm"
+                              value={backlinkSort}
+                              onChange={(next) => setBacklinkSort(next as BacklinkSortMode)}
+                              options={[
+                                { value: "recent", label: "Recent" },
+                                { value: "title", label: "Title A–Z" },
+                                { value: "kind", label: "Type" },
+                              ]}
+                            />
+                          </div>
+                        )}
+
+                        {backlinkGroups.length === 0 ? (
+                          <p className="m-0 py-2 text-center text-xs text-muted">
+                            No backlinks match “{backlinkQuery.trim()}”.
+                          </p>
+                        ) : (
+                          <div className="grid gap-1.5">
+                            {backlinkGroups.map((group) => {
+                              const isCollapsed = Boolean(collapsedGroups[group.noteId]);
+                              const canOpen = Boolean(canOpenAnyCard || group.workspaceId);
+                              return (
+                                <div
+                                  key={group.noteId}
+                                  data-backlink-group={group.noteId}
+                                  className="rounded-lg border border-line/80 bg-canvas"
+                                >
+                                  <div className="flex items-center gap-1 px-1.5 py-1">
+                                    <button
+                                      type="button"
+                                      aria-expanded={!isCollapsed}
+                                      aria-label={`${isCollapsed ? "Expand" : "Collapse"} references from ${group.label}`}
+                                      onClick={() =>
+                                        setCollapsedGroups((prev) => ({
+                                          ...prev,
+                                          [group.noteId]: !prev[group.noteId],
+                                        }))
+                                      }
+                                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-ink"
+                                    >
+                                      <ChevronRight
+                                        size={12}
+                                        className={cn("transition-transform duration-150", !isCollapsed && "rotate-90")}
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!canOpen}
+                                      onClick={() => handleBacklinkClick(group.items[0])}
+                                      className={cn(
+                                        "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1 py-0.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                                        canOpen ? "text-ink hover:bg-tint" : "cursor-not-allowed text-muted opacity-60",
+                                      )}
+                                    >
+                                      <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">
+                                        {group.label}
+                                      </span>
+                                      <Badge variant="neutral" className="shrink-0 tabular-nums">
+                                        {group.items.length}
+                                      </Badge>
+                                    </button>
+                                    {onPlaceNote && currentWorkspaceId && (
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost"
+                                        className="shrink-0 text-muted hover:text-accent"
+                                        aria-label={`Place ${group.label} on current canvas`}
+                                        onClick={() => onPlaceNote(group.noteId)}
+                                      >
+                                        <Plus size={11} aria-hidden="true" />
+                                      </Button>
+                                    )}
+                                  </div>
+
+                                  {!isCollapsed && (
+                                    <div className="space-y-0.5 border-t border-line/60 px-1.5 py-1">
+                                      {group.items.map((backlink, idx) => {
+                                        const sourceBlockId = readBacklinkSourceBlockId(backlink);
+                                        const excerpt = backlink.excerpt?.trim()
+                                          || backlink.workspaceTitle.trim()
+                                          || (backlink.workspaceId ? "Workspace reference" : "Referenced in note");
+                                        return (
+                                          <button
+                                            key={`${backlink.noteId}:${backlink.kind}:${sourceBlockId ?? ""}:${backlink.targetBlockId ?? ""}:${idx}`}
+                                            type="button"
+                                            disabled={!canOpen}
+                                            data-backlink-source-block={sourceBlockId}
+                                            title={
+                                              canOpen
+                                                ? sourceBlockId
+                                                  ? "Jump to referencing block"
+                                                  : "Open referencing note"
+                                                : "Unplaced card — place it in a workspace to open"
+                                            }
+                                            onClick={() => handleBacklinkClick(backlink)}
+                                            className={cn(
+                                              "flex w-full items-start justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                                              canOpen
+                                                ? "text-ink hover:bg-tint"
+                                                : "cursor-not-allowed text-muted opacity-60",
+                                            )}
+                                          >
+                                            <span className="line-clamp-2 min-w-0 flex-1 text-xs leading-snug text-muted">
+                                              {excerpt}
+                                            </span>
+                                            <Badge variant="outline" className="mt-0.5 shrink-0">
+                                              {BACKLINK_KIND_LABEL[backlink.kind]}
+                                            </Badge>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 )}
-              </div>
-            )}
-          </section>
 
-          <section aria-label="Outgoing Links">
-            <div className="mb-1.5 flex items-center justify-between px-1">
-              <h3 className="m-0 flex items-center gap-1.5 text-xs font-semibold text-muted">
-                <ArrowUpRight size={12} aria-hidden="true" />
-                <span>Outgoing Links</span>
-              </h3>
-              <span className="text-2xs font-medium tabular-nums text-muted">
-                {(state.info.outgoing ?? []).length}
-              </span>
-            </div>
+                {activeConnectionTab === "outgoing" && (
+                  <div role="tabpanel" aria-label="Outgoing Links">
+                    {outgoingList.length === 0 ? (
+                      <p className="m-0 py-2 text-center text-xs text-muted">
+                        This card doesn’t link to other cards yet.
+                      </p>
+                    ) : (
+                      <div className="grid gap-1">
+                        {outgoingList.map((ref, idx) => {
+                          const targetBlockId = readOutgoingTargetBlockId(ref);
+                          const canOpen = !ref.unresolved && Boolean(
+                            onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || (currentWorkspaceId && onFocusNote) || router,
+                          );
+                          return (
+                            <div
+                              key={`${ref.noteId}:${ref.kind}:${ref.sourceBlockId ?? ""}:${targetBlockId ?? ""}:${idx}`}
+                              className="flex items-center gap-1 rounded-md border border-line/70 bg-canvas px-1 py-0.5 transition-colors hover:border-accent/50 hover:bg-tint/40"
+                            >
+                              <button
+                                type="button"
+                                disabled={!canOpen}
+                                data-outgoing-target-block={targetBlockId}
+                                title={
+                                  ref.unresolved
+                                    ? "Target Note no longer exists"
+                                    : targetBlockId
+                                      ? "Jump to referenced block"
+                                      : undefined
+                                }
+                                className={cn(
+                                  "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                                  canOpen ? "text-ink" : "cursor-not-allowed text-muted opacity-60",
+                                )}
+                                onClick={() => handleOutgoingClick(ref)}
+                              >
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-xs font-medium text-ink">
+                                    {ref.label.trim() || "Untitled card"}
+                                  </span>
+                                  {ref.excerpt && (
+                                    <span className="block truncate text-2xs text-muted">
+                                      {ref.excerpt}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1">
+                                  {ref.unresolved && <Badge variant="danger">Missing</Badge>}
+                                  <Badge variant="outline">{BACKLINK_KIND_LABEL[ref.kind]}</Badge>
+                                </span>
+                              </button>
+                              {onPlaceNote && currentWorkspaceId && !ref.unresolved && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  className="shrink-0 text-muted hover:text-accent"
+                                  aria-label={`Place ${ref.label.trim() || "Note"} on current canvas`}
+                                  onClick={() => onPlaceNote(ref.noteId)}
+                                >
+                                  <Plus size={11} aria-hidden="true" />
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-            {(state.info.outgoing ?? []).length === 0 ? (
-              <p className="m-0 px-1 text-xs text-muted">No outgoing links yet</p>
-            ) : (
-              <div className="grid gap-1">
-                {(state.info.outgoing ?? []).map((ref, idx) => {
-                  const targetBlockId = readOutgoingTargetBlockId(ref);
-                  const canOpen = !ref.unresolved && Boolean(
-                    onNavigateNote || onOpenNoteInSideCards || surfaceActions.openInSideCards || (currentWorkspaceId && onFocusNote) || router,
-                  );
-                  return (
-                    <div
-                      key={`${ref.noteId}:${ref.kind}:${ref.sourceBlockId ?? ""}:${targetBlockId ?? ""}:${idx}`}
-                      className="flex items-center gap-1 rounded-md border border-transparent px-1 py-0.5 transition-colors hover:bg-tint"
-                    >
-                      <button
-                        type="button"
-                        disabled={!canOpen}
-                        data-outgoing-target-block={targetBlockId}
-                        title={
-                          ref.unresolved
-                            ? "Target Note no longer exists"
-                            : targetBlockId
-                              ? "Jump to referenced block"
-                              : undefined
-                        }
-                        className={cn(
-                          "flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-                          canOpen ? "text-ink" : "cursor-not-allowed text-muted opacity-60",
-                        )}
-                        onClick={() => handleOutgoingClick(ref)}
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium text-ink">
-                            {ref.label.trim() || "Untitled card"}
-                          </span>
-                          {ref.excerpt && (
-                            <span className="block truncate text-2xs text-muted">
-                              {ref.excerpt}
+                {activeConnectionTab === "board" && connectedObjects && (
+                  <div role="tabpanel" aria-label="Connected on this board">
+                    {boardList.length === 0 ? (
+                      <p className="m-0 py-2 text-center text-xs text-muted">
+                        No arrows drawn to or from this card here.
+                      </p>
+                    ) : (
+                      <div className="grid gap-1">
+                        {boardList.map((item) => (
+                          <button
+                            key={item.connectionId}
+                            type="button"
+                            disabled={!onFocusElement}
+                            className="flex w-full items-center justify-between gap-2 rounded-md border border-line/70 bg-canvas px-2.5 py-1.5 text-left transition-colors duration-100 hover:border-accent/50 hover:bg-tint/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            onClick={() => {
+                              onAfterNavigate?.();
+                              onFocusElement?.(item.elementId);
+                            }}
+                          >
+                            <span className="flex min-w-0 flex-1 items-center gap-2">
+                              <Spline size={12} className="shrink-0 text-muted" aria-hidden="true" />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-xs font-medium text-ink">{item.label}</span>
+                                {item.connectionLabel && (
+                                  <span className="block truncate text-2xs text-muted">{item.connectionLabel}</span>
+                                )}
+                              </span>
                             </span>
-                          )}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1">
-                          {ref.unresolved && <Badge variant="danger">Unresolved</Badge>}
-                          <Badge variant="outline">{BACKLINK_KIND_LABEL[ref.kind]}</Badge>
-                        </span>
-                      </button>
-                      {onPlaceNote && currentWorkspaceId && !ref.unresolved && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          className="shrink-0 text-muted hover:text-accent"
-                          aria-label={`Place ${ref.label.trim() || "Note"} on current canvas`}
-                          onClick={() => onPlaceNote(ref.noteId)}
-                        >
-                          <Plus size={11} aria-hidden="true" />
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                            <Badge variant="outline" className="shrink-0">{DIRECTION_LABEL[item.direction]}</Badge>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </section>
         </div>

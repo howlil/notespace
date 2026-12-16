@@ -7,6 +7,7 @@ export type Tag = {
   name: string;
   normalizedKey: string;
   parentId?: string | null;
+  defaultTemplateId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -21,7 +22,30 @@ export type TagPropertyKind =
   | "url"
   | "phone"
   | "email"
-  | "relation";
+  | "relation"
+  | "rollup"
+  | "formula";
+
+export type RollupAggregation =
+  | "count"
+  | "count_values"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "percent_checked"
+  | "show_original";
+
+export type TagPropertyConfig = {
+  /** For rollup properties: relation property ID on the same tag. */
+  relationPropertyId?: string;
+  /** For rollup properties: property ID on related cards (or "title"). */
+  targetPropertyId?: string;
+  /** For rollup properties: how to aggregate related values. */
+  aggregation?: RollupAggregation;
+  /** For formula properties: safe expression string. */
+  expression?: string;
+};
 
 export type TagPropertyOption = {
   id: string;
@@ -35,6 +59,7 @@ export type TagProperty = {
   name: string;
   kind: TagPropertyKind;
   options: TagPropertyOption[];
+  config?: TagPropertyConfig;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -82,17 +107,45 @@ export type TagSortRule = {
   direction: "asc" | "desc";
 };
 
+export type TagViewKind = "table" | "kanban" | "gallery" | "list";
+
+export type TagSystemColumnId = "workspaces" | "tags" | "created_at" | "updated_at";
+
+export type TableSummaryMode =
+  | "none"
+  | "count"
+  | "empty"
+  | "not_empty"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "checked"
+  | "percent_checked";
+
+export type TagViewDisplayConfig = {
+  columnWidths?: Record<string, number>;
+  wrapCells?: boolean;
+  stickyTitle?: boolean;
+  summaries?: Record<string, TableSummaryMode>;
+  systemColumns?: TagSystemColumnId[];
+  hideEmptyColumns?: boolean;
+  visibleCardProperties?: string[];
+};
+
 export type TagView = {
   id: string;
   tagId: string;
   name: string;
-  kind: "table" | "kanban";
+  kind: TagViewKind;
   groupByPropertyId: string;
   filter: TagFilterGroup;
   sort: TagSortRule[];
   hiddenColumns: string[];
   /** Manual card order per group key (persisted server-side). */
   cardOrder?: Record<string, string[]>;
+  /** Per-view display preferences (column widths, wrap, summaries, system columns, Kanban/Gallery cards). */
+  displayConfig?: TagViewDisplayConfig;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -140,32 +193,39 @@ interface TagHttpClient {
   listTags(): Promise<Tag[]>;
   createTag(name: string, parentId?: string | null): Promise<Tag>;
   renameTag(tagId: string, name: string): Promise<Tag>;
-  updateTag(tagId: string, patch: { name?: string; parentId?: string | null }): Promise<Tag>;
+  updateTag(tagId: string, patch: { name?: string; parentId?: string | null; defaultTemplateId?: string | null }): Promise<Tag>;
   deleteTag(tagId: string): Promise<void>;
   assignNoteTag(noteId: string, tagId: string): Promise<void>;
   removeNoteTag(noteId: string, tagId: string): Promise<void>;
   batchUpdateNoteTags(noteIds: string[], addTagIds: string[], removeTagIds: string[]): Promise<void>;
   batchUpdateTagPropertyValues(tagId: string, input: BatchTagPropertyValuesInput): Promise<void>;
   getTagDatabase(tagId: string, options?: TagDatabaseOptions): Promise<TagDatabase>;
-  createTagProperty(tagId: string, input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[] }): Promise<TagProperty>;
+  createTagProperty(
+    tagId: string,
+    input: { name: string; kind: TagPropertyKind; options?: TagPropertyOption[]; config?: TagPropertyConfig },
+  ): Promise<TagProperty>;
   updateTagProperty(
     tagId: string,
     propId: string,
-    patch: { name?: string; kind?: TagPropertyKind; options?: TagPropertyOption[]; sortOrder?: number },
+    patch: { name?: string; kind?: TagPropertyKind; options?: TagPropertyOption[]; config?: TagPropertyConfig; sortOrder?: number },
   ): Promise<TagProperty>;
   deleteTagProperty(tagId: string, propId: string): Promise<void>;
-  createTagView(tagId: string, input: { name: string; kind: "table" | "kanban"; groupByPropertyId?: string }): Promise<TagView>;
+  createTagView(
+    tagId: string,
+    input: { name: string; kind: TagViewKind; groupByPropertyId?: string; displayConfig?: TagViewDisplayConfig },
+  ): Promise<TagView>;
   updateTagView(
     tagId: string,
     viewId: string,
     patch: {
       name?: string;
-      kind?: "table" | "kanban";
+      kind?: TagViewKind;
       groupByPropertyId?: string;
       filter?: TagFilterGroup;
       sort?: TagSortRule[];
       hiddenColumns?: string[];
       cardOrder?: Record<string, string[]>;
+      displayConfig?: TagViewDisplayConfig;
       sortOrder?: number;
     },
   ): Promise<TagView>;

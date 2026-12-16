@@ -144,29 +144,38 @@ export function updateHighlightNoteAnnotation(markdown: string, nextAnnotation: 
     startIdx += 1;
   }
 
+  let endIdx = lines.length - 1;
+  while (endIdx >= startIdx && lines[endIdx].trim() === "") {
+    endIdx -= 1;
+  }
+
+  const trailingLines: string[] = [];
+  if (endIdx >= startIdx && SOURCE_LINK_LINE_RE.test(lines[endIdx].trim())) {
+    trailingLines.push(lines[endIdx].trim());
+    endIdx -= 1;
+    while (endIdx >= startIdx && lines[endIdx].trim() === "") {
+      endIdx -= 1;
+    }
+  }
+
   const leadingLines: string[] = [];
   let bodyStartIdx = startIdx;
-  if (startIdx < lines.length) {
+  if (startIdx <= endIdx) {
     const firstTrimmed = lines[startIdx].trim();
     if (firstTrimmed.startsWith(">")) {
-      while (bodyStartIdx < lines.length && lines[bodyStartIdx].trim().startsWith(">")) {
+      while (bodyStartIdx <= endIdx && lines[bodyStartIdx].trim().startsWith(">")) {
         leadingLines.push(lines[bodyStartIdx]);
         bodyStartIdx += 1;
       }
     } else if (STANDALONE_IMAGE_LINE_RE.test(firstTrimmed)) {
       leadingLines.push(lines[startIdx]);
       bodyStartIdx = startIdx + 1;
+    } else if (trailingLines.length > 0) {
+      while (bodyStartIdx <= endIdx && lines[bodyStartIdx].trim() !== "") {
+        leadingLines.push(lines[bodyStartIdx]);
+        bodyStartIdx += 1;
+      }
     }
-  }
-
-  let endIdx = lines.length - 1;
-  while (endIdx >= bodyStartIdx && lines[endIdx].trim() === "") {
-    endIdx -= 1;
-  }
-
-  const trailingLines: string[] = [];
-  if (endIdx >= bodyStartIdx && SOURCE_LINK_LINE_RE.test(lines[endIdx].trim())) {
-    trailingLines.push(lines[endIdx].trim());
   }
 
   const parts: string[] = [];

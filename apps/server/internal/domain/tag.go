@@ -10,17 +10,19 @@ import (
 const MaxTagNameRunes = 64
 
 type Tag struct {
-	ID            string  `json:"id"`
-	ParentID      *string `json:"parentId"`
-	Name          string  `json:"name"`
-	NormalizedKey string  `json:"normalizedKey"`
-	CreatedAt     string  `json:"createdAt"`
-	UpdatedAt     string  `json:"updatedAt"`
+	ID                string  `json:"id"`
+	ParentID          *string `json:"parentId"`
+	Name              string  `json:"name"`
+	NormalizedKey     string  `json:"normalizedKey"`
+	DefaultTemplateID *string `json:"defaultTemplateId,omitempty"`
+	CreatedAt         string  `json:"createdAt"`
+	UpdatedAt         string  `json:"updatedAt"`
 }
 
 type UpdateTagRequest struct {
-	Name     *string        `json:"name,omitempty"`
-	ParentID OptionalString `json:"parentId"`
+	Name              *string        `json:"name,omitempty"`
+	ParentID          OptionalString `json:"parentId"`
+	DefaultTemplateID OptionalString `json:"defaultTemplateId"`
 }
 
 type NoteTag struct {
@@ -91,6 +93,7 @@ type TagProperty struct {
 	Name      string              `json:"name"`
 	Kind      string              `json:"kind"`
 	Options   []TagPropertyOption `json:"options"`
+	Config    json.RawMessage     `json:"config,omitempty"`
 	SortOrder int                 `json:"sortOrder"`
 	CreatedAt string              `json:"createdAt"`
 	UpdatedAt string              `json:"updatedAt"`
@@ -113,6 +116,7 @@ type TagView struct {
 	Sort              json.RawMessage     `json:"sort"`
 	HiddenColumns     []string            `json:"hiddenColumns"`
 	CardOrder         map[string][]string `json:"cardOrder"`
+	DisplayConfig     json.RawMessage     `json:"displayConfig,omitempty"`
 	SortOrder         int                 `json:"sortOrder"`
 	CreatedAt         string              `json:"createdAt"`
 	UpdatedAt         string              `json:"updatedAt"`
@@ -175,12 +179,14 @@ type CreateTagPropertyRequest struct {
 	Name    string              `json:"name"`
 	Kind    string              `json:"kind"`
 	Options []TagPropertyOption `json:"options,omitempty"`
+	Config  json.RawMessage     `json:"config,omitempty"`
 }
 
 type UpdateTagPropertyRequest struct {
 	Name      *string              `json:"name,omitempty"`
 	Kind      *string              `json:"kind,omitempty"`
 	Options   *[]TagPropertyOption `json:"options,omitempty"`
+	Config    *json.RawMessage     `json:"config,omitempty"`
 	SortOrder *int                 `json:"sortOrder,omitempty"`
 }
 
@@ -189,6 +195,7 @@ type CreateTagViewRequest struct {
 	Kind              string              `json:"kind"`
 	GroupByPropertyID string              `json:"groupByPropertyId,omitempty"`
 	CardOrder         map[string][]string `json:"cardOrder,omitempty"`
+	DisplayConfig     json.RawMessage     `json:"displayConfig,omitempty"`
 }
 
 type UpdateTagViewRequest struct {
@@ -199,12 +206,13 @@ type UpdateTagViewRequest struct {
 	Sort              *json.RawMessage     `json:"sort,omitempty"`
 	HiddenColumns     *[]string            `json:"hiddenColumns,omitempty"`
 	CardOrder         *map[string][]string `json:"cardOrder,omitempty"`
+	DisplayConfig     *json.RawMessage     `json:"displayConfig,omitempty"`
 	SortOrder         *int                 `json:"sortOrder,omitempty"`
 }
 
 func ValidTagPropertyKind(kind string) bool {
 	switch kind {
-	case "text", "number", "select", "multi_select", "date", "checkbox", "url", "phone", "email", "relation":
+	case "text", "number", "select", "multi_select", "date", "checkbox", "url", "phone", "email", "relation", "rollup", "formula":
 		return true
 	default:
 		return false
@@ -212,7 +220,12 @@ func ValidTagPropertyKind(kind string) bool {
 }
 
 func ValidTagViewKind(kind string) bool {
-	return kind == "table" || kind == "kanban"
+	switch kind {
+	case "table", "kanban", "gallery", "list":
+		return true
+	default:
+		return false
+	}
 }
 
 func ValidateTagPropertyName(name string) (string, error) {

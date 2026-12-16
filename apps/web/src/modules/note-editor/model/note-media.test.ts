@@ -139,6 +139,16 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
   );
 
   assert.equal(
+    formatSourceMediaMarkdown({
+      title: "Attention Is All You Need",
+      mediaType: "pdf",
+      src: "https://arxiv.org/pdf/1706.03762.pdf",
+      includeHeading: false,
+    }),
+    "[pdf: Attention Is All You Need](https://arxiv.org/pdf/1706.03762.pdf)\n",
+  );
+
+  assert.equal(
     formatHighlightCardMarkdown({
       quote: "First line\nSecond line",
       annotation: "Key insight",
@@ -146,7 +156,7 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
       sourceTitle: "Paper",
       page: 4,
     }),
-    "> First line\n> Second line\n\nKey insight\n\nSource: [Paper · p. 4](/cards/src-1?page=4)",
+    "First line\nSecond line\n\nKey insight\n\nSource: [Paper · p. 4](/cards/src-1?page=4)",
   );
 
   assert.equal(
@@ -156,7 +166,7 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
       sourceTitle: "Talk",
       timestampSeconds: 225,
     }),
-    "> Spoken quote\n\nSource: [Talk · 03:45](/cards/src-2?t=225)",
+    "Spoken quote\n\nSource: [Talk · 03:45](/cards/src-2?t=225)",
   );
 
   assert.equal(
@@ -167,7 +177,7 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
       page: 4,
       highlightId: "hl-42",
     }),
-    "> Highlight with id\n\nSource: [Paper · p. 4](/cards/src-1?page=4&highlightId=hl-42)",
+    "Highlight with id\n\nSource: [Paper · p. 4](/cards/src-1?page=4&highlightId=hl-42)",
   );
 
   assert.equal(
@@ -178,7 +188,7 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
       timestampSeconds: 90,
       highlightId: "hl/a&b",
     }),
-    "> Audio highlight\n\nSource: [Talk · 01:30](/cards/src-2?t=90&highlightId=hl%2Fa%26b)",
+    "Audio highlight\n\nSource: [Talk · 01:30](/cards/src-2?t=90&highlightId=hl%2Fa%26b)",
   );
 
   assert.equal(
@@ -188,7 +198,7 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
       sourceTitle: "Book",
       highlightId: "hl-only",
     }),
-    "> Plain highlight\n\nSource: [Book](/cards/src-3?highlightId=hl-only)",
+    "Plain highlight\n\nSource: [Book](/cards/src-3?highlightId=hl-only)",
   );
 
   assert.equal(
@@ -198,7 +208,7 @@ test("formatSourceMediaMarkdown and formatHighlightCardMarkdown produce expected
       sourceTitle: "Book",
       highlightId: "   ",
     }),
-    "> Blank id ignored\n\nSource: [Book](/cards/src-3)",
+    "Blank id ignored\n\nSource: [Book](/cards/src-3)",
   );
 });
 

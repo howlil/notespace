@@ -161,30 +161,30 @@ export function estimateMindmapNodeSize(
   preview?: MindmapCardPreview | null,
 ): MindmapNodeSize {
   if (node.noteId) {
-    const minWidth = 200;
-    const maxWidth = 270;
+    // Match normal Canvas Note Card dimensions (320px wide, 180px..560px tall)
+    // so linked/converted cards keep their full card preview instead of shrinking.
+    const cardWidth = 320;
+    const minHeight = 180;
+    const maxHeight = 560;
     const paddingX = 28;
-    const maxContentWidth = maxWidth - paddingX;
+    const maxContentWidth = cardWidth - paddingX;
     const title = preview?.title?.trim() || node.text.trim() || "Linked Card";
-    const titleMetrics = measureTextBlock(title, 7.2, maxContentWidth - 18);
-    let height = 16 + Math.min(2, titleMetrics.lineCount) * 18;
-    let width = Math.max(minWidth, Math.min(maxWidth, titleMetrics.contentWidth + paddingX + 20));
+    const titleMetrics = measureTextBlock(title, 8.0, maxContentWidth);
+    let height = 24 + titleMetrics.lineCount * 22;
 
     const excerpt = preview?.excerpt?.trim();
     if (excerpt) {
-      const excerptMetrics = measureTextBlock(excerpt, 6.4, maxContentWidth);
-      const visibleLines = Math.min(2, excerptMetrics.lineCount);
-      height += 4 + visibleLines * 16;
-      width = Math.max(width, Math.min(maxWidth, excerptMetrics.contentWidth + paddingX));
+      const excerptMetrics = measureTextBlock(excerpt, 7.0, maxContentWidth);
+      height += 8 + excerptMetrics.lineCount * 21;
     }
 
     if (preview?.sourceLocationLabel || (preview?.tags && preview.tags.length > 0)) {
-      height += 20;
+      height += 24;
     }
 
     return {
-      width: Math.round(Math.max(minWidth, Math.min(maxWidth, width))),
-      height: Math.round(Math.max(54, height)),
+      width: cardWidth,
+      height: Math.round(Math.max(minHeight, Math.min(maxHeight, height))),
     };
   }
 

@@ -47,10 +47,10 @@ func TestHighlightDeletionBoundariesAndSourceLoss(t *testing.T) {
 		t.Fatalf("CreateNoteHighlight: %v", err)
 	}
 
-	// Excerpt and commentary are separate blocks, not one merged paragraph.
+	// Excerpt and commentary are separate paragraph blocks (not merged and not a redundant blockquote).
 	doc := string(created.Note.Document)
-	if !strings.Contains(doc, `"type":"blockquote"`) || strings.Index(doc, "Kept excerpt") > strings.Index(doc, "Kept commentary") {
-		t.Fatalf("excerpt must be a blockquote preceding commentary: %s", doc)
+	if strings.Contains(doc, `"type":"blockquote"`) || !strings.Contains(doc, `"text":"Kept excerpt"`) || !strings.Contains(doc, `"text":"Kept commentary"`) || strings.Index(doc, "Kept excerpt") > strings.Index(doc, "Kept commentary") {
+		t.Fatalf("excerpt must be a plain paragraph preceding commentary: %s", doc)
 	}
 
 	// Deleting the highlight never touches the original bytes or the source card.

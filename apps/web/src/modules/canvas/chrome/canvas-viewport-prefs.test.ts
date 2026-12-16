@@ -63,7 +63,6 @@ test("loadCanvasDisplayPrefs falls back safely on corrupt JSON or invalid fields
     {
       "notespace-canvas-display-prefs-v1": JSON.stringify({
         navMode: "joystick",
-        minimapOpen: "yes",
         fullFoldedTitles: true,
         dottedGrid: 1,
       }),
@@ -71,10 +70,8 @@ test("loadCanvasDisplayPrefs falls back safely on corrupt JSON or invalid fields
     () => {
       assert.deepEqual(loadCanvasDisplayPrefs(), {
         navMode: "trackpad",
-        minimapOpen: false,
         fullFoldedTitles: true,
         dottedGrid: false,
-        showTagsAndProperties: true,
         largeTextAtSmallZoom: false,
         subWhiteboardView: "list",
         gridMode: null,
@@ -106,10 +103,8 @@ test("saveCanvasDisplayPrefs persists and round-trips via loadCanvasDisplayPrefs
   withMockStorage({}, () => {
     const prefs: CanvasDisplayPrefs = {
       navMode: "mouse",
-      minimapOpen: true,
       fullFoldedTitles: true,
       dottedGrid: true,
-      showTagsAndProperties: false,
       largeTextAtSmallZoom: true,
       subWhiteboardView: "preview",
       gridMode: true,

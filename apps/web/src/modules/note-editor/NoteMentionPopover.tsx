@@ -150,7 +150,7 @@ function MentionPreviewPane({
   return (
     <aside
       aria-label="Card preview"
-      className="relative hidden min-h-[220px] w-[240px] shrink-0 self-stretch border-l border-line/70 bg-canvas/60 min-[640px]:block"
+      className="relative hidden min-h-[220px] w-[240px] shrink-0 self-stretch overflow-hidden border-l border-line/70 bg-canvas min-[640px]:block"
     >
       {document ? (
         <div className="pointer-events-none absolute inset-0 overflow-hidden p-3 text-xs">
@@ -368,10 +368,16 @@ export function NoteMentionPopover({
       ariaLabel={activeDrilledNote ? "Link to block" : "Link to Note, Highlight, Canvas, or Date"}
       onMouseDown={(event) => event.preventDefault()}
       dataAttr={{ "data-note-mention-popover": "" }}
-      className={cn("max-h-[300px] overflow-y-auto overscroll-contain no-scrollbar", showPreview ? "w-[560px]" : "w-[320px]")}
+      className={cn(
+        "max-h-[300px] overflow-hidden",
+        showPreview ? "w-[560px]" : "w-[320px]",
+      )}
     >
-      <div className={showPreview ? "flex items-stretch" : undefined}>
-      <div className={showPreview ? "w-[320px] shrink-0" : undefined}>
+      <div className={showPreview ? "flex max-h-[300px] items-stretch" : "max-h-[300px]"}>
+      <div className={cn(
+        "min-w-0 max-h-[300px] overflow-x-hidden overflow-y-auto overscroll-contain no-scrollbar",
+        showPreview ? "w-[320px] shrink-0" : "w-full",
+      )}>
       <div className="flex items-center justify-between gap-2 px-2 py-1 text-2xs font-medium text-muted">
         {activeDrilledNote ? (
           <button
@@ -537,7 +543,12 @@ export function NoteMentionPopover({
                 const index = cardNotes.length + offset;
                 const title = note.label.trim() || "Highlight";
                 const excerpt = note.excerpt?.trim() || "";
-                const showExcerpt = excerpt.length > 0 && excerpt !== title;
+                const titlePrefix = title.replace(/…$/, "").trim();
+                const excerptPrefix = excerpt.replace(/…$/, "").trim();
+                const showExcerpt = excerpt.length > 0
+                  && excerpt !== title
+                  && (!titlePrefix || !excerpt.startsWith(titlePrefix))
+                  && (!excerptPrefix || !title.startsWith(excerptPrefix));
                 const isSelected = index === selectedIndex;
                 return (
                   <button
@@ -548,23 +559,21 @@ export function NoteMentionPopover({
                     type="button"
                     role="option"
                     aria-selected={isSelected}
+                    title={excerpt || title}
                     className={cn(
-                      "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-75",
+                      "flex w-full min-w-0 items-start gap-2 overflow-hidden rounded-md px-2 py-1.5 text-left transition-colors duration-75",
                       isSelected ? "bg-tint text-ink" : "text-ink hover:bg-tint/60",
                     )}
                     onMouseEnter={() => onSelectedIndexChange(index)}
                     onClick={(event) => onSelectNote(note, event.shiftKey ? "embed" : mode)}
                   >
-                    <span className="flex min-w-0 flex-1 items-start gap-1.5">
-                      <Highlighter size={12} className="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs font-medium">{title}</span>
-                        {showExcerpt && (
-                          <span className="block truncate text-2xs text-muted">{excerpt}</span>
-                        )}
-                      </span>
+                    <Highlighter size={12} className="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 overflow-hidden">
+                      <span className="block truncate text-xs font-medium">{title}</span>
+                      {showExcerpt && (
+                        <span className="block truncate text-2xs text-muted">{excerpt}</span>
+                      )}
                     </span>
-                    <Badge variant="neutral">Highlight</Badge>
                   </button>
                 );
               })}

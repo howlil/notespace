@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, CopyPlus, FileText, Info, MapPin, Maximize2, MoreHorizontal, Pencil, Plus, X } from "lucide-react";
+import { ChevronRight, CopyPlus, Info, MapPin, Maximize2, MoreHorizontal, Pencil, Plus, X } from "lucide-react";
 import {
   isEmptyNoteDocument,
   noteFirstLine,
@@ -18,9 +18,9 @@ import {
   Collapsible,
   EmptyState,
   IconButton,
+  MenuDivider,
   MenuItem,
   SaveStatusBadge,
-  SegmentedControl,
   Skeleton,
   cn,
 } from "../../shared/ui";
@@ -35,9 +35,11 @@ import { NoteReadView } from "./NoteReadView";
 import { NoteSourcePanel, type SourceHighlightsMindmapInput } from "./NoteSourcePanel";
 import { joinCardDocument, splitCardDocument } from "./model/card-document-sections";
 import {
+  extractHighlightCardView,
   extractPrimaryMediaFromDoc,
   findBlockPreviewInDoc,
   joinCardDocTitleAndBody,
+  restoreHighlightSourceBlock,
   restorePrimaryMediaInDoc,
   splitCardDocTitleAndBody,
   stripPrimaryMediaFromDoc,
@@ -62,7 +64,6 @@ export type SideCardsLayout = "tabs" | "stack";
 export type DockedSideCardsViewProps = {
   sideCardIds: string[];
   activeSideCardId: string | null;
-  layout: SideCardsLayout;
   highlightBlockId?: string | null;
   locateTarget?: {
     noteId: string;
@@ -73,8 +74,6 @@ export type DockedSideCardsViewProps = {
   } | null;
   activeWorkspaceId?: string;
   expandedInfoNoteId?: string | null;
-  onLayoutChange: (layout: SideCardsLayout) => void;
-  onSelectCard: (noteId: string) => void;
   onCloseCard: (noteId: string) => void;
   onPlaceNote?: (noteId: string, options?: { clientPoint?: { x: number; y: number } }) => void;
   onPlaceNoteElsewhere?: (noteId: string) => void;
@@ -167,13 +166,15 @@ function stripBareMediaUrlForDisplayDoc(doc: NoteDocument, mediaSrc: string): {
   };
 }
 
-const LAYOUT_OPTIONS = [
-  { value: "stack" as const, label: "Stack" },
-  { value: "tabs" as const, label: "Tabs" },
-];
+type HighlightLocateAction = {
+  label: string;
+  title?: string | null;
+  onLocate: () => void;
+};
 
 function SideCardActionsMenu({
   label,
+  locateSource,
   onDuplicate,
   onEdit,
   editing = false,
@@ -181,6 +182,7 @@ function SideCardActionsMenu({
   onPlace,
 }: {
   label: string;
+  locateSource?: HighlightLocateAction;
   onDuplicate: () => void | Promise<void>;
   onEdit?: () => void;
   editing?: boolean;
@@ -189,7 +191,7 @@ function SideCardActionsMenu({
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const itemCount = 1 + (onEdit ? 1 : 0) + (onFocus ? 1 : 0) + (onPlace ? 1 : 0);
+  const itemCount = 1 + (locateSource ? 1 : 0) + (onEdit ? 1 : 0) + (onFocus ? 1 : 0) + (onPlace ? 1 : 0);
 
   return (
     <>
@@ -213,13 +215,32 @@ function SideCardActionsMenu({
         open={open}
         anchorRef={triggerRef}
         onClose={() => setOpen(false)}
-        width={196}
-        height={itemCount * 30 + 10}
+        width={216}
+        height={itemCount * 30 + (locateSource ? 18 : 10)}
         horizontalAlignment="end"
         role="menu"
         aria-label={`Actions for ${label}`}
         className="p-1"
       >
+        {locateSource && (
+          <>
+            <MenuItem
+              icon={<MapPin size={13} aria-hidden="true" />}
+              label={locateSource.label}
+              title={locateSource.title ? `${locateSource.label} — ${locateSource.title}` : locateSource.label}
+              onClick={() => {
+                setOpen(false);
+                locateSource.onLocate();
+              }}
+            />
+            {locateSource.title && (
+              <div className="truncate px-2.5 pb-1 text-2xs text-muted" title={locateSource.title}>
+                {locateSource.title}
+              </div>
+            )}
+            <MenuDivider />
+          </>
+        )}
         {onEdit && (
           <MenuItem
             icon={<Pencil size={13} aria-hidden="true" />}
@@ -266,13 +287,10 @@ function SideCardActionsMenu({
 export function DockedSideCardsView({
   sideCardIds,
   activeSideCardId,
-  layout,
   highlightBlockId = null,
   locateTarget = null,
   activeWorkspaceId,
   expandedInfoNoteId = null,
-  onLayoutChange,
-  onSelectCard,
   onCloseCard,
   onPlaceNote,
   onPlaceNoteElsewhere,
@@ -287,7 +305,6 @@ export function DockedSideCardsView({
   const { showToast } = useToast();
   const store = useSharedNoteStore();
   const snapshot = useCanvasNoteSnapshot(store);
-  const [foldedIds, setFoldedIds] = useState<Record<string, boolean>>({});
   const [expandedInfoIds, setExpandedInfoIds] = useState<Record<string, boolean>>({});
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -303,17 +320,12 @@ export function DockedSideCardsView({
   useEffect(() => {
     if (!expandedInfoNoteId) return;
     setExpandedInfoIds((prev) => (prev[expandedInfoNoteId] ? prev : { ...prev, [expandedInfoNoteId]: true }));
-    setFoldedIds((prev) => (prev[expandedInfoNoteId] ? { ...prev, [expandedInfoNoteId]: false } : prev));
   }, [expandedInfoNoteId]);
 
   useEffect(() => {
-    if (!locateTarget) return;
-    setFoldedIds((prev) => (prev[locateTarget.noteId] ? { ...prev, [locateTarget.noteId]: false } : prev));
-  }, [locateTarget]);
-
-  useEffect(() => {
-    store.ensure(sideCardIds);
-  }, [sideCardIds, store]);
+    if (activeSideCardId) store.ensure([activeSideCardId]);
+    else if (sideCardIds[0]) store.ensure([sideCardIds[0]]);
+  }, [activeSideCardId, sideCardIds, store]);
 
   const handleDocumentChange = useCallback(
     (noteId: string, document: NoteDocument, meta?: { sourceId?: string }) => {
@@ -376,17 +388,12 @@ export function DockedSideCardsView({
 
   if (sideCardIds.length === 0) {
     return (
-      <div className="flex h-full flex-col">
-        <div className="flex h-11 shrink-0 items-center justify-between border-b border-line bg-surface px-3">
-          <h2 className="m-0 text-nav font-semibold text-ink">Side Cards</h2>
-        </div>
-        <div className="flex flex-1 items-start p-3">
-          <EmptyState
-            compact
-            className="w-full"
-            message="Alt+Click any Canvas Note or select a card from Card Library to read it here."
-          />
-        </div>
+      <div className="flex h-full flex-col bg-surface p-3">
+        <EmptyState
+          compact
+          className="w-full"
+          message="Alt+Click any Canvas Note or select a card from Card Library to read it here."
+        />
       </div>
     );
   }
@@ -403,13 +410,6 @@ export function DockedSideCardsView({
     return entry?.status === "ready"
       && entry.note.kind !== "highlight"
       && !extractPrimaryMediaFromDoc(entry.note.document);
-  };
-
-  const isAudioOrVideoSideCard = (noteId: string): boolean => {
-    const entry = snapshot.entries[noteId];
-    if (entry?.status !== "ready") return false;
-    const t = extractPrimaryMediaFromDoc(entry.note.document)?.mediaType;
-    return t === "audio" || t === "video" || t === "youtube";
   };
 
   const getHighlightCardTone = (noteId: string): NoteHighlightTone | undefined => {
@@ -449,7 +449,7 @@ export function DockedSideCardsView({
     );
   };
 
-  const renderCardBody = (noteId: string, options?: { flush?: boolean }) => {
+  const renderCardBody = (noteId: string) => {
     const entry = snapshot.entries[noteId] ?? { status: "loading" as const };
     const isEditing = editingNoteId === noteId;
     const asyncStatus = entry.status === "failed" ? "error" : entry.status === "missing" ? "error" : "ready";
@@ -503,158 +503,66 @@ export function DockedSideCardsView({
         )}
         {entry.status === "ready" && (() => {
           const sourceMedia = extractPrimaryMediaFromDoc(entry.note.document);
-          const sourceNotes = sourceMedia ? splitSourceCardNotesDoc(entry.note.document) : null;
           const isPdfSource = sourceMedia?.mediaType === "pdf";
-          const stripMediaInEditor = Boolean(isPdfSource && sourceNotes?.primaryMedia);
           const cardLocate = locateTarget?.noteId === noteId ? locateTarget : null;
 
           if (isPdfSource && sourceMedia) {
-            const pdfNotesDoc = sourceNotes?.notesDoc ?? entry.note.document;
-            const hasPdfNotes = !isEmptyNoteDocument(pdfNotesDoc);
-            const notesPaddingClass = options?.flush ? "p-2.5" : "";
-            const pdfEditorDoc: NoteDocument = stripMediaInEditor && sourceNotes
-              ? sourceNotes.notesDoc
-              : entry.note.document;
-
-            const applyPdfNotesUpdate = (nextNotesDoc: NoteDocument, meta?: { sourceId?: string }) => {
-              if (stripMediaInEditor && sourceNotes) {
-                handleDocumentChange(noteId, sourceNotes.restore(nextNotesDoc), meta);
-                return;
-              }
-              handleDocumentChange(noteId, nextNotesDoc, meta);
-            };
-
-            const handleInsertSideCardHighlights = (markdown: string) => {
-              const trimmed = markdown.trim();
-              if (!trimmed) return;
-              const existingMd = noteDocumentToMarkdown(pdfNotesDoc).trimEnd();
-              const nextMd = existingMd ? `${existingMd}\n\n${trimmed}` : trimmed;
-              applyPdfNotesUpdate(markdownToNoteDocument(nextMd));
-            };
-
-            const notesSlot = isEditing ? (
-              <div className={cn("space-y-2", notesPaddingClass)}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-medium text-muted">Notes</span>
-                    {renderCardSaveIndicator(noteId)}
-                  </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => finishEditing(noteId)}
-                  >
-                    <span>{snapshot.saves[noteId] === "saving" ? "Saving…" : "Done"}</span>
-                  </Button>
-                </div>
-                <BlockNoteEditor
-                  noteId={entry.note.id}
-                  workspaceId={activeWorkspaceId ?? ""}
-                  document={pdfEditorDoc}
-                  highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                  placeholder="Write notes about this PDF…"
-                  transformExternalDocument={stripMediaInEditor ? (doc) => splitSourceCardNotesDoc(doc).notesDoc : undefined}
-                  readDocument={() => {
-                    const current = store.readDocument(noteId);
-                    if (!current) return undefined;
-                    if (stripMediaInEditor) {
-                      return splitSourceCardNotesDoc(current).notesDoc;
-                    }
-                    return current;
-                  }}
-                  onDocumentChange={applyPdfNotesUpdate}
-                  onResize={() => {}}
-                  onError={(msg) => setSaveError(msg)}
-                  onEscape={() => finishEditing(noteId)}
-                  onNavigateNote={(targetId, opts) => {
-                    if (onOpenNoteInSideCards) {
-                      onOpenNoteInSideCards(targetId, opts?.blockId ? { blockId: opts.blockId } : undefined);
-                    } else {
-                      onOpenCardPage?.(targetId);
-                    }
-                  }}
-                />
-                {saveError && <p className="m-0 text-xs text-danger">{saveError}</p>}
-              </div>
-            ) : hasPdfNotes ? (
-              <div className={cn("space-y-2", notesPaddingClass)}>
-                <div className="flex items-center justify-end gap-1.5">
-                  {renderCardSaveIndicator(noteId)}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setEditingNoteId(noteId)}
-                  >
-                    <Pencil size={11} aria-hidden="true" />
-                    <span>Edit notes</span>
-                  </Button>
-                </div>
-                <div
-                  className="notespace-note-prose cursor-text text-sm text-ink"
-                  data-note-scroll=""
-                  onDoubleClick={(event) => {
-                    if ((event.target as HTMLElement | null)?.closest("a, button, input, label")) return;
-                    setEditingNoteId(noteId);
-                  }}
-                >
-                  <NoteReadView
-                    noteId={noteId}
-                    document={pdfNotesDoc}
-                    highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                    onToggleTask={(index, checked, blockId) => {
-                      const nextNotes = toggleTaskInDoc(pdfNotesDoc, blockId ? { blockId } : { taskIndex: index }, checked);
-                      if (nextNotes !== pdfNotesDoc) {
-                        applyPdfNotesUpdate(nextNotes);
-                      }
-                    }}
-                    onToggleDetails={(_index, open, blockId) => {
-                      if (!blockId) return;
-                      const nextNotes = toggleCollapseInDoc(pdfNotesDoc, blockId, open);
-                      if (nextNotes !== pdfNotesDoc) {
-                        applyPdfNotesUpdate(nextNotes);
-                      }
-                    }}
-                    onDocumentChange={applyPdfNotesUpdate}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className={notesPaddingClass || undefined}>
-                <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line px-3 py-5 text-center">
-                  <p className="m-0 text-xs text-muted">No notes for this PDF yet.</p>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    onClick={() => setEditingNoteId(noteId)}
-                  >
-                    <Pencil size={11} aria-hidden="true" />
-                    <span>Add notes</span>
-                  </Button>
-                </div>
-              </div>
-            );
-
+            const pdfTitle = noteFirstLine(entry.note.document).trim() || "Untitled PDF";
             return (
               <NoteSourcePanel
                 compact
                 sourceNoteId={noteId}
-                sourceTitle={noteFirstLine(entry.note.document).trim() || "Untitled"}
+                sourceTitle={pdfTitle}
                 media={sourceMedia}
                 initialPage={cardLocate?.page}
                 initialHighlightId={cardLocate?.highlightId ?? null}
                 initialTimestamp={cardLocate?.timestampSeconds}
                 locateToken={cardLocate?.token}
-                notesSlot={notesSlot}
+                headerRightSlot={(
+                  <>
+                    {onOpenCardPage && (
+                      <IconButton
+                        type="button"
+                        size="xs"
+                        aria-label="Open full page"
+                        title={`Open ${pdfTitle} full page`}
+                        onClick={() => onOpenCardPage(noteId)}
+                      >
+                        <Maximize2 size={12} aria-hidden="true" />
+                      </IconButton>
+                    )}
+                    {onFocusNote && (
+                      <IconButton
+                        type="button"
+                        size="xs"
+                        aria-label="Focus on Canvas"
+                        title="Focus on Canvas"
+                        onClick={() => onFocusNote(noteId)}
+                      >
+                        <MapPin size={12} aria-hidden="true" />
+                      </IconButton>
+                    )}
+                    <SideCardActionsMenu
+                      label={pdfTitle}
+                      onDuplicate={() => handleDuplicateCard(noteId)}
+                    />
+                    <IconButton
+                      type="button"
+                      size="xs"
+                      aria-label="Close"
+                      title="Close"
+                      onClick={() => onCloseCard(noteId)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </IconButton>
+                  </>
+                )}
                 highlights={[]}
                 onHighlightCreated={() => {}}
                 onOpenCard={(id) => onOpenCardPage?.(id)}
                 onOpenInSideCards={onOpenNoteInSideCards}
                 onPlaceNote={onPlaceNote}
                 onPlaceOnWorkspace={onPlaceNoteElsewhere}
-                onInsertHighlightsToNotes={handleInsertSideCardHighlights}
                 onCreateMindmapFromHighlights={onCreateMindmapFromHighlights}
               />
             );
@@ -662,7 +570,7 @@ export function DockedSideCardsView({
 
           if (isEditing || isInlineEditableCard(noteId)) {
             return (
-              <div className="space-y-2 pl-5">
+              <div className="space-y-2">
                 <BlockNoteEditor
                   noteId={entry.note.id}
                   workspaceId={activeWorkspaceId ?? ""}
@@ -690,7 +598,8 @@ export function DockedSideCardsView({
           }
 
           if (sourceMedia) {
-            const strippedBareUrl = !sourceNotes?.primaryMedia && sourceMedia.mediaType === "youtube"
+            const sourceNotes = splitSourceCardNotesDoc(entry.note.document);
+            const strippedBareUrl = !sourceNotes.primaryMedia && sourceMedia.mediaType === "youtube"
               ? stripBareMediaUrlForDisplayDoc(entry.note.document, sourceMedia.src)
               : null;
             const nonPdfNotesDoc = sourceNotes?.primaryMedia
@@ -760,76 +669,59 @@ export function DockedSideCardsView({
             );
           }
 
-          const highlightSourceLoc = entry.note.kind === "highlight"
-            ? extractSourceLocationFromMarkdown(noteDocumentToMarkdown(entry.note.document))
+          const isHighlightCard = entry.note.kind === "highlight";
+          const highlightView = isHighlightCard
+            ? extractHighlightCardView(entry.note.document)
             : null;
-          const locateLabel = highlightSourceLoc
-            ? highlightSourceLoc.page
-              ? `Locate in PDF · p. ${highlightSourceLoc.page}`
-              : highlightSourceLoc.timestampSeconds !== undefined
-                ? `Locate · ${formatTimestamp(highlightSourceLoc.timestampSeconds)}`
-                : "Locate in source"
-            : null;
+          const displayDoc = highlightView ? highlightView.bodyDocument : entry.note.document;
+          const highlightTone = isHighlightCard ? (getHighlightCardTone(noteId) ?? "yellow") : undefined;
+
+          const commitReadViewDoc = (nextBody: NoteDocument) => {
+            const nextDoc = highlightView
+              ? restoreHighlightSourceBlock(nextBody, highlightView)
+              : nextBody;
+            if (nextDoc !== entry.note.document) {
+              store.queue(noteId, nextDoc);
+            }
+          };
 
           return (
-            <div className="space-y-2.5">
-              <div
-                className="notespace-note-prose cursor-text text-sm text-ink"
-                data-note-scroll=""
-                onDoubleClick={(event) => {
-                  if ((event.target as HTMLElement | null)?.closest("a, button, input, label")) return;
-                  setEditingNoteId(noteId);
-                }}
-              >
-                <NoteReadView
-                  noteId={noteId}
-                  document={entry.note.document}
-                  highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
-                  onCopyBlockLink={(blockIndex, existingBlockId) =>
-                    handleCopyBlockLink(noteId, entry.note.document, blockIndex, existingBlockId)}
-                  onToggleTask={(index, checked, blockId) => {
-                    const nextDoc = toggleTaskInDoc(
-                      entry.note.document,
-                      blockId ? { blockId } : { taskIndex: index },
-                      checked,
-                    );
-                    if (nextDoc !== entry.note.document) {
-                      store.queue(noteId, nextDoc);
-                    }
-                  }}
-                  onToggleDetails={(_index, open, blockId) => {
-                    if (!blockId) return;
-                    const nextDoc = toggleCollapseInDoc(entry.note.document, blockId, open);
-                    if (nextDoc !== entry.note.document) {
-                      store.queue(noteId, nextDoc);
-                    }
-                  }}
-                  onDocumentChange={(nextDoc) => {
-                    if (nextDoc !== entry.note.document) {
-                      store.queue(noteId, nextDoc);
-                    }
-                  }}
-                />
-              </div>
-              {highlightSourceLoc && locateLabel && onOpenNoteInSideCards && (
-                <div className="flex items-center">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    onClick={() =>
-                      onOpenNoteInSideCards(highlightSourceLoc.noteId, {
-                        page: highlightSourceLoc.page,
-                        highlightId: highlightSourceLoc.highlightId,
-                        timestampSeconds: highlightSourceLoc.timestampSeconds,
-                      })
-                    }
-                  >
-                    <MapPin size={12} aria-hidden="true" />
-                    <span>{locateLabel}</span>
-                  </Button>
-                </div>
+            <div
+              data-highlight-card-tone={highlightTone}
+              data-highlight-card-body={isHighlightCard ? "" : undefined}
+              className={cn(
+                "notespace-note-prose cursor-text text-sm text-ink",
+                isHighlightCard && "rounded-lg",
               )}
+              data-note-scroll=""
+              onDoubleClick={(event) => {
+                if ((event.target as HTMLElement | null)?.closest("a, button, input, label")) return;
+                setEditingNoteId(noteId);
+              }}
+            >
+              <NoteReadView
+                noteId={noteId}
+                document={displayDoc}
+                highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
+                onCopyBlockLink={(blockIndex, existingBlockId) =>
+                  handleCopyBlockLink(noteId, displayDoc, blockIndex, existingBlockId)}
+                onToggleTask={(index, checked, blockId) => {
+                  const nextBody = toggleTaskInDoc(
+                    displayDoc,
+                    blockId ? { blockId } : { taskIndex: index },
+                    checked,
+                  );
+                  if (nextBody !== displayDoc) commitReadViewDoc(nextBody);
+                }}
+                onToggleDetails={(_index, open, blockId) => {
+                  if (!blockId) return;
+                  const nextBody = toggleCollapseInDoc(displayDoc, blockId, open);
+                  if (nextBody !== displayDoc) commitReadViewDoc(nextBody);
+                }}
+                onDocumentChange={(nextBody) => {
+                  if (nextBody !== displayDoc) commitReadViewDoc(nextBody);
+                }}
+              />
             </div>
           );
         })()}
@@ -837,15 +729,40 @@ export function DockedSideCardsView({
     );
   };
 
+  const getHighlightLocateAction = (noteId: string): HighlightLocateAction | undefined => {
+    const entry = snapshot.entries[noteId];
+    if (entry?.status !== "ready" || entry.note.kind !== "highlight" || !onOpenNoteInSideCards) {
+      return undefined;
+    }
+    const loc = extractSourceLocationFromMarkdown(noteDocumentToMarkdown(entry.note.document));
+    if (!loc) return undefined;
+    const label = loc.page
+      ? `Show in PDF · p. ${loc.page}`
+      : loc.timestampSeconds !== undefined
+        ? `Show in source · ${formatTimestamp(loc.timestampSeconds)}`
+        : "Show in source";
+    const view = extractHighlightCardView(entry.note.document);
+    return {
+      label,
+      title: view.sourceTitle,
+      onLocate: () =>
+        onOpenNoteInSideCards(loc.noteId, {
+          page: loc.page,
+          highlightId: loc.highlightId,
+          timestampSeconds: loc.timestampSeconds,
+        }),
+    };
+  };
+
   const renderCardInfoFooter = (noteId: string) => {
     const infoExpanded = Boolean(expandedInfoIds[noteId]);
     return (
-      <div className="border-t border-line/70 pt-2">
+      <div className="mt-4 border-t border-line/60 pt-2.5">
         <button
           type="button"
           data-side-card-info-toggle={noteId}
           aria-expanded={infoExpanded}
-          className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-xs font-medium text-muted transition-colors hover:bg-tint/60 hover:text-ink"
+          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-medium text-muted transition-colors hover:bg-tint hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           onClick={() => setExpandedInfoIds((prev) => ({ ...prev, [noteId]: !prev[noteId] }))}
         >
           <ChevronRight
@@ -857,7 +774,7 @@ export function DockedSideCardsView({
           <span>Info</span>
         </button>
         <Collapsible open={infoExpanded}>
-          <div className="pt-1.5">
+          <div className="pt-3">
             <NoteInfoContent
               noteId={noteId}
               active={true}
@@ -875,316 +792,89 @@ export function DockedSideCardsView({
     );
   };
 
-  const singlePdfId = sideCardIds.length === 1 && isPdfSideCard(sideCardIds[0])
-    ? sideCardIds[0]
-    : null;
+  if (!currentActiveId) return null;
 
-  if (singlePdfId) {
-    const singlePdfEntry = snapshot.entries[singlePdfId];
-    const singlePdfTitle = singlePdfEntry?.status === "ready"
-      ? (noteFirstLine(singlePdfEntry.note.document).trim() || "Untitled PDF")
-      : "Untitled PDF";
-
+  const activeIsPdf = isPdfSideCard(currentActiveId);
+  if (activeIsPdf) {
     return (
-      <div className="flex h-full min-h-0 flex-col" data-side-card-pdf-reader="">
-        <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-line bg-surface px-2.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <FileText size={13} className="shrink-0 text-muted" aria-hidden="true" />
-            <span className="truncate text-sm font-semibold text-ink" title={singlePdfTitle}>
-              {singlePdfTitle}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-0.5">
-            {onOpenCardPage && (
-              <IconButton
-                type="button"
-                size="xs"
-                aria-label="Open full page"
-                title="Open full page"
-                onClick={() => onOpenCardPage(singlePdfId)}
-              >
-                <Maximize2 size={12} aria-hidden="true" />
-              </IconButton>
-            )}
-            {onFocusNote && (
-              <IconButton
-                type="button"
-                size="xs"
-                aria-label="Focus on Canvas"
-                title="Focus on Canvas"
-                onClick={() => onFocusNote(singlePdfId)}
-              >
-                <MapPin size={12} aria-hidden="true" />
-              </IconButton>
-            )}
-            {singlePdfEntry?.status === "ready" && (
-              <SideCardActionsMenu
-                label={singlePdfTitle}
-                onDuplicate={() => handleDuplicateCard(singlePdfId)}
-              />
-            )}
-            <IconButton
-              type="button"
-              size="xs"
-              aria-label="Close"
-              title="Close"
-              onClick={() => onCloseCard(singlePdfId)}
-            >
-              <X size={12} aria-hidden="true" />
-            </IconButton>
-          </div>
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto no-scrollbar">
-          {renderCardBody(singlePdfId, { flush: true })}
-        </div>
+      <div className="flex h-full min-h-0 flex-col bg-surface" data-side-card-pdf-reader="">
+        {renderCardBody(currentActiveId)}
       </div>
     );
   }
 
-  const activeIsPdf = currentActiveId ? isPdfSideCard(currentActiveId) : false;
+  const activeEntry = snapshot.entries[currentActiveId];
+  const activeTitle = activeEntry?.status === "ready" || activeEntry?.status === "trashed"
+    ? (noteFirstLine(activeEntry.note.document).trim() || "Untitled card")
+    : "Card";
+  const activeHighlightTone = getHighlightCardTone(currentActiveId);
+  const activeSwatch = activeHighlightTone ? PDF_HIGHLIGHT_SWATCHES[activeHighlightTone] : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-surface">
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-surface px-3">
-        <div className="flex items-center gap-1.5">
-          <h2 className="m-0 text-nav font-semibold text-ink">Side Cards</h2>
-          <span className="text-xs tabular-nums text-muted">({sideCardIds.length})</span>
+        <div className="flex min-w-0 items-center gap-2">
+          {activeSwatch && (
+            <span
+              className="size-2 shrink-0 rounded-full border"
+              style={{ backgroundColor: activeSwatch.swatch, borderColor: activeSwatch.border }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="truncate text-sm font-semibold text-ink" title={activeTitle}>
+            {activeTitle}
+          </span>
+          {renderCardSaveIndicator(currentActiveId)}
+          {copiedBlockNoteId === currentActiveId && (
+            <span role="status" className="shrink-0 text-xs font-medium text-success">
+              Link copied
+            </span>
+          )}
         </div>
-        <SegmentedControl
-          aria-label="Side Cards layout"
-          options={LAYOUT_OPTIONS}
-          value={layout}
-          onChange={onLayoutChange}
-        />
-      </div>
-
-      {layout === "tabs" && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-canvas px-2 py-1.5 no-scrollbar">
-          {sideCardIds.map((noteId) => {
-            const entry = snapshot.entries[noteId];
-            const label = entry?.status === "ready" || entry?.status === "trashed"
-              ? (noteFirstLine(entry.note.document) || "Untitled")
-              : "Card";
-            const active = currentActiveId === noteId;
-            const tabHighlightTone = getHighlightCardTone(noteId);
-            const tabSwatch = tabHighlightTone ? PDF_HIGHLIGHT_SWATCHES[tabHighlightTone] : null;
-            return (
-              <div
-                key={noteId}
-                className={cn(
-                  "flex max-w-[150px] shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs",
-                  active ? "border-accent bg-surface font-medium text-ink" : "border-line bg-transparent text-muted hover:bg-tint/40",
-                )}
-              >
-                {tabSwatch && (
-                  <span
-                    className="size-2 shrink-0 rounded-full border"
-                    style={{ backgroundColor: tabSwatch.swatch, borderColor: tabSwatch.border }}
-                    aria-hidden="true"
-                  />
-                )}
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 truncate text-left"
-                  onClick={() => onSelectCard(noteId)}
-                >
-                  {label}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Close ${label}`}
-                  className="shrink-0 rounded p-0.5 text-muted hover:text-danger"
-                  onClick={() => onCloseCard(noteId)}
-                >
-                  <X size={11} aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="min-h-0 flex-1 overflow-y-auto p-2.5 no-scrollbar">
-        {layout === "tabs" && currentActiveId ? (() => {
-          const activeHighlightTone = getHighlightCardTone(currentActiveId);
-          const activeHighlightSwatch = activeHighlightTone
-            ? PDF_HIGHLIGHT_SWATCHES[activeHighlightTone]
-            : null;
-          return (
-          <div
-            data-highlight-card-tone={activeHighlightTone}
-            className={cn(
-              "relative space-y-2 rounded-lg border border-line/85 bg-surface py-3 pr-3",
-              activeHighlightSwatch ? "pl-4" : "pl-3",
-            )}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {onOpenCardPage && (
+            <IconButton
+              type="button"
+              size="xs"
+              aria-label="Open full card page"
+              title="Open full page"
+              onClick={() => onOpenCardPage(currentActiveId)}
+            >
+              <Maximize2 size={12} aria-hidden="true" />
+            </IconButton>
+          )}
+          {activeEntry?.status === "ready" && (
+            <SideCardActionsMenu
+              label={activeTitle}
+              locateSource={getHighlightLocateAction(currentActiveId)}
+              onDuplicate={() => handleDuplicateCard(currentActiveId)}
+              editing={editingNoteId === currentActiveId}
+              onEdit={
+                isInlineEditableCard(currentActiveId)
+                  ? undefined
+                  : () => {
+                      if (editingNoteId === currentActiveId) finishEditing(currentActiveId);
+                      else setEditingNoteId(currentActiveId);
+                    }
+              }
+              onFocus={onFocusNote ? () => onFocusNote(currentActiveId) : undefined}
+              onPlace={onPlaceNote && activeWorkspaceId ? () => onPlaceNote(currentActiveId) : undefined}
+            />
+          )}
+          <IconButton
+            type="button"
+            size="xs"
+            aria-label={`Close ${activeTitle}`}
+            title="Close"
+            onClick={() => onCloseCard(currentActiveId)}
           >
-            {activeHighlightSwatch && (
-              <span
-                className="pointer-events-none absolute inset-y-2 left-0 w-[3px] rounded-r-full"
-                style={{ backgroundColor: activeHighlightSwatch.border }}
-                aria-hidden="true"
-              />
-            )}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {renderCardSaveIndicator(currentActiveId)}
-                {copiedBlockNoteId === currentActiveId && (
-                  <span role="status" className="text-xs font-medium text-success">
-                    Link copied
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1">
-                {onOpenCardPage && (
-                  <IconButton
-                    type="button"
-                    size="xs"
-                    aria-label="Open full card page"
-                    title="Open card page"
-                    onClick={() => onOpenCardPage(currentActiveId)}
-                  >
-                    <Maximize2 size={12} aria-hidden="true" />
-                  </IconButton>
-                )}
-                {snapshot.entries[currentActiveId]?.status === "ready" && (
-                  <SideCardActionsMenu
-                    label={
-                      noteFirstLine(snapshot.entries[currentActiveId].note.document).trim() || "Untitled card"
-                    }
-                    onDuplicate={() => handleDuplicateCard(currentActiveId)}
-                    editing={editingNoteId === currentActiveId}
-                    onEdit={
-                      activeIsPdf || isInlineEditableCard(currentActiveId)
-                        ? undefined
-                        : () => {
-                            if (editingNoteId === currentActiveId) finishEditing(currentActiveId);
-                            else setEditingNoteId(currentActiveId);
-                          }
-                    }
-                    onFocus={onFocusNote ? () => onFocusNote(currentActiveId) : undefined}
-                    onPlace={onPlaceNote && activeWorkspaceId ? () => onPlaceNote(currentActiveId) : undefined}
-                  />
-                )}
-              </div>
-            </div>
-            {renderCardBody(currentActiveId)}
-            {!activeIsPdf && renderCardInfoFooter(currentActiveId)}
-          </div>
-          );
-        })() : (
-          <div className="space-y-2">
-            {sideCardIds.map((noteId) => {
-              const entry = snapshot.entries[noteId];
-              const label = entry?.status === "ready" || entry?.status === "trashed"
-                ? (noteFirstLine(entry.note.document) || "Untitled card")
-                : entry?.status === "missing"
-                  ? "Missing card"
-                  : "Loading card…";
-              const folded = Boolean(foldedIds[noteId]);
-              const isEditing = editingNoteId === noteId;
-              const isReady = entry?.status === "ready";
-              const isPdf = isPdfSideCard(noteId);
-              const highlightTone = getHighlightCardTone(noteId);
-              const highlightSwatch = highlightTone ? PDF_HIGHLIGHT_SWATCHES[highlightTone] : null;
-              return (
-                <div
-                  key={noteId}
-                  data-highlight-card-tone={highlightTone}
-                  className={cn(
-                    "relative overflow-hidden rounded-lg border bg-surface",
-                    currentActiveId === noteId ? "border-accent/60" : "border-line/85",
-                  )}
-                >
-                  {highlightSwatch && (
-                    <span
-                      className="pointer-events-none absolute inset-y-2 left-0 z-10 w-[3px] rounded-r-full"
-                      style={{ backgroundColor: highlightSwatch.border }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className={cn("flex items-center justify-between gap-1.5 border-b border-line/70 py-1.5 pr-2.5", highlightSwatch ? "pl-3.5" : "pl-2.5")}>
-                    <div className="flex min-w-0 flex-1 items-center gap-1">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        onClick={() => {
-                          onSelectCard(noteId);
-                          setFoldedIds((prev) => ({ ...prev, [noteId]: !prev[noteId] }));
-                        }}
-                      >
-                        <ChevronRight
-                          size={13}
-                          className={cn("shrink-0 text-muted transition-transform duration-150", !folded && "rotate-90")}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate text-sm font-semibold text-ink">{label}</span>
-                      </button>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {copiedBlockNoteId === noteId && (
-                        <span role="status" className="px-1 text-xs font-medium text-success">
-                          Link copied
-                        </span>
-                      )}
-                      {renderCardSaveIndicator(noteId)}
-                      {onOpenCardPage && (
-                        <IconButton
-                          type="button"
-                          size="xs"
-                          aria-label={`Open ${label} full page`}
-                          title="Open card page"
-                          onClick={() => onOpenCardPage(noteId)}
-                        >
-                          <Maximize2 size={12} aria-hidden="true" />
-                        </IconButton>
-                      )}
-                      {isReady && (
-                        <SideCardActionsMenu
-                          label={label}
-                          onDuplicate={() => handleDuplicateCard(noteId)}
-                          editing={isEditing}
-                          onEdit={
-                            isPdf || isInlineEditableCard(noteId)
-                              ? undefined
-                              : () => {
-                                  setFoldedIds((prev) => ({ ...prev, [noteId]: false }));
-                                  if (isEditing) finishEditing(noteId);
-                                  else setEditingNoteId(noteId);
-                                }
-                          }
-                          onFocus={onFocusNote ? () => onFocusNote(noteId) : undefined}
-                          onPlace={onPlaceNote && activeWorkspaceId ? () => onPlaceNote(noteId) : undefined}
-                        />
-                      )}
-                      <IconButton
-                        type="button"
-                        size="xs"
-                        aria-label={`Close ${label}`}
-                        title="Close"
-                        onClick={() => onCloseCard(noteId)}
-                      >
-                        <X size={12} aria-hidden="true" />
-                      </IconButton>
-                    </div>
-                  </div>
-                  {isAudioOrVideoSideCard(noteId) ? (
-                    <div className={cn("space-y-2 p-3", folded && "hidden")}>
-                      {renderCardBody(noteId)}
-                      {renderCardInfoFooter(noteId)}
-                    </div>
-                  ) : (
-                    <Collapsible open={!folded}>
-                      <div className={cn("space-y-2 py-3 pr-3", highlightSwatch ? "pl-4" : "pl-3")}>
-                        {renderCardBody(noteId)}
-                        {!isPdf && renderCardInfoFooter(noteId)}
-                      </div>
-                    </Collapsible>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+            <X size={12} aria-hidden="true" />
+          </IconButton>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5 no-scrollbar">
+        {renderCardBody(currentActiveId)}
+        {renderCardInfoFooter(currentActiveId)}
       </div>
     </div>
   );

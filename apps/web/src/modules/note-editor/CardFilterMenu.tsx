@@ -9,7 +9,7 @@ import {
   type TagFilterRule,
   type TagProperty,
 } from "../../platform/api/tag-api";
-import { AnchoredPopover, Button, IconButton, Input } from "../../shared/ui";
+import { AnchoredPopover, Button, IconButton, Input, SelectMenu, type SelectMenuOption } from "../../shared/ui";
 import { SYSTEM_FILTER_FIELDS, operatorNeedsValue, operatorsForField } from "./model/tag-database";
 
 export type CardFilterMenuProps = {
@@ -22,7 +22,10 @@ export type CardFilterMenuProps = {
   tags: readonly Tag[];
 };
 
-const SELECT_CLASS = "h-7 rounded-md border border-line bg-canvas px-1.5 text-xs text-ink";
+const CONJUNCTION_OPTIONS: ReadonlyArray<SelectMenuOption> = [
+  { value: "and", label: "All rules" },
+  { value: "or", label: "Any rule" },
+];
 
 let ruleSeq = 0;
 function newRuleId(): string {
@@ -98,6 +101,20 @@ export function CardFilterMenu({ value, onChange, activeCount, filteredTagIds, t
     onChange({ ...value, rules: [...value.rules, { id: newRuleId(), field, operator, value: "" }] });
   };
 
+  const fieldOptions = useMemo<SelectMenuOption[]>(() => {
+    const items: SelectMenuOption[] = SYSTEM_FILTER_FIELDS.map((f) => ({
+      value: f.field,
+      label: f.label,
+      group: "Card",
+    }));
+    for (const group of propertyGroups) {
+      for (const prop of group.props) {
+        items.push({ value: prop.id, label: prop.name, group: group.label });
+      }
+    }
+    return items;
+  }, [propertyGroups]);
+
   const label = activeCount > 0 ? `Filter (${activeCount})` : "Filter";
 
   return (
@@ -105,7 +122,7 @@ export function CardFilterMenu({ value, onChange, activeCount, filteredTagIds, t
       <Button
         ref={anchorRef}
         type="button"
-        size="xs"
+        size="sm"
         variant={activeCount > 0 ? "secondary" : "ghost"}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -122,21 +139,21 @@ export function CardFilterMenu({ value, onChange, activeCount, filteredTagIds, t
         height={360}
         role="dialog"
         aria-label="Filter cards"
+        insideSelector="[role='menu']"
         className="w-[440px] max-w-[calc(100vw-2rem)] p-3"
       >
         <div className="mb-2 flex items-center justify-between gap-2">
-          <label className="flex items-center gap-1.5 text-xs text-muted">
+          <div className="flex items-center gap-1.5 text-xs text-muted">
             <span>Match</span>
-            <select
+            <SelectMenu
               aria-label="Match rules"
-              className={SELECT_CLASS}
+              size="sm"
               value={value.conjunction}
-              onChange={(e) => onChange({ ...value, conjunction: e.target.value as "and" | "or" })}
-            >
-              <option value="and">All rules</option>
-              <option value="or">Any rule</option>
-            </select>
-          </label>
+              onChange={(next) => onChange({ ...value, conjunction: next as "and" | "or" })}
+              options={CONJUNCTION_OPTIONS}
+              menuWidth={148}
+            />
+          </div>
           <IconButton type="button" size="xs" aria-label="Close filter" onClick={() => setOpen(false)}>
             <X size={13} aria-hidden="true" />
           </IconButton>
@@ -155,52 +172,48 @@ export function CardFilterMenu({ value, onChange, activeCount, filteredTagIds, t
               const operator = ops.some((op) => op.value === rule.operator) ? rule.operator : (ops[0]?.value ?? "contains");
               const prop = propertiesById.get(rule.field);
               const isDate = rule.field === "created_at" || rule.field === "updated_at" || prop?.kind === "date";
+              const operatorOptions: SelectMenuOption[] = ops.map((op) => ({ value: op.value, label: op.label }));
+              const propValueOptions: SelectMenuOption[] = prop && (prop.kind === "select" || prop.kind === "multi_select")
+                ? [
+                    { value: "", label: "Choose option…" },
+                    ...prop.options.map((opt) => ({ value: opt.id, label: opt.label })),
+                  ]
+                : [];
               return (
                 <li key={rule.id || `${rule.field}-${index}`} className="flex items-center gap-1.5">
-                  <select
+                  <SelectMenu
                     aria-label="Filter field"
-                    className={`${SELECT_CLASS} w-32 shrink-0`}
+                    size="sm"
+                    className="w-32 shrink-0"
+                    menuWidth={200}
                     value={rule.field}
-                    onChange={(e) => changeField(index, e.target.value)}
-                  >
-                    {SYSTEM_FILTER_FIELDS.map((f) => (
-                      <option key={f.field} value={f.field}>{f.label}</option>
-                    ))}
-                    {propertyGroups.map((group) => (
-                      <optgroup key={group.tagId} label={group.label}>
-                        {group.props.map((p) => (
-                          <option key={p.id} value={p.id}>{p.name}</option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                  <select
+                    onChange={(nextField) => changeField(index, nextField)}
+                    options={fieldOptions}
+                  />
+                  <SelectMenu
                     aria-label="Filter condition"
-                    className={`${SELECT_CLASS} w-28 shrink-0`}
+                    size="sm"
+                    className="w-28 shrink-0"
+                    menuWidth={172}
                     value={operator}
-                    onChange={(e) => {
-                      const next = e.target.value as TagFilterOperator;
+                    onChange={(nextOp) => {
+                      const next = nextOp as TagFilterOperator;
                       updateRule(index, { operator: next, value: operatorNeedsValue(next) ? (rule.value ?? "") : "" });
                     }}
-                  >
-                    {ops.map((op) => (
-                      <option key={op.value} value={op.value}>{op.label}</option>
-                    ))}
-                  </select>
+                    options={operatorOptions}
+                  />
                   {!operatorNeedsValue(operator) ? (
                     <span className="flex-1" />
                   ) : (prop?.kind === "select" || prop?.kind === "multi_select") ? (
-                    <select
+                    <SelectMenu
                       aria-label="Filter value"
-                      className={`${SELECT_CLASS} min-w-0 flex-1`}
+                      size="sm"
+                      className="min-w-0 flex-1"
+                      menuWidth={184}
                       value={rule.value ?? ""}
-                      onChange={(e) => updateRule(index, { value: e.target.value })}
-                    >
-                      <option value="">Choose option…</option>
-                      {prop.options.map((opt) => (
-                        <option key={opt.id} value={opt.id}>{opt.label}</option>
-                      ))}
-                    </select>
+                      onChange={(nextVal) => updateRule(index, { value: nextVal })}
+                      options={propValueOptions}
+                    />
                   ) : (
                     <Input
                       aria-label="Filter value"

@@ -10,6 +10,7 @@ import {
 import {
   AnchoredPopover,
   Button,
+  ConfirmDialog,
   Input,
   cn,
 } from "../../shared/ui";
@@ -40,6 +41,7 @@ export function TagPickerChips({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  const [deletingTag, setDeletingTag] = useState<Tag | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -165,14 +167,14 @@ export function TagPickerChips({
         <span
           key={tag.id}
           className={cn(
-            "inline-flex items-center gap-1 rounded-md border border-line bg-tint/55 text-ink",
-            compact ? "px-1.5 py-0.5 text-xs" : "px-2 py-0.5 text-xs",
+            "inline-flex items-center gap-1 rounded-full border border-line bg-tint/60 text-ink",
+            compact ? "px-2 py-0.5 text-xs" : "px-2.5 py-0.5 text-xs",
           )}
         >
           {onClickTag ? (
             <button
               type="button"
-              className="truncate font-medium text-ink hover:text-accent focus-visible:outline-none"
+              className="truncate rounded-sm font-medium text-ink hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               onClick={() => onClickTag(tag)}
             >
               #{tag.name}
@@ -196,7 +198,7 @@ export function TagPickerChips({
         type="button"
         size="xs"
         variant="ghost"
-        className="h-6 rounded-md border border-dashed border-line px-2 text-xs text-muted hover:border-accent hover:text-ink"
+        className="h-6 rounded-full border border-dashed border-line px-2 text-xs text-muted hover:border-accent hover:text-ink"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
       >
@@ -299,12 +301,12 @@ export function TagPickerChips({
                 return (
                   <div
                     key={tag.id}
-                    className="group flex items-center gap-1 rounded-md px-1.5 py-1 hover:bg-tint/60"
+                    className="group flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors hover:bg-tint"
                   >
                     <button
                       type="button"
                       disabled={isBusy}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs text-ink"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-xs text-ink focus-visible:outline-2 focus-visible:outline-accent"
                       onClick={() => void handleToggleTag(tag)}
                     >
                       <TagIcon size={11} className="shrink-0 text-muted" aria-hidden="true" />
@@ -317,7 +319,8 @@ export function TagPickerChips({
                       type="button"
                       disabled={isBusy}
                       aria-label={`Rename tag ${tag.name}`}
-                      className="hidden size-5 items-center justify-center rounded text-muted hover:bg-surface hover:text-ink group-hover:inline-flex"
+                      title="Rename tag"
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition-opacity hover:bg-surface hover:text-ink group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                       onClick={() => {
                         setEditingTagId(tag.id);
                         setEditingName(tag.name);
@@ -329,8 +332,9 @@ export function TagPickerChips({
                       type="button"
                       disabled={isBusy}
                       aria-label={`Delete tag ${tag.name}`}
-                      className="hidden size-5 items-center justify-center rounded text-muted hover:bg-surface hover:text-danger group-hover:inline-flex"
-                      onClick={() => void handleDeleteTag(tag.id)}
+                      title="Delete tag"
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted opacity-0 transition-opacity hover:bg-surface hover:text-danger group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                      onClick={() => setDeletingTag(tag)}
                     >
                       <Trash2 size={11} aria-hidden="true" />
                     </button>
@@ -341,6 +345,22 @@ export function TagPickerChips({
           </div>
         </div>
       </AnchoredPopover>
+
+      <ConfirmDialog
+        open={Boolean(deletingTag)}
+        title={deletingTag ? `Delete tag #${deletingTag.name}?` : "Delete tag?"}
+        description="This removes the tag from all cards. Cards themselves are kept."
+        confirmLabel="Delete tag"
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeletingTag(null);
+        }}
+        onConfirm={() => {
+          if (!deletingTag) return;
+          const targetId = deletingTag.id;
+          setDeletingTag(null);
+          void handleDeleteTag(targetId);
+        }}
+      />
     </div>
   );
 }

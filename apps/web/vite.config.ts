@@ -1,7 +1,63 @@
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { defineConfig } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+const PROSEMIRROR_SINGLETONS = [
+  "prosemirror-view",
+  "prosemirror-model",
+  "prosemirror-state",
+  "prosemirror-transform",
+  "prosemirror-history",
+  "prosemirror-inputrules",
+  "prosemirror-schema-list",
+  "prosemirror-tables",
+  "prosemirror-keymap",
+  "prosemirror-commands",
+  "prosemirror-dropcursor",
+  "prosemirror-gapcursor",
+] as const;
+
+function findPackageRoot(entryPath: string): string {
+  let dir = dirname(entryPath);
+  while (dir !== dirname(dir)) {
+    if (existsSync(join(dir, "package.json"))) return dir;
+    dir = dirname(dir);
+  }
+  return dir;
+}
+
+/**
+ * Bun's isolated node_modules layout can hoist multiple versions of prosemirror-*
+ * (e.g. prosemirror-view@1.42.9 alongside 1.44.0). Mixing DecorationSet instances
+ * across two copies breaks ProseMirror's `instanceof DecorationSet` check and crashes
+ * with `Cannot read properties of undefined (reading 'localsInner')`.
+ * Pin every prosemirror-* import to the single canonical copy resolved via @tiptap/pm.
+ */
+function resolveProsemirrorAliases(): Array<{ find: string; replacement: string }> {
+  const req = createRequire(import.meta.url);
+  let pmRoot: string;
+  try {
+    pmRoot = findPackageRoot(req.resolve("@tiptap/pm/view"));
+  } catch {
+    return [];
+  }
+  const aliases: Array<{ find: string; replacement: string }> = [];
+  for (const pkg of PROSEMIRROR_SINGLETONS) {
+    try {
+      const root = findPackageRoot(req.resolve(pkg, { paths: [pmRoot] }));
+      aliases.push({ find: pkg, replacement: root });
+    } catch {
+      // Optional transitive package not present; skip safely.
+    }
+  }
+  return aliases;
+}
+
+const prosemirrorAliases = resolveProsemirrorAliases();
 
 const codeRunnerWorkerPath = "/code-runner-worker.js";
 const codeRunnerWorkerCsp = "frame-ancestors 'none'; default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'";
@@ -60,6 +116,10 @@ function devSsrStreamGuard() {
 }
 
 export default defineConfig({
+  resolve: {
+    alias: prosemirrorAliases,
+    dedupe: [...PROSEMIRROR_SINGLETONS],
+  },
   plugins: [
     tailwindcss(),
     codeRunnerWorkerHeaders(),

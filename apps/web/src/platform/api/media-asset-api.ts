@@ -1,7 +1,7 @@
 import { request } from "./client";
 
 export const ALLOWED_MEDIA_ACCEPT =
-  "application/pdf,video/mp4,video/webm,video/ogg,video/quicktime,audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm,audio/flac,audio/aac";
+  "application/pdf,video/mp4,video/webm,video/ogg,video/quicktime";
 
 export async function uploadNoteMediaAsset(
   noteId: string,

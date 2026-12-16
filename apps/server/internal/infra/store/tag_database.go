@@ -61,6 +61,7 @@ func (s *Store) GetTagDatabaseWithQuery(ctx context.Context, tagID string, query
 				Sort:          json.RawMessage(`[]`),
 				HiddenColumns: []string{},
 				CardOrder:     map[string][]string{},
+				DisplayConfig: json.RawMessage(`{}`),
 				SortOrder:     0,
 				CreatedAt:     tag.CreatedAt,
 				UpdatedAt:     tag.UpdatedAt,
@@ -82,6 +83,44 @@ func (s *Store) GetTagDatabaseWithQuery(ctx context.Context, tagID string, query
 		values, err := listCardPropertyValuesForTagsTx(ctx, tx, targetTagIDs)
 		if err != nil {
 			return err
+		}
+
+		needsWorkspaces, needsTags := domain.TagFilterNeedsMembership(query.Filter)
+		if len(allCards) > 0 && (needsWorkspaces || needsTags) {
+			allIDs := make([]string, len(allCards))
+			for i, c := range allCards {
+				allIDs[i] = c.ID
+			}
+			if needsWorkspaces {
+				placementsByNote, err := loadLivePlacementsByNoteIDsTx(ctx, tx, allIDs)
+				if err != nil {
+					return err
+				}
+				for i := range allCards {
+					placements := placementsByNote[allCards[i].ID]
+					allCards[i].PlacementCount = len(placements)
+					seen := make(map[string]bool, len(placements))
+					workspaceIDs := make([]string, 0, len(placements))
+					for _, placement := range placements {
+						if !seen[placement.workspaceID] {
+							seen[placement.workspaceID] = true
+							workspaceIDs = append(workspaceIDs, placement.workspaceID)
+						}
+					}
+					allCards[i].WorkspaceIDs = workspaceIDs
+				}
+			}
+			if needsTags {
+				tagsByNote, err := loadTagsByNoteIDsTx(ctx, tx, allIDs)
+				if err != nil {
+					return err
+				}
+				for i := range allCards {
+					if tags := tagsByNote[allCards[i].ID]; len(tags) > 0 {
+						allCards[i].Tags = tags
+					}
+				}
+			}
 		}
 
 		cards := allCards
@@ -245,6 +284,10 @@ func (s *Store) CreateTagProperty(ctx context.Context, tagID string, req domain.
 	if err != nil {
 		return domain.TagProperty{}, domain.ErrTagInvalid
 	}
+	cfgBytes, err := domain.NormalizeJSONObject(req.Config)
+	if err != nil {
+		return domain.TagProperty{}, err
+	}
 
 	var out domain.TagProperty
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
@@ -266,13 +309,14 @@ func (s *Store) CreateTagProperty(ctx context.Context, tagID string, req domain.
 			Name:      name,
 			Kind:      kind,
 			Options:   options,
+			Config:    cfgBytes,
 			SortOrder: sortOrder,
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tag_properties(id,tag_id,name,kind,options_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-			prop.ID, prop.TagID, prop.Name, prop.Kind, string(optBytes), prop.SortOrder, prop.CreatedAt, prop.UpdatedAt,
+			`INSERT INTO tag_properties(id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+			prop.ID, prop.TagID, prop.Name, prop.Kind, string(optBytes), string(cfgBytes), prop.SortOrder, prop.CreatedAt, prop.UpdatedAt,
 		); err != nil {
 			return err
 		}
@@ -315,6 +359,16 @@ func (s *Store) UpdateTagProperty(ctx context.Context, tagID, propID string, req
 				current.Options = []domain.TagPropertyOption{}
 			}
 		}
+		if req.Config != nil {
+			cfgBytes, err := domain.NormalizeJSONObject(*req.Config)
+			if err != nil {
+				return err
+			}
+			current.Config = cfgBytes
+		}
+		if len(current.Config) == 0 {
+			current.Config = json.RawMessage("{}")
+		}
 		if req.SortOrder != nil {
 			current.SortOrder = *req.SortOrder
 		}
@@ -324,8 +378,8 @@ func (s *Store) UpdateTagProperty(ctx context.Context, tagID, propID string, req
 		}
 		current.UpdatedAt = sqlite.NowUTC()
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE tag_properties SET name=?,kind=?,options_json=?,sort_order=?,updated_at=? WHERE id=? AND tag_id=?`,
-			current.Name, current.Kind, string(optBytes), current.SortOrder, current.UpdatedAt, propID, tagID,
+			`UPDATE tag_properties SET name=?,kind=?,options_json=?,config_json=?,sort_order=?,updated_at=? WHERE id=? AND tag_id=?`,
+			current.Name, current.Kind, string(optBytes), string(current.Config), current.SortOrder, current.UpdatedAt, propID, tagID,
 		); err != nil {
 			return err
 		}
@@ -473,7 +527,7 @@ func (s *Store) GetNoteProperties(ctx context.Context, noteID string) (domain.No
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `
-			SELECT tp.id, tp.tag_id, tp.name, tp.kind, tp.options_json, tp.sort_order, tp.created_at, tp.updated_at
+			SELECT tp.id, tp.tag_id, tp.name, tp.kind, tp.options_json, tp.config_json, tp.sort_order, tp.created_at, tp.updated_at
 			FROM tag_properties tp
 			INNER JOIN note_tags nt ON nt.tag_id = tp.tag_id
 			WHERE nt.note_id = ?
@@ -588,6 +642,10 @@ func (s *Store) CreateTagView(ctx context.Context, tagID string, req domain.Crea
 	if err != nil {
 		return domain.TagView{}, domain.ErrTagInvalid
 	}
+	displayCfgBytes, err := domain.NormalizeJSONObject(req.DisplayConfig)
+	if err != nil {
+		return domain.TagView{}, err
+	}
 
 	var out domain.TagView
 	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
@@ -613,13 +671,14 @@ func (s *Store) CreateTagView(ctx context.Context, tagID string, req domain.Crea
 			Sort:              json.RawMessage(`[]`),
 			HiddenColumns:     []string{},
 			CardOrder:         cardOrder,
+			DisplayConfig:     displayCfgBytes,
 			SortOrder:         sortOrder,
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-			view.ID, view.TagID, view.Name, view.Kind, view.GroupByPropertyID, string(view.Filter), string(view.Sort), "[]", string(cardOrderBytes), view.SortOrder, view.CreatedAt, view.UpdatedAt,
+			`INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			view.ID, view.TagID, view.Name, view.Kind, view.GroupByPropertyID, string(view.Filter), string(view.Sort), "[]", string(cardOrderBytes), string(displayCfgBytes), view.SortOrder, view.CreatedAt, view.UpdatedAt,
 		); err != nil {
 			return err
 		}
@@ -653,13 +712,14 @@ func (s *Store) UpdateTagView(ctx context.Context, tagID, viewID string, req dom
 				Sort:          json.RawMessage(`[]`),
 				HiddenColumns: []string{},
 				CardOrder:     map[string][]string{},
+				DisplayConfig: json.RawMessage(`{}`),
 				SortOrder:     0,
 				CreatedAt:     tag.CreatedAt,
 				UpdatedAt:     tag.UpdatedAt,
 			}
 			if _, insErr := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-				current.ID, current.TagID, current.Name, current.Kind, current.GroupByPropertyID, string(current.Filter), string(current.Sort), `[]`, `{}`, current.SortOrder, current.CreatedAt, current.UpdatedAt,
+				`INSERT OR IGNORE INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				current.ID, current.TagID, current.Name, current.Kind, current.GroupByPropertyID, string(current.Filter), string(current.Sort), `[]`, `{}`, `{}`, current.SortOrder, current.CreatedAt, current.UpdatedAt,
 			); insErr != nil {
 				return insErr
 			}
@@ -707,6 +767,16 @@ func (s *Store) UpdateTagView(ctx context.Context, tagID, viewID string, req dom
 		if current.CardOrder == nil {
 			current.CardOrder = map[string][]string{}
 		}
+		if req.DisplayConfig != nil {
+			normalizedCfg, err := domain.NormalizeJSONObject(*req.DisplayConfig)
+			if err != nil {
+				return err
+			}
+			current.DisplayConfig = normalizedCfg
+		}
+		if len(current.DisplayConfig) == 0 {
+			current.DisplayConfig = json.RawMessage(`{}`)
+		}
 		if req.SortOrder != nil {
 			current.SortOrder = *req.SortOrder
 		}
@@ -720,8 +790,8 @@ func (s *Store) UpdateTagView(ctx context.Context, tagID, viewID string, req dom
 		}
 		current.UpdatedAt = sqlite.NowUTC()
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE tag_views SET name=?,kind=?,group_by_property_id=?,filter_json=?,sort_json=?,hidden_columns_json=?,card_order_json=?,sort_order=?,updated_at=? WHERE id=? AND tag_id=?`,
-			current.Name, current.Kind, current.GroupByPropertyID, string(current.Filter), string(current.Sort), string(hiddenBytes), string(cardOrderBytes), current.SortOrder, current.UpdatedAt, viewID, tagID,
+			`UPDATE tag_views SET name=?,kind=?,group_by_property_id=?,filter_json=?,sort_json=?,hidden_columns_json=?,card_order_json=?,display_config_json=?,sort_order=?,updated_at=? WHERE id=? AND tag_id=?`,
+			current.Name, current.Kind, current.GroupByPropertyID, string(current.Filter), string(current.Sort), string(hiddenBytes), string(cardOrderBytes), string(current.DisplayConfig), current.SortOrder, current.UpdatedAt, viewID, tagID,
 		); err != nil {
 			return err
 		}
@@ -755,7 +825,7 @@ func (s *Store) DeleteTagView(ctx context.Context, tagID, viewID string) error {
 
 func listTagPropertiesTx(ctx context.Context, tx sqlite.DBTX, tagID string) ([]domain.TagProperty, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties WHERE tag_id=? ORDER BY sort_order ASC, created_at ASC`,
+		`SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties WHERE tag_id=? ORDER BY sort_order ASC, created_at ASC`,
 		tagID,
 	)
 	if err != nil {
@@ -775,14 +845,14 @@ func listTagPropertiesTx(ctx context.Context, tx sqlite.DBTX, tagID string) ([]d
 
 func getTagPropertyTx(ctx context.Context, tx sqlite.DBTX, tagID, propID string) (domain.TagProperty, error) {
 	return scanTagPropertyRow(tx.QueryRowContext(ctx,
-		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties WHERE id=? AND tag_id=?`,
+		`SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties WHERE id=? AND tag_id=?`,
 		propID, tagID,
 	))
 }
 
 func getTagPropertyByIDTx(ctx context.Context, tx sqlite.DBTX, propID string) (domain.TagProperty, error) {
 	return scanTagPropertyRow(tx.QueryRowContext(ctx,
-		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties WHERE id=?`,
+		`SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties WHERE id=?`,
 		propID,
 	))
 }
@@ -790,7 +860,7 @@ func getTagPropertyByIDTx(ctx context.Context, tx sqlite.DBTX, propID string) (d
 // ListAllTagProperties returns every property of every Tag, ordered by Tag then position.
 func (s *Store) ListAllTagProperties(ctx context.Context) ([]domain.TagProperty, error) {
 	rows, err := s.db.ReadPool().QueryContext(ctx,
-		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties ORDER BY tag_id ASC, sort_order ASC, created_at ASC`,
+		`SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties ORDER BY tag_id ASC, sort_order ASC, created_at ASC`,
 	)
 	if err != nil {
 		return nil, err
@@ -818,7 +888,7 @@ func listTagPropertiesByIDsTx(ctx context.Context, tx sqlite.DBTX, propIDs []str
 		args[i] = id
 	}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties WHERE id IN (`+placeholders+`)`,
+		`SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties WHERE id IN (`+placeholders+`)`,
 		args...,
 	)
 	if err != nil {
@@ -881,7 +951,7 @@ func listTagPropertiesForTagsTx(ctx context.Context, tx sqlite.DBTX, tagIDs []st
 		args[i] = id
 	}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties WHERE tag_id IN (`+placeholders+`) ORDER BY tag_id ASC, sort_order ASC, created_at ASC`,
+		`SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties WHERE tag_id IN (`+placeholders+`) ORDER BY tag_id ASC, sort_order ASC, created_at ASC`,
 		args...,
 	)
 	if err != nil {
@@ -976,8 +1046,8 @@ func loadNoteLabelsByIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string
 
 func scanTagPropertyRow(row sqlite.Scanner) (domain.TagProperty, error) {
 	var p domain.TagProperty
-	var optJSON string
-	if err := row.Scan(&p.ID, &p.TagID, &p.Name, &p.Kind, &optJSON, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	var optJSON, cfgJSON string
+	if err := row.Scan(&p.ID, &p.TagID, &p.Name, &p.Kind, &optJSON, &cfgJSON, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.TagProperty{}, domain.ErrTagNotFound
 		}
@@ -990,12 +1060,17 @@ func scanTagPropertyRow(row sqlite.Scanner) (domain.TagProperty, error) {
 	if p.Options == nil {
 		p.Options = []domain.TagPropertyOption{}
 	}
+	if strings.TrimSpace(cfgJSON) == "" || !json.Valid([]byte(cfgJSON)) {
+		p.Config = json.RawMessage("{}")
+	} else {
+		p.Config = json.RawMessage(cfgJSON)
+	}
 	return p, nil
 }
 
 func listTagViewsTx(ctx context.Context, tx sqlite.DBTX, tagID string) ([]domain.TagView, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at FROM tag_views WHERE tag_id=? ORDER BY sort_order ASC, created_at ASC`,
+		`SELECT id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at FROM tag_views WHERE tag_id=? ORDER BY sort_order ASC, created_at ASC`,
 		tagID,
 	)
 	if err != nil {
@@ -1015,15 +1090,15 @@ func listTagViewsTx(ctx context.Context, tx sqlite.DBTX, tagID string) ([]domain
 
 func getTagViewTx(ctx context.Context, tx sqlite.DBTX, tagID, viewID string) (domain.TagView, error) {
 	return scanTagViewRow(tx.QueryRowContext(ctx,
-		`SELECT id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at FROM tag_views WHERE id=? AND tag_id=?`,
+		`SELECT id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at FROM tag_views WHERE id=? AND tag_id=?`,
 		viewID, tagID,
 	))
 }
 
 func scanTagViewRow(row sqlite.Scanner) (domain.TagView, error) {
 	var v domain.TagView
-	var filterStr, sortStr, hiddenStr, cardOrderStr string
-	if err := row.Scan(&v.ID, &v.TagID, &v.Name, &v.Kind, &v.GroupByPropertyID, &filterStr, &sortStr, &hiddenStr, &cardOrderStr, &v.SortOrder, &v.CreatedAt, &v.UpdatedAt); err != nil {
+	var filterStr, sortStr, hiddenStr, cardOrderStr, displayCfgStr string
+	if err := row.Scan(&v.ID, &v.TagID, &v.Name, &v.Kind, &v.GroupByPropertyID, &filterStr, &sortStr, &hiddenStr, &cardOrderStr, &displayCfgStr, &v.SortOrder, &v.CreatedAt, &v.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.TagView{}, domain.ErrTagNotFound
 		}
@@ -1044,6 +1119,11 @@ func scanTagViewRow(row sqlite.Scanner) (domain.TagView, error) {
 	}
 	if v.CardOrder == nil {
 		v.CardOrder = map[string][]string{}
+	}
+	if strings.TrimSpace(displayCfgStr) == "" || !json.Valid([]byte(displayCfgStr)) {
+		v.DisplayConfig = json.RawMessage("{}")
+	} else {
+		v.DisplayConfig = json.RawMessage(displayCfgStr)
 	}
 	return v, nil
 }
@@ -1083,7 +1163,7 @@ func listCardPropertyValuesForTagsTx(ctx context.Context, tx sqlite.DBTX, tagIDs
 
 func snapshotTagDatabaseTx(ctx context.Context, tx sqlite.DBTX) ([]domain.TagProperty, []domain.CardPropertyValue, []domain.TagView, error) {
 	props := []domain.TagProperty{}
-	pRows, err := tx.QueryContext(ctx, `SELECT id,tag_id,name,kind,options_json,sort_order,created_at,updated_at FROM tag_properties ORDER BY tag_id, sort_order, id`)
+	pRows, err := tx.QueryContext(ctx, `SELECT id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at FROM tag_properties ORDER BY tag_id, sort_order, id`)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1123,7 +1203,7 @@ func snapshotTagDatabaseTx(ctx context.Context, tx sqlite.DBTX) ([]domain.TagPro
 	_ = vRows.Close()
 
 	views := []domain.TagView{}
-	vwRows, err := tx.QueryContext(ctx, `SELECT id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at FROM tag_views ORDER BY tag_id, sort_order, id`)
+	vwRows, err := tx.QueryContext(ctx, `SELECT id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at FROM tag_views ORDER BY tag_id, sort_order, id`)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1150,9 +1230,13 @@ func restoreTagDatabaseTx(ctx context.Context, tx sqlite.DBTX, props []domain.Ta
 		if err != nil {
 			return err
 		}
+		cfgBytes, err := domain.NormalizeJSONObject(p.Config)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tag_properties(id,tag_id,name,kind,options_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-			p.ID, p.TagID, p.Name, p.Kind, string(optBytes), p.SortOrder, p.CreatedAt, p.UpdatedAt,
+			`INSERT INTO tag_properties(id,tag_id,name,kind,options_json,config_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+			p.ID, p.TagID, p.Name, p.Kind, string(optBytes), string(cfgBytes), p.SortOrder, p.CreatedAt, p.UpdatedAt,
 		); err != nil {
 			return err
 		}
@@ -1182,9 +1266,13 @@ func restoreTagDatabaseTx(ctx context.Context, tx sqlite.DBTX, props []domain.Ta
 		if err != nil {
 			return err
 		}
+		displayCfgBytes, err := domain.NormalizeJSONObject(vw.DisplayConfig)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-			vw.ID, vw.TagID, vw.Name, vw.Kind, vw.GroupByPropertyID, string(vw.Filter), string(vw.Sort), string(hiddenBytes), string(cardOrderBytes), vw.SortOrder, vw.CreatedAt, vw.UpdatedAt,
+			`INSERT INTO tag_views(id,tag_id,name,kind,group_by_property_id,filter_json,sort_json,hidden_columns_json,card_order_json,display_config_json,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			vw.ID, vw.TagID, vw.Name, vw.Kind, vw.GroupByPropertyID, string(vw.Filter), string(vw.Sort), string(hiddenBytes), string(cardOrderBytes), string(displayCfgBytes), vw.SortOrder, vw.CreatedAt, vw.UpdatedAt,
 		); err != nil {
 			return err
 		}

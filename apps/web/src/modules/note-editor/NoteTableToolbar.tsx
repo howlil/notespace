@@ -124,7 +124,7 @@ export function NoteTableToolbar({
   return (
     <FloatingRectPortal
       rect={anchor}
-      width={444}
+      width={396}
       height={panelHeight}
       gap={6}
       placement="above"
@@ -132,9 +132,9 @@ export function NoteTableToolbar({
       ariaLabel="Table actions"
       onMouseDown={(event) => event.preventDefault()}
       dataAttr={{ "data-note-table-toolbar": "" }}
-      className="flex flex-col gap-1"
+      className="flex max-w-[calc(100vw-16px)] flex-col gap-1"
     >
-      <div className="flex items-center gap-0.5">
+      <div className="flex flex-wrap items-center gap-0.5">
         <button
           type="button"
           aria-label="Row actions"

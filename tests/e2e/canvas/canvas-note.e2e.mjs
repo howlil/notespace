@@ -1072,7 +1072,6 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
     await click(role("menuitem", /Open in Side Panel/, { scope: await openNoteMenu(`[data-note-element="${sourceEl.id}"]`) }));
     const sideCardsDrawer = "[data-notespace-right-drawer='sidecards']";
     await visible(sideCardsDrawer);
-    await click(`${sideCardsDrawer} button[aria-label="Edit card"]`);
     await visible(`${sideCardsDrawer} .ProseMirror`);
     await expectCount(`${card} .ProseMirror`, 0);
 
@@ -1080,8 +1079,6 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
     await press("Control+End");
     await typeText(" side-panel-edit");
     await waitSaved();
-    await click(`${sideCardsDrawer} button[aria-label="Finish editing"]`);
-    await expectCount(`${sideCardsDrawer} .ProseMirror`, 0);
     await containsText(`[data-note-element="${sourceEl.id}"]`, "side-panel-edit");
 
     await click(role("menuitem", "Info & backlinks", { exact: true, scope: await openNoteMenu(`[data-note-element="${linkedEl.id}"]`) }));
@@ -1105,7 +1102,8 @@ test("Note supports Side Panel editing, Info & backlinks, and Cards library plac
     await visible(drawerCard);
     await click(drawerCard);
     await visible(sideCardsDrawer);
-    await click(role("button", `Place ${primaryHeading}`, { exact: true, scope: sideCardsDrawer }));
+    await click(role("button", /More actions for/, { scope: sideCardsDrawer }));
+    await click(role("menuitem", "Place on Canvas", { exact: true }));
     await expectCount(card, 1);
     await waitFor(async () => (await canvasNoteIds(workspaceB.id)).includes(sourceNoteId), "Placed existing Note persists on Workspace B");
     await waitSaved();
@@ -1398,11 +1396,13 @@ test("a Card lists its connected objects apart from backlinks and follows them",
     // Clear of the connection, which starts at the middle of the Card.
     await clickAt(alpha.x - 120, alpha.y - 60);
     await press("Alt+3");
-    const connected = '[aria-label="Connected Objects"]';
+    const connected = '[aria-label="Connected on this board"]';
     await containsText(connected, "Beta card");
     await containsText(connected, "supports");
     await containsText(connected, "To");
-    await containsText('[aria-label="Incoming Backlinks"]', "No incoming backlinks yet");
+    await click(role("tab", /Backlinks/));
+    await containsText('[aria-label="Incoming Backlinks"]', "No cards mention this card yet.");
+    await click(role("tab", /On board/));
 
     await click(`${connected} button`);
     await containsText(connected, "Alpha card");

@@ -1,11 +1,12 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUpRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUpRight, Check, SlidersHorizontal, X } from "lucide-react";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import { subscribeLibraryChanges } from "../../platform/api/library-invalidation";
 import type { NoteKind, NoteSortMode, NoteSummary } from "../../platform/api/note-api";
 import { listTags, type Tag } from "../../platform/api/tag-api";
 import { fetchAllWorkspaces } from "../../platform/api/workspace-api";
 import {
+  AnchoredPopover,
   AsyncStateView,
   Button,
   EmptyState,
@@ -32,8 +33,16 @@ export type DockedCardLibraryViewProps = {
 
 type ScopeMode = "related" | "all" | "unplaced";
 
+const KIND_LABELS: Record<NoteKind, string> = {
+  note: "Note",
+  journal: "Journal",
+  source: "Media / PDF",
+  highlight: "Highlight",
+};
+
+const MAX_VISIBLE_FILTER_TAGS = 40;
+
 export function DockedCardLibraryView({
-  drawerWidth,
   activeWorkspaceId,
   selectedNoteId,
   requestedTagFilterId = null,
@@ -47,6 +56,9 @@ export function DockedCardLibraryView({
   const [tags, setTags] = useState<Tag[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [whiteboardFilterId, setWhiteboardFilterId] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [tagQuery, setTagQuery] = useState("");
+  const filterAnchorRef = useRef<HTMLButtonElement>(null);
   const [dragGhost, setDragGhost] = useState<{ note: NoteSummary; x: number; y: number } | null>(null);
 
   const collection = useNoteCollection({
@@ -152,7 +164,7 @@ export function DockedCardLibraryView({
 
   const scopeOptions = activeWorkspaceId
     ? [
-      { value: "related" as const, label: "Related" },
+      { value: "related" as const, label: "This board" },
       { value: "all" as const, label: "All" },
       { value: "unplaced" as const, label: "Unplaced" },
     ]
@@ -161,131 +173,343 @@ export function DockedCardLibraryView({
       { value: "unplaced" as const, label: "Unplaced" },
     ];
 
-  const twoColumns = drawerWidth >= 420;
+  const activeFilterCount =
+    (collection.kind !== "all" ? 1 : 0)
+    + (collection.sort !== "updated" ? 1 : 0)
+    + (whiteboardFilterId ? 1 : 0)
+    + collection.tagIds.length;
+
+  const selectedTagSet = useMemo(() => new Set(collection.tagIds), [collection.tagIds]);
+
+  const selectedTags = useMemo(
+    () => tags.filter((tag) => selectedTagSet.has(tag.id)),
+    [selectedTagSet, tags],
+  );
+
+  const filteredTags = useMemo(() => {
+    const q = tagQuery.trim().toLowerCase().replace(/^#/, "");
+    const matching = q
+      ? tags.filter((tag) => tag.name.toLowerCase().includes(q))
+      : tags;
+    if (selectedTagSet.size === 0) return matching;
+    const pinned: Tag[] = [];
+    const rest: Tag[] = [];
+    for (const tag of matching) {
+      if (selectedTagSet.has(tag.id)) pinned.push(tag);
+      else rest.push(tag);
+    }
+    return [...pinned, ...rest];
+  }, [selectedTagSet, tagQuery, tags]);
+
+  const visibleFilterTags = useMemo(
+    () => filteredTags.slice(0, MAX_VISIBLE_FILTER_TAGS),
+    [filteredTags],
+  );
+  const hiddenFilterTagCount = Math.max(0, filteredTags.length - visibleFilterTags.length);
+
+  const selectedWhiteboardTitle = useMemo(() => {
+    if (!whiteboardFilterId) return "";
+    if (whiteboardFilterId === activeWorkspaceId) return "This board";
+    return workspaces.find((ws) => ws.id === whiteboardFilterId)?.title ?? "Whiteboard";
+  }, [activeWorkspaceId, whiteboardFilterId, workspaces]);
+
+  const handleResetFilters = () => {
+    collection.setKind("all");
+    collection.setSort("updated");
+    collection.setTagIds([]);
+    setWhiteboardFilterId("");
+    setTagQuery("");
+  };
+
+  const hasVisibleActiveChips =
+    collection.kind !== "all" || Boolean(whiteboardFilterId) || selectedTags.length > 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="shrink-0 space-y-2 border-b border-line/70 bg-surface px-2.5 py-2">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="m-0 text-nav font-semibold text-ink">Cards</h2>
-          <SegmentedControl
-            aria-label="Filter library scope"
-            variant="tabs"
-            options={scopeOptions}
-            value={scope}
-            onChange={setScope}
-          />
-        </div>
-        <SearchInput
-          value={collection.query}
-          onChange={(value) => collection.setQuery(value)}
-          onClear={() => collection.setQuery("")}
-          placeholder="Find a card…"
-          aria-label="Search cards"
-        />
-        <div className="flex flex-wrap items-center gap-1.5">
-          <SelectMenu
-            aria-label="Filter by card type"
-            size="sm"
-            value={collection.kind}
-            onChange={(next) => collection.setKind(next as NoteKind | "all")}
-            options={[
-              { value: "all", label: "All types" },
-              { value: "note", label: "Note" },
-              { value: "journal", label: "Journal" },
-              { value: "source", label: "Media / PDF" },
-              { value: "highlight", label: "Highlight" },
-            ]}
-          />
-          <SelectMenu
-            aria-label="Sort cards"
-            size="sm"
-            value={collection.sort}
-            onChange={(next) => collection.setSort(next as NoteSortMode)}
-            options={[
-              { value: "updated", label: "Updated" },
-              { value: "created", label: "Created" },
-              { value: "title", label: "Title" },
-            ]}
-          />
-          {workspaces.length > 0 && (
-            <div className="flex min-w-0 flex-1 items-center gap-1">
-              <div className="min-w-0 flex-1">
-                <SelectMenu
-                  aria-label="Filter by whiteboard"
-                  size="sm"
-                  value={whiteboardFilterId}
-                  onChange={(nextId) => {
-                    setWhiteboardFilterId(nextId);
-                    if (nextId && scope !== "all") {
-                      setScope("all");
-                    }
-                  }}
-                  options={[
-                    { value: "", label: "All whiteboards" },
-                    ...(activeWorkspaceId ? [{ value: activeWorkspaceId, label: "This whiteboard" }] : []),
-                    ...workspaces
-                      .filter((ws) => ws.id !== activeWorkspaceId)
-                      .map((ws) => ({ value: ws.id, label: ws.title })),
-                  ]}
-                />
+      <div className="shrink-0 space-y-2 border-b border-line/70 bg-surface px-3 py-2.5">
+        <div className="flex items-center gap-1.5">
+          <div className="min-w-0 flex-1">
+            <SearchInput
+              value={collection.query}
+              onChange={(value) => collection.setQuery(value)}
+              onClear={() => collection.setQuery("")}
+              placeholder="Search cards…"
+              aria-label="Search cards"
+            />
+          </div>
+          <button
+            ref={filterAnchorRef}
+            type="button"
+            aria-label="Filter and sort cards"
+            aria-haspopup="dialog"
+            aria-expanded={filterOpen}
+            title="Filter & sort"
+            onClick={() => setFilterOpen((prev) => !prev)}
+            className={cn(
+              "relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+              filterOpen || activeFilterCount > 0
+                ? "border-accent bg-tint text-accent"
+                : "border-line bg-canvas text-muted hover:border-accent/50 hover:text-ink",
+            )}
+          >
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            {activeFilterCount > 0 && (
+              <span className="text-2xs font-semibold tabular-nums">{activeFilterCount}</span>
+            )}
+          </button>
+          <AnchoredPopover
+            open={filterOpen}
+            anchorRef={filterAnchorRef}
+            onClose={() => {
+              setFilterOpen(false);
+              setTagQuery("");
+            }}
+            width={264}
+            height={tags.length > 0 ? 360 : 210}
+            horizontalAlignment="end"
+            insideSelector="[role='menu']"
+            role="dialog"
+            aria-label="Card filters"
+            className="w-[264px] p-2.5"
+          >
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-ink">Filter & sort</span>
+                {activeFilterCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="text-2xs font-medium text-accent hover:underline"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
-              {whiteboardFilterId && onOpenWorkspace && (
-                <button
-                  type="button"
-                  title="Go to Whiteboard"
-                  aria-label="Go to Whiteboard"
-                  onClick={() => onOpenWorkspace(whiteboardFilterId)}
-                  className="grid size-6 shrink-0 place-items-center rounded-md border border-line bg-canvas text-muted hover:border-accent/50 hover:text-accent"
-                >
-                  <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                </button>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="min-w-0 space-y-1">
+                  <span className="block text-2xs font-medium text-muted">Type</span>
+                  <SelectMenu
+                    aria-label="Filter by card type"
+                    size="sm"
+                    className="w-full justify-between"
+                    menuWidth={156}
+                    value={collection.kind}
+                    onChange={(next) => collection.setKind(next as NoteKind | "all")}
+                    options={[
+                      { value: "all", label: "All types" },
+                      { value: "note", label: "Note" },
+                      { value: "journal", label: "Journal" },
+                      { value: "source", label: "Media / PDF" },
+                      { value: "highlight", label: "Highlight" },
+                    ]}
+                  />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <span className="block text-2xs font-medium text-muted">Sort by</span>
+                  <SelectMenu
+                    aria-label="Sort cards"
+                    size="sm"
+                    className="w-full justify-between"
+                    menuWidth={140}
+                    horizontalAlignment="end"
+                    value={collection.sort}
+                    onChange={(next) => collection.setSort(next as NoteSortMode)}
+                    options={[
+                      { value: "updated", label: "Updated" },
+                      { value: "created", label: "Created" },
+                      { value: "title", label: "Title" },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {workspaces.length > 0 && (
+                <div className="space-y-1">
+                  <span className="block text-2xs font-medium text-muted">Workspace</span>
+                  <div className="flex items-center gap-1">
+                    <div className="min-w-0 flex-1">
+                      <SelectMenu
+                        aria-label="Filter by whiteboard"
+                        size="sm"
+                        className="w-full justify-between"
+                        menuWidth={244}
+                        value={whiteboardFilterId}
+                        onChange={(nextId) => {
+                          setWhiteboardFilterId(nextId);
+                          if (nextId && scope !== "all") {
+                            setScope("all");
+                          }
+                        }}
+                        options={[
+                          { value: "", label: "All workspaces" },
+                          ...(activeWorkspaceId ? [{ value: activeWorkspaceId, label: "This board" }] : []),
+                          ...workspaces
+                            .filter((ws) => ws.id !== activeWorkspaceId)
+                            .map((ws) => ({ value: ws.id, label: ws.title })),
+                        ]}
+                      />
+                    </div>
+                    {whiteboardFilterId && onOpenWorkspace && (
+                      <button
+                        type="button"
+                        title="Open workspace"
+                        aria-label="Go to Whiteboard"
+                        onClick={() => {
+                          setFilterOpen(false);
+                          onOpenWorkspace(whiteboardFilterId);
+                        }}
+                        className="grid size-7 shrink-0 place-items-center rounded-md border border-line bg-canvas text-muted hover:border-accent/50 hover:text-accent"
+                      >
+                        <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {tags.length > 0 && (
+                <div className="space-y-1.5 border-t border-line/60 pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-2xs font-medium text-muted">
+                      Tags
+                      <span className="ml-1 font-normal tabular-nums text-muted/75">
+                        ({tags.length})
+                      </span>
+                    </span>
+                    {collection.tagIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => collection.setTagIds([])}
+                        className="text-2xs font-medium text-accent hover:underline"
+                      >
+                        Clear ({collection.tagIds.length})
+                      </button>
+                    )}
+                  </div>
+
+                  {tags.length > 5 && (
+                    <SearchInput
+                      value={tagQuery}
+                      onChange={setTagQuery}
+                      onClear={() => setTagQuery("")}
+                      placeholder="Filter tags…"
+                      aria-label="Filter tags"
+                      clearable
+                    />
+                  )}
+
+                  <div
+                    className="max-h-40 space-y-0.5 overflow-y-auto pr-0.5 no-scrollbar"
+                    aria-label="Filter by tag"
+                  >
+                    {visibleFilterTags.length === 0 ? (
+                      <p className="m-0 py-3 text-center text-2xs text-muted">
+                        No tags matching “{tagQuery.trim()}”
+                      </p>
+                    ) : (
+                      <>
+                        {visibleFilterTags.map((tag) => {
+                          const active = selectedTagSet.has(tag.id);
+                          return (
+                            <button
+                              key={tag.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => {
+                                collection.toggleTagId(tag.id);
+                                onFilterByTag?.(tag.id);
+                              }}
+                              className={cn(
+                                "flex h-7 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors",
+                                active
+                                  ? "bg-tint font-medium text-accent"
+                                  : "text-ink hover:bg-tint/60",
+                              )}
+                            >
+                              <span className="truncate">#{tag.name}</span>
+                              {active && <Check size={12} className="shrink-0 text-accent" aria-hidden="true" />}
+                            </button>
+                          );
+                        })}
+                        {hiddenFilterTagCount > 0 && (
+                          <p className="m-0 px-2 pt-1 text-2xs text-muted">
+                            +{hiddenFilterTagCount} more — type to narrow
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
-          )}
+          </AnchoredPopover>
         </div>
-        {tags.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1" aria-label="Filter by tag">
-            {tags.map((tag) => {
-              const active = collection.tagIds.includes(tag.id);
-              return (
-                <button
-                  key={tag.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    collection.toggleTagId(tag.id);
-                    onFilterByTag?.(tag.id);
-                  }}
-                  className={cn(
-                    "inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium transition-colors",
-                    active
-                      ? "border-accent bg-tint text-accent"
-                      : "border-line/80 bg-canvas text-muted hover:border-accent/50 hover:text-ink",
-                  )}
-                >
-                  #{tag.name}
-                </button>
-              );
-            })}
-            {collection.tagIds.length > 0 && (
+
+        <SegmentedControl
+          aria-label="Filter library scope"
+          variant="tabs"
+          className="w-full"
+          options={scopeOptions}
+          value={scope}
+          onChange={(nextScope) => {
+            setScope(nextScope);
+            if (nextScope !== "all" && whiteboardFilterId) {
+              setWhiteboardFilterId("");
+            }
+          }}
+        />
+
+        {hasVisibleActiveChips && (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            {collection.kind !== "all" && (
               <button
                 type="button"
-                onClick={() => collection.setTagIds([])}
-                className="px-1.5 py-0.5 text-xs font-medium text-muted hover:text-ink"
+                onClick={() => collection.setKind("all")}
+                className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-tint px-2 py-0.5 text-2xs font-medium text-accent"
               >
-                Clear
+                <span>{KIND_LABELS[collection.kind]}</span>
+                <X size={10} aria-hidden="true" />
               </button>
             )}
+            {whiteboardFilterId && (
+              <button
+                type="button"
+                onClick={() => setWhiteboardFilterId("")}
+                className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-tint px-2 py-0.5 text-2xs font-medium text-accent"
+              >
+                <span className="max-w-[120px] truncate">{selectedWhiteboardTitle}</span>
+                <X size={10} aria-hidden="true" />
+              </button>
+            )}
+            {selectedTags.map((tag) => (
+              <button
+                key={tag.id}
+                type="button"
+                onClick={() => collection.toggleTagId(tag.id)}
+                className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-tint px-2 py-0.5 text-2xs font-medium text-accent"
+              >
+                <span>#{tag.name}</span>
+                <X size={10} aria-hidden="true" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-1 text-2xs font-medium text-muted hover:text-ink"
+            >
+              Clear
+            </button>
           </div>
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2 no-scrollbar">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5 no-scrollbar">
         <AsyncStateView
           status={collection.status}
           loadingFallback={(
             <div className="grid gap-1.5" role="status" aria-live="polite" aria-label="Loading cards">
+              <Skeleton className="h-14 w-full" />
               <Skeleton className="h-14 w-full" />
               <Skeleton className="h-14 w-full" />
             </div>
@@ -297,21 +521,25 @@ export function DockedCardLibraryView({
             <EmptyState
               compact
               message={
-                collection.query.trim() || scope !== "all" || collection.tagIds.length > 0
-                  ? "No matching cards."
-                  : "No cards yet. Create a card in a workspace."
+                collection.query.trim() || hasVisibleActiveChips
+                  ? "No cards match your filter."
+                  : scope === "unplaced"
+                    ? "Every card is already placed on a workspace."
+                    : scope === "related"
+                      ? "No cards on this board yet."
+                      : "No cards yet."
               }
             />
           ) : (
             <div className="space-y-2.5">
-              <div className={twoColumns ? "grid grid-cols-2 gap-2" : "grid grid-cols-1 gap-1.5"}>
+              <div className="grid grid-cols-1 gap-1.5">
                 {collection.notes.map((note) => (
                   <NoteCardPreview
                     key={note.id}
                     note={note}
-                    layout={twoColumns ? "grid" : "compact"}
+                    layout="compact"
                     selected={selectedNoteId === note.id}
-                    hidePlacementBadge={scope === "all" && !whiteboardFilterId}
+                    hidePlacementBadge
                     onSelect={(item) => onOpenInSideCards(item.id)}
                     onPlace={activeWorkspaceId ? (item) => onPlaceNote(item.id) : undefined}
                     onPointerDown={handleCardPointerDown}

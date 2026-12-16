@@ -3,7 +3,7 @@ import { useMemo, type CSSProperties } from "react";
 import { Link } from "@tanstack/react-router";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
-import { CardEntityIcon, Input, WorkspaceEntityIcon, cn } from "../../../../shared/ui";
+import { Input, WorkspaceEntityIcon, cn } from "../../../../shared/ui";
 import { MenuActionRow, MenuDivider, MenuSectionHeader } from "../../selection/ContextMenuPrimitives";
 
 type ShortcutViewport = { scrollX: number; scrollY: number; zoom: number };
@@ -94,12 +94,7 @@ export function CanvasWorkspaceShortcutLayer({
         if (detail) {
           // Default sub-board tiles are 112px tall: header plus one row of items still fits.
           const compactTile = element.height < 72;
-          const maxItems = element.height >= 260 ? 12 : element.height >= 200 ? 8 : 5;
-          const visibleSubs = detail.subWorkspaces.slice(0, maxItems);
-          const remainingSlots = Math.max(0, maxItems - visibleSubs.length);
-          const visibleNotes = detail.notes.slice(0, remainingSlots);
-          const totalItems = detail.subWorkspaces.length + detail.notes.length;
-          const overflowCount = Math.max(0, totalItems - (visibleSubs.length + visibleNotes.length));
+          const visibleSubs = detail.subWorkspaces;
           return (
             <article
               key={element.id}
@@ -190,8 +185,8 @@ export function CanvasWorkspaceShortcutLayer({
               </header>
 
               {!compactTile && (
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-2.5">
-                  {totalItems > 0 ? (
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-2.5 no-scrollbar">
+                  {visibleSubs.length > 0 ? (
                     subWhiteboardView === "preview" ? (
                       <div className="grid grid-cols-2 gap-1.5">
                         {visibleSubs.map((sub) => (
@@ -200,6 +195,7 @@ export function CanvasWorkspaceShortcutLayer({
                             to="/workspaces/$workspaceId"
                             params={{ workspaceId: sub.id }}
                             search={{ noteId: undefined }}
+                            title={sub.title}
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => event.stopPropagation()}
                             className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-md border border-line/70 bg-surface p-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
@@ -208,64 +204,29 @@ export function CanvasWorkspaceShortcutLayer({
                             <span className="truncate">{sub.title}</span>
                           </Link>
                         ))}
-                        {visibleNotes.map((note) => (
-                          <Link
-                            key={`note-${note.id}`}
-                            to="/cards/$noteId"
-                            params={{ noteId: note.id }}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onClick={(event) => event.stopPropagation()}
-                            className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-md border border-line/70 bg-surface p-1.5 text-xs font-medium text-ink/90 transition-colors hover:border-accent/50 hover:text-accent"
-                          >
-                            <CardEntityIcon size={11} className="shrink-0 text-muted" />
-                            <span className="truncate">{note.label}</span>
-                          </Link>
-                        ))}
-                        {overflowCount > 0 && (
-                          <span className="inline-flex items-center justify-center rounded-md border border-line/60 bg-surface/80 p-1.5 text-2xs font-medium tabular-nums text-muted">
-                            +{overflowCount}
-                          </span>
-                        )}
                       </div>
                     ) : (
-                      <div className="flex flex-wrap content-start gap-1">
+                      <div className="flex flex-col gap-1">
                         {visibleSubs.map((sub) => (
                           <Link
                             key={`sub-${sub.id}`}
                             to="/workspaces/$workspaceId"
                             params={{ workspaceId: sub.id }}
                             search={{ noteId: undefined }}
+                            title={sub.title}
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => event.stopPropagation()}
-                            className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
+                            className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-md border border-line/70 bg-surface px-2 py-1 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
                           >
                             <WorkspaceEntityIcon size={11} className="shrink-0 text-accent/80" />
                             <span className="truncate">{sub.title}</span>
                           </Link>
                         ))}
-                        {visibleNotes.map((note) => (
-                          <Link
-                            key={`note-${note.id}`}
-                            to="/cards/$noteId"
-                            params={{ noteId: note.id }}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onClick={(event) => event.stopPropagation()}
-                            className="pointer-events-auto inline-flex max-w-[144px] items-center gap-1 rounded-md border border-line/70 bg-surface px-1.5 py-0.5 text-xs font-medium text-ink/90 transition-colors hover:border-accent/50 hover:text-accent"
-                          >
-                            <CardEntityIcon size={11} className="shrink-0 text-muted" />
-                            <span className="truncate">{note.label}</span>
-                          </Link>
-                        ))}
-                        {overflowCount > 0 && (
-                          <span className="inline-flex items-center rounded-md border border-line/60 bg-surface/80 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
-                            +{overflowCount}
-                          </span>
-                        )}
                       </div>
                     )
                   ) : (
                     <div className="flex flex-1 items-center justify-center px-2 text-center text-xs text-muted/75">
-                      {detail.workspace.hasCanvas ? "Canvas objects" : "Empty whiteboard"}
+                      No sub-boards
                     </div>
                   )}
                 </div>

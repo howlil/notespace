@@ -188,3 +188,62 @@ func TestTagDatabaseFilterAndMultiRuleSort(t *testing.T) {
 		t.Fatalf("sorted order = [%s, %s, %s], want [c2, c1, c3]", sorted[0].ID, sorted[1].ID, sorted[2].ID)
 	}
 }
+
+func TestTagDatabaseParityMembershipAndComputedProperties(t *testing.T) {
+	if !ValidTagViewKind("gallery") || !ValidTagViewKind("list") {
+		t.Fatal("expected gallery and list to be valid tag view kinds")
+	}
+	if !ValidTagPropertyKind("rollup") || !ValidTagPropertyKind("formula") {
+		t.Fatal("expected rollup and formula to be valid tag property kinds")
+	}
+	if _, _, err := ValidateCardPropertyValue(TagProperty{Kind: "rollup"}, json.RawMessage(`"x"`)); err == nil {
+		t.Fatal("expected rollup property direct write to be rejected")
+	}
+	if _, _, err := ValidateCardPropertyValue(TagProperty{Kind: "formula"}, json.RawMessage(`123`)); err == nil {
+		t.Fatal("expected formula property direct write to be rejected")
+	}
+	if cfg, err := NormalizeJSONObject(nil); err != nil || string(cfg) != "{}" {
+		t.Fatalf("NormalizeJSONObject(nil) = %q, %v", string(cfg), err)
+	}
+	if _, err := NormalizeJSONObject(json.RawMessage(`[1,2]`)); err == nil {
+		t.Fatal("expected non-object JSON to fail NormalizeJSONObject")
+	}
+
+	cards := []NoteSummary{
+		{ID: "c1", Kind: "note", Label: "Alpha", WorkspaceIDs: []string{"ws-1"}, Tags: []Tag{{ID: "t-a", Name: "A"}, {ID: "t-b", Name: "B"}}},
+		{ID: "c2", Kind: "source", Label: "Beta", WorkspaceIDs: []string{"ws-2"}, Tags: []Tag{{ID: "t-a", Name: "A"}}},
+		{ID: "c3", Kind: "note", Label: "Gamma", WorkspaceIDs: nil, Tags: []Tag{{ID: "t-a", Name: "A"}}},
+	}
+
+	wsFilter, err := ParseTagFilterGroup(`{"conjunction":"and","rules":[{"field":"workspace_id","operator":"is","value":"ws-1"},{"field":"tag_id","operator":"is","value":"t-b"},{"field":"kind","operator":"is","value":"note"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needsWs, needsTags := TagFilterNeedsMembership(wsFilter)
+	if !needsWs || !needsTags {
+		t.Fatalf("TagFilterNeedsMembership = (%v, %v), want (true, true)", needsWs, needsTags)
+	}
+	var kept []string
+	for _, c := range cards {
+		if EvaluateTagFilter(c, nil, nil, wsFilter, nil) {
+			kept = append(kept, c.ID)
+		}
+	}
+	if len(kept) != 1 || kept[0] != "c1" {
+		t.Fatalf("membership filter matched %v, want [c1]", kept)
+	}
+
+	unplacedFilter, err := ParseTagFilterGroup(`{"conjunction":"and","rules":[{"field":"workspace_id","operator":"is_empty"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = nil
+	for _, c := range cards {
+		if EvaluateTagFilter(c, nil, nil, unplacedFilter, nil) {
+			kept = append(kept, c.ID)
+		}
+	}
+	if len(kept) != 1 || kept[0] != "c3" {
+		t.Fatalf("workspace_id is_empty matched %v, want [c3]", kept)
+	}
+}

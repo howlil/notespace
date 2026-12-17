@@ -1241,7 +1241,11 @@ export function useCanvasNotes({
         }
         const scroller = card.querySelector<HTMLElement>("[data-note-scroll]");
         if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
-          scroller.scrollTop += event.deltaY;
+          const lineScale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+          const zoomScale = rect.height > 0 && card.offsetHeight > 0
+            ? Math.max(0.25, Math.min(4, rect.height / card.offsetHeight))
+            : 1;
+          scroller.scrollTop += (event.deltaY * lineScale) / zoomScale;
           event.preventDefault();
           event.stopPropagation();
           event.stopImmediatePropagation();

@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   extractAnnotationFromHighlightSummary,
+  formatHighlightsAsRecallToggles,
   formatHighlightsForNotes,
   updateHighlightNoteAnnotation,
 } from "./highlight-annotation.ts";
+import { markdownToNoteDocument } from "./note-markdown-codec.ts";
 
 describe("extractAnnotationFromHighlightSummary", () => {
   it("returns undefined for blank or quote-only excerpts", () => {
@@ -194,5 +196,161 @@ describe("formatHighlightsForNotes", () => {
       md,
       "## Highlights from Source\n\n> Standalone quote\n\nSource: [Source · p. 3](/cards/card-3)\n",
     );
+  });
+});
+
+describe("formatHighlightsAsRecallToggles", () => {
+  it("returns empty string when there are no meaningful highlights", () => {
+    assert.equal(formatHighlightsAsRecallToggles([], "Paper"), "");
+    assert.equal(formatHighlightsAsRecallToggles([{ kind: "text", quote: "  ", annotation: "\n" }], "Paper"), "");
+  });
+
+  it("uses annotation first line as cue, study meaning + 6-word hint when unannotated, and orders by page", () => {
+    const md = formatHighlightsAsRecallToggles(
+      [
+        {
+          id: "hl-area",
+          kind: "area",
+          page: 9,
+          cropAssetSrc: "/api/workspaces/w1/assets/fig3",
+          color: "blue",
+          sourceNoteId: "src-1",
+        },
+        {
+          id: "hl-1",
+          kind: "text",
+          page: 2,
+          quote: "Memory consolidation happens primarily during slow-wave sleep cycles in mammals.",
+          annotation: "When does memory consolidation occur?",
+          color: "yellow",
+          sourceNoteId: "src-1",
+          highlightNoteId: "card-1",
+        },
+        {
+          id: "hl-2",
+          kind: "text",
+          page: 2,
+          quote: "Scaled dot-product attention divides the dot product by the square root of dimension.",
+          color: "purple",
+          sourceNoteId: "src-1",
+        },
+        {
+          id: "hl-3",
+          kind: "text",
+          page: 5,
+          quote: "Gradient clipping prevents exploding norms.",
+          annotation: "Why clip gradients?\nCompare global norm vs value clipping.",
+          color: "red",
+          sourceNoteId: "src-1",
+        },
+      ],
+      "Deep Learning",
+    );
+
+    assert.equal(
+      md,
+      [
+        "## Study Q&A — Deep Learning",
+        [
+          "<details>",
+          "<summary>When does memory consolidation occur? (p. 2)</summary>",
+          "",
+          "> Memory consolidation happens primarily during slow-wave sleep cycles in mammals.",
+          "",
+          "Source: [Deep Learning · p. 2](/cards/src-1?page=2&highlightId=hl-1) · [Card](/cards/card-1)",
+          "",
+          "</details>",
+        ].join("\n"),
+        [
+          "<details>",
+          "<summary>Formula / Code · p. 2: Scaled dot-product attention divides the dot…</summary>",
+          "",
+          "> Scaled dot-product attention divides the dot product by the square root of dimension.",
+          "",
+          "Source: [Deep Learning · p. 2](/cards/src-1?page=2&highlightId=hl-2)",
+          "",
+          "</details>",
+        ].join("\n"),
+        [
+          "<details>",
+          "<summary>Why clip gradients? (p. 5)</summary>",
+          "",
+          "> Gradient clipping prevents exploding norms.",
+          "",
+          "Why clip gradients?\nCompare global norm vs value clipping.",
+          "",
+          "Source: [Deep Learning · p. 5](/cards/src-1?page=5&highlightId=hl-3)",
+          "",
+          "</details>",
+        ].join("\n"),
+        [
+          "<details>",
+          "<summary>Concept · p. 9: Area diagram</summary>",
+          "",
+          "![Area highlight](/api/workspaces/w1/assets/fig3)",
+          "",
+          "Source: [Deep Learning · p. 9](/cards/src-1?page=9&highlightId=hl-area)",
+          "",
+          "</details>",
+        ].join("\n"),
+      ].join("\n\n") + "\n",
+    );
+
+    const parsed = markdownToNoteDocument(md);
+    assert.equal(parsed.content[0]?.type, "heading");
+    const toggles = parsed.content.slice(1);
+    assert.equal(toggles.length, 4);
+    for (const block of toggles) {
+      assert.equal(block.type, "toggle");
+      assert.equal(block.attrs.open, false);
+    }
+  });
+
+  it("truncates long annotation cues to 100 chars and preserves full annotation in the body", () => {
+    const longPrompt =
+      "How does the encoder-decoder cross-attention mechanism align source tokens with target decoding steps across layers?";
+    assert.ok(longPrompt.length > 100);
+
+    const md = formatHighlightsAsRecallToggles(
+      [
+        {
+          kind: "text",
+          quote: "Cross-attention attends over encoder keys and values.",
+          annotation: longPrompt,
+          color: "orange",
+        },
+      ],
+      "   ",
+    );
+
+    const summaryMatch = /<summary>(.*?)<\/summary>/.exec(md);
+    assert.ok(summaryMatch);
+    assert.ok(summaryMatch[1].length <= 100);
+    assert.ok(summaryMatch[1].endsWith("…"));
+    assert.ok(md.includes("## Study Q&A — Source"));
+    assert.ok(md.includes(longPrompt));
+  });
+
+  it("handles area highlights with an annotation and short quotes without page numbers", () => {
+    const md = formatHighlightsAsRecallToggles(
+      [
+        {
+          kind: "area",
+          cropAssetSrc: "/api/workspaces/w1/assets/arch",
+          annotation: "Trace the data pipeline",
+          page: 4,
+        },
+        {
+          kind: "text",
+          quote: "Short four word quote",
+          color: "green",
+        },
+      ],
+      "Spec",
+    );
+
+    assert.ok(md.includes("<summary>Trace the data pipeline (p. 4)</summary>"));
+    assert.ok(md.includes("![Area highlight](/api/workspaces/w1/assets/arch)"));
+    assert.ok(md.includes("<summary>Example: Short four word quote</summary>"));
   });
 });

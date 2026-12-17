@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FilePlus2,
   GitBranch,
+  ListChecks,
   MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
@@ -43,6 +44,7 @@ import { NoteTranscriptPanel } from "./NoteTranscriptPanel";
 import { PdfInteractiveReader } from "./PdfInteractiveReader";
 import {
   extractAnnotationFromHighlightSummary,
+  formatHighlightsAsRecallToggles,
   formatHighlightsForNotes,
   updateHighlightNoteAnnotation,
 } from "./model/highlight-annotation";
@@ -55,6 +57,7 @@ import {
   type NormalizedRect,
   type NoteHighlight as PdfReaderHighlight,
 } from "./model/pdf-geometry";
+import { PDF_STUDY_COLOR_MEANINGS } from "./model/pdf-study-presets";
 import {
   formatTimestamp,
   parseTimestampSeconds,
@@ -120,7 +123,8 @@ type DisplayHighlight = {
   timestampSeconds?: number;
 };
 
-type CompactPdfTab = "reader" | "highlights";
+type CompactPdfTab = "reader" | "highlights" | "notes";
+type SplitPdfTab = "highlights" | "notes";
 type HighlightGroupMode = "page" | "color";
 
 const PDF_SPLIT_WIDTH_STORAGE_KEY = "notespace-pdf-split-width";
@@ -180,6 +184,7 @@ const INTERACTIVE_HIGHLIGHT_TARGET = "button, input, textarea, a, [role='menu'],
 
 type HighlightListItemProps = {
   highlight: DisplayHighlight;
+  itemRef?: (el: HTMLDivElement | null) => void;
   compact: boolean;
   isSplit: boolean;
   canLocate: boolean;
@@ -201,6 +206,7 @@ type HighlightListItemProps = {
   onPlaceCard?: (noteId: string) => void;
   onOpenCard: (noteId: string) => void;
   onInsertToNotes?: (highlight: DisplayHighlight) => void;
+  onInsertRecallToggle?: (highlight: DisplayHighlight) => void;
   onDeleteHighlight: (highlightId: string) => Promise<void>;
   onCardPointerDown?: (
     event: ReactPointerEvent<HTMLElement>,
@@ -213,6 +219,7 @@ type HighlightListItemProps = {
 
 function HighlightListItem({
   highlight,
+  itemRef,
   compact,
   isSplit,
   canLocate,
@@ -234,17 +241,23 @@ function HighlightListItem({
   onPlaceCard,
   onOpenCard,
   onInsertToNotes,
+  onInsertRecallToggle,
   onDeleteHighlight,
   onCardPointerDown,
 }: HighlightListItemProps) {
   const menuAnchorRef = useRef<HTMLButtonElement>(null);
   const annotationTextareaRef = useRef<HTMLTextAreaElement>(null);
   const didDragRef = useRef(false);
+  const [expandedQuote, setExpandedQuote] = useState(false);
   const locationBadge = highlight.page !== undefined
     ? `Page ${highlight.page}`
     : highlight.timestampSeconds !== undefined
       ? formatTimestamp(highlight.timestampSeconds)
       : null;
+  const swatch = highlight.color ? PDF_HIGHLIGHT_SWATCHES[highlight.color] : null;
+  const studyMeaning = highlight.color ? PDF_STUDY_COLOR_MEANINGS[highlight.color] : null;
+  const metaLabel = [locationBadge, studyMeaning].filter(Boolean).join(" · ");
+  const isLongQuote = !highlight.cropAssetSrc && highlight.label.length > 180;
 
   const trimmedInitialAnnotation = (highlight.annotation ?? "").trim();
   const isAnnotationUnchanged = editingAnnotationDraft.trim() === trimmedInitialAnnotation;
@@ -257,10 +270,14 @@ function HighlightListItem({
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [editingAnnotationDraft, isEditingNote]);
 
-  const menuHeight = 40 + (onInsertToNotes ? 34 : 0) + (highlight.highlightId ? 38 : 0);
+  const menuHeight = 40
+    + (onInsertToNotes ? 34 : 0)
+    + (onInsertRecallToggle ? 34 : 0)
+    + (highlight.highlightId ? 38 : 0);
 
   return (
     <div
+      ref={itemRef}
       tabIndex={canLocate ? 0 : undefined}
       data-highlight-card-tone={highlight.color}
       onPointerDown={(event) => {
@@ -319,17 +336,43 @@ function HighlightListItem({
             className="max-h-32 rounded-md border border-line/70 object-contain"
           />
         ) : (
-          <p className="m-0 line-clamp-4 text-nav leading-relaxed font-normal text-ink">
-            {highlight.label}
-          </p>
+          <>
+            <p
+              className={cn(
+                "m-0 text-nav leading-relaxed font-normal text-ink",
+                !expandedQuote && "line-clamp-4",
+              )}
+            >
+              {highlight.label}
+            </p>
+            {isLongQuote && (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setExpandedQuote((prev) => !prev);
+                }}
+                className="mt-1 inline-block text-2xs font-medium text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                {expandedQuote ? "Show less" : "Show more"}
+              </button>
+            )}
+          </>
         )}
       </div>
 
       <div className="mt-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          {locationBadge && (
-            <span className="text-2xs font-medium tabular-nums text-muted">
-              {locationBadge}
+          {swatch && (
+            <span
+              className="size-2 shrink-0 rounded-full border"
+              style={{ backgroundColor: swatch.swatch, borderColor: swatch.border }}
+              aria-hidden="true"
+            />
+          )}
+          {metaLabel && (
+            <span className="truncate text-2xs font-medium tabular-nums text-muted">
+              {metaLabel}
             </span>
           )}
         </div>
@@ -378,7 +421,7 @@ function HighlightListItem({
             open={menuOpen}
             anchorRef={menuAnchorRef}
             onClose={onCloseMenu}
-            width={176}
+            width={184}
             height={menuHeight}
             horizontalAlignment="end"
             role="menu"
@@ -401,6 +444,16 @@ function HighlightListItem({
                   onClick={() => {
                     onCloseMenu();
                     onInsertToNotes(highlight);
+                  }}
+                />
+              )}
+              {onInsertRecallToggle && (
+                <MenuItem
+                  icon={<ListChecks size={13} aria-hidden="true" />}
+                  label="Study Q&A toggle"
+                  onClick={() => {
+                    onCloseMenu();
+                    onInsertRecallToggle(highlight);
                   }}
                 />
               )}
@@ -535,6 +588,7 @@ export function NoteSourcePanel({
   layout = "stacked",
   headerLeftSlot,
   headerRightSlot,
+  notesSlot,
   highlights,
   onHighlightCreated,
   onHighlightDeleted,
@@ -563,9 +617,11 @@ export function NoteSourcePanel({
   const [groupMode, setGroupMode] = useState<HighlightGroupMode>("page");
   const [mediaTab, setMediaTab] = useState<"highlights" | "transcript">("highlights");
   const [rightPaneCollapsed, setRightPaneCollapsed] = useState<boolean>(false);
+  const [splitTab, setSplitTab] = useState<SplitPdfTab>("highlights");
   const [splitWidth, setSplitWidth] = useState<number>(readSavedPdfSplitWidth);
   const [resizingSplitWidth, setResizingSplitWidth] = useState<number | null>(null);
   const [compactTab, setCompactTab] = useState<CompactPdfTab>("reader");
+  const highlightItemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null);
   const [editingAnnotationDraft, setEditingAnnotationDraft] = useState<string>("");
@@ -609,6 +665,7 @@ export function NoteSourcePanel({
   useEffect(() => {
     setColorFilter(null);
     setGroupMode("page");
+    setSplitTab("highlights");
     setEditingHighlightId(null);
     setEditingAnnotationDraft("");
     setOpenMenuKey(null);
@@ -1163,6 +1220,16 @@ export function NoteSourcePanel({
     }
   }, [compact, isPdf, seekMediaTo]);
 
+  const revealPdfNotesTab = useCallback(() => {
+    if (!isPdf || !notesSlot) return;
+    if (layout === "split") {
+      setRightPaneCollapsed(false);
+      setSplitTab("notes");
+    } else if (compact) {
+      setCompactTab("notes");
+    }
+  }, [compact, isPdf, layout, notesSlot]);
+
   const handleInsertHighlightsToNotes = useCallback((items: readonly DisplayHighlight[]) => {
     if (!onInsertHighlightsToNotes || items.length === 0) return;
     const markdown = formatHighlightsForNotes(
@@ -1181,7 +1248,29 @@ export function NoteSourcePanel({
     );
     if (!markdown.trim()) return;
     onInsertHighlightsToNotes(markdown);
-  }, [onInsertHighlightsToNotes, sourceNoteId, sourceTitle]);
+    revealPdfNotesTab();
+  }, [onInsertHighlightsToNotes, revealPdfNotesTab, sourceNoteId, sourceTitle]);
+
+  const handleInsertRecallToggles = useCallback((items: readonly DisplayHighlight[]) => {
+    if (!onInsertHighlightsToNotes || items.length === 0) return;
+    const markdown = formatHighlightsAsRecallToggles(
+      items.map((item) => ({
+        id: item.highlightId,
+        kind: item.kind,
+        quote: item.kind === "area" ? undefined : item.label,
+        annotation: item.annotation,
+        page: item.page,
+        cropAssetSrc: item.cropAssetSrc,
+        highlightNoteId: item.noteId,
+        sourceNoteId,
+        color: item.color,
+      })),
+      sourceTitle,
+    );
+    if (!markdown.trim()) return;
+    onInsertHighlightsToNotes(markdown);
+    revealPdfNotesTab();
+  }, [onInsertHighlightsToNotes, revealPdfNotesTab, sourceNoteId, sourceTitle]);
 
   const handleCreateMindmap = useCallback(() => {
     if (!onCreateMindmapFromHighlights || filteredHighlights.length === 0) return;
@@ -1364,11 +1453,27 @@ export function NoteSourcePanel({
 
   const basePdfSrc = media.src.split("#")[0];
   const effectiveLocateToken = (locateToken ?? 0) + internalLocateToken;
-  const effectiveInsertHighlightsToNotes = isPdf ? undefined : onInsertHighlightsToNotes;
-  const effectiveCompactTab: CompactPdfTab = compactTab;
+  const effectiveInsertHighlightsToNotes = onInsertHighlightsToNotes;
+  const effectiveSplitTab: SplitPdfTab = splitTab === "notes" && notesSlot ? "notes" : "highlights";
+  const effectiveCompactTab: CompactPdfTab = compactTab === "notes" && !notesSlot ? "reader" : compactTab;
   const placeHighlightAction = onPlaceNote
     ? (noteId: string) => onPlaceNote(noteId)
     : onPlaceOnWorkspace;
+
+  const isHighlightsListVisible = isPdf
+    ? layout === "split"
+      ? !rightPaneCollapsed && effectiveSplitTab === "highlights"
+      : compact
+        ? effectiveCompactTab === "highlights"
+        : true
+    : mediaTab === "highlights";
+
+  useEffect(() => {
+    if (!locatedHighlightId || !isHighlightsListVisible) return;
+    const el = highlightItemRefs.current.get(locatedHighlightId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [isHighlightsListVisible, locatedHighlightId]);
 
   const renderPdfReader = () => (
     <PdfInteractiveReader
@@ -1389,6 +1494,9 @@ export function NoteSourcePanel({
       onCreateAreaHighlight={handleCreateAreaHighlight}
       onSelectHighlight={(highlight) => setLocatedHighlightId(highlight.id)}
       onUpdateHighlightColor={handleUpdateHighlightColor}
+      onUpdateHighlightAnnotation={(highlightId, nextAnnotation) =>
+        handleUpdateHighlightNote({ id: highlightId }, nextAnnotation)
+      }
       onDeleteHighlight={handleDeleteHighlight}
       onOpenHighlightCard={onOpenCard}
       onPlaceHighlightOnCanvas={onPlaceNote ? (noteId) => onPlaceNote(noteId) : undefined}
@@ -1421,15 +1529,16 @@ export function NoteSourcePanel({
           </button>
           {presentTones.map((tone) => {
             const swatch = PDF_HIGHLIGHT_SWATCHES[tone];
+            const meaning = PDF_STUDY_COLOR_MEANINGS[tone];
             const count = colorCounts[tone];
             const isActive = effectiveColorFilter === tone;
             return (
               <button
                 key={tone}
                 type="button"
-                aria-label={`Filter by ${swatch.label} (${count})`}
+                aria-label={`Filter by ${swatch.label} · ${meaning} (${count})`}
                 aria-pressed={isActive}
-                title={`${swatch.label} (${count})`}
+                title={`${swatch.label} · ${meaning} (${count})`}
                 onClick={() => setColorFilter((prev) => (prev === tone ? null : tone))}
                 className={cn(
                   "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-xs font-medium tabular-nums transition-colors",
@@ -1500,12 +1609,20 @@ export function NoteSourcePanel({
       <HighlightListItem
         key={highlight.key}
         highlight={highlight}
+        itemRef={(el) => {
+          const refKey = highlight.highlightId ?? highlight.key;
+          if (el) {
+            highlightItemRefs.current.set(refKey, el);
+          } else {
+            highlightItemRefs.current.delete(refKey);
+          }
+        }}
         compact={compact}
         isSplit={layout === "split"}
         canLocate={canLocate}
         isLocated={isLocated}
-        allowNotes={!isPdf}
-        isEditingNote={!isPdf && isEditingNote}
+        allowNotes={true}
+        isEditingNote={isEditingNote}
         editingAnnotationDraft={editingAnnotationDraft}
         isSavingNote={isSavingNote}
         isDeleting={isDeleting}
@@ -1515,22 +1632,23 @@ export function NoteSourcePanel({
         onCloseMenu={() => setOpenMenuKey((prev) => (prev === highlight.key ? null : prev))}
         onLocate={handleLocateHighlight}
         onStartEditNote={(target) => {
-          if (isPdf || !target.highlightId) return;
+          if (!target.highlightId) return;
           setEditingHighlightId(target.highlightId);
           setEditingAnnotationDraft(target.annotation ?? "");
         }}
         onChangeAnnotationDraft={setEditingAnnotationDraft}
         onCancelEditNote={() => setEditingHighlightId(null)}
         onSaveEditNote={(target) => {
-          if (isPdf || !target.highlightId) return;
+          if (!target.highlightId) return;
           void handleUpdateHighlightNote(
             { id: target.highlightId, highlightNoteId: target.noteId },
             editingAnnotationDraft,
           ).then(() => setEditingHighlightId(null)).catch(() => undefined);
         }}
-        onPlaceCard={isPdf ? undefined : placeHighlightAction}
+        onPlaceCard={placeHighlightAction}
         onOpenCard={onOpenCard}
         onInsertToNotes={effectiveInsertHighlightsToNotes ? (target) => handleInsertHighlightsToNotes([target]) : undefined}
+        onInsertRecallToggle={effectiveInsertHighlightsToNotes ? (target) => handleInsertRecallToggles([target]) : undefined}
         onDeleteHighlight={handleDeleteHighlight}
         onCardPointerDown={onPlaceNote ? handleCardPointerDown : undefined}
       />
@@ -1543,19 +1661,32 @@ export function NoteSourcePanel({
   const renderHighlightsActions = () => {
     if (!hasBulkActions) return null;
     return (
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1.5">
         {effectiveInsertHighlightsToNotes && (
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            aria-label="Insert all into Notes"
-            title="Insert all visible highlights into Notes"
-            onClick={() => handleInsertHighlightsToNotes(filteredHighlights)}
-          >
-            <FilePlus2 className="size-3" aria-hidden="true" />
-            <span>Insert all into Notes</span>
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              aria-label="Insert all into Notes"
+              title="Insert all visible highlights into Notes"
+              onClick={() => handleInsertHighlightsToNotes(filteredHighlights)}
+            >
+              <FilePlus2 className="size-3" aria-hidden="true" />
+              <span>{isPdf ? "To Notes" : "Insert all into Notes"}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              aria-label="Insert Study Q&A toggles"
+              title="Generate active-recall Q&A toggles from visible highlights"
+              onClick={() => handleInsertRecallToggles(filteredHighlights)}
+            >
+              <ListChecks className="size-3" aria-hidden="true" />
+              <span>Study Q&A</span>
+            </Button>
+          </>
         )}
         {onCreateMindmapFromHighlights && (
           <Button
@@ -1567,7 +1698,7 @@ export function NoteSourcePanel({
             onClick={handleCreateMindmap}
           >
             <GitBranch className="size-3" aria-hidden="true" />
-            <span>To Mindmap</span>
+            <span>{isPdf ? "Mindmap" : "To Mindmap"}</span>
           </Button>
         )}
       </div>
@@ -1585,7 +1716,7 @@ export function NoteSourcePanel({
         </div>
       ) : (
         !options?.hideBulkActions && hasBulkActions && (
-          <div className="flex flex-wrap items-center justify-end gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
             {renderHighlightsActions()}
           </div>
         )
@@ -1616,8 +1747,10 @@ export function NoteSourcePanel({
         <div className="space-y-4">
           {colorGroupedHighlights.map((group) => {
             const swatch = group.tone ? PDF_HIGHLIGHT_SWATCHES[group.tone] : null;
+            const meaning = group.tone ? PDF_STUDY_COLOR_MEANINGS[group.tone] : null;
+            const headingLabel = meaning ? `${group.label} · ${meaning}` : group.label;
             return (
-              <section key={group.key} className="space-y-2" aria-label={`${group.label} highlights`}>
+              <section key={group.key} className="space-y-2" aria-label={`${headingLabel} highlights`}>
                 <div className="flex items-center gap-1.5 px-0.5 text-2xs font-medium text-muted">
                   {swatch && (
                     <span
@@ -1626,7 +1759,7 @@ export function NoteSourcePanel({
                       aria-hidden="true"
                     />
                   )}
-                  <span>{group.label}</span>
+                  <span>{headingLabel}</span>
                   <span className="tabular-nums opacity-70">{group.items.length}</span>
                 </div>
                 <div className="space-y-2">
@@ -1699,28 +1832,57 @@ export function NoteSourcePanel({
             )}
             <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
               <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line/70 px-3">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="text-xs font-semibold text-ink">Highlights</span>
-                  {displayHighlights.length > 0 && (
-                    <span className="rounded-full bg-canvas px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
-                      {displayHighlights.length}
-                    </span>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  {filteredHighlights.length > 0 && onCreateMindmapFromHighlights && (
-                    <Button
+                {notesSlot ? (
+                  <div
+                    role="tablist"
+                    aria-label="PDF side panel views"
+                    className="inline-flex shrink-0 items-center rounded-md border border-line/70 bg-canvas p-0.5"
+                  >
+                    <button
                       type="button"
-                      variant="ghost"
-                      size="xs"
-                      aria-label="Create Mindmap from highlights"
-                      title="Create a Mindmap on the active Whiteboard from these highlights"
-                      onClick={handleCreateMindmap}
+                      role="tab"
+                      aria-selected={effectiveSplitTab === "highlights"}
+                      onClick={() => setSplitTab("highlights")}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                        effectiveSplitTab === "highlights"
+                          ? "bg-surface text-ink"
+                          : "text-muted hover:text-ink",
+                      )}
                     >
-                      <GitBranch className="size-3" aria-hidden="true" />
-                      <span>Mindmap</span>
-                    </Button>
-                  )}
+                      <span>Highlights</span>
+                      {displayHighlights.length > 0 && (
+                        <span className="text-2xs tabular-nums text-muted">
+                          {displayHighlights.length}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={effectiveSplitTab === "notes"}
+                      onClick={() => setSplitTab("notes")}
+                      className={cn(
+                        "rounded-sm px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                        effectiveSplitTab === "notes"
+                          ? "bg-surface text-ink"
+                          : "text-muted hover:text-ink",
+                      )}
+                    >
+                      Notes
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="text-xs font-semibold text-ink">Highlights</span>
+                    {displayHighlights.length > 0 && (
+                      <span className="rounded-full bg-canvas px-1.5 py-0.5 text-2xs font-medium tabular-nums text-muted">
+                        {displayHighlights.length}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="flex shrink-0 items-center gap-1">
                   <IconButton
                     type="button"
                     variant="ghost"
@@ -1734,9 +1896,15 @@ export function NoteSourcePanel({
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar">
-                {renderHighlightsList(false, { hideBulkActions: true })}
-              </div>
+              {effectiveSplitTab === "notes" && notesSlot ? (
+                <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 no-scrollbar">
+                  {notesSlot}
+                </div>
+              ) : (
+                <div className="min-h-0 flex-1 overflow-y-auto p-3 no-scrollbar">
+                  {renderHighlightsList(false)}
+                </div>
+              )}
             </div>
           </aside>
         )}
@@ -1791,23 +1959,26 @@ export function NoteSourcePanel({
                   </span>
                 )}
               </button>
+              {notesSlot && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveCompactTab === "notes"}
+                  onClick={() => setCompactTab("notes")}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                    effectiveCompactTab === "notes"
+                      ? "bg-surface text-ink"
+                      : "text-muted hover:text-ink",
+                  )}
+                >
+                  Notes
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            {effectiveCompactTab === "highlights" && filteredHighlights.length > 0 && onCreateMindmapFromHighlights && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-label="Create Mindmap from highlights"
-                title="Create a Mindmap on the active Whiteboard from these highlights"
-                onClick={handleCreateMindmap}
-              >
-                <GitBranch className="size-3" aria-hidden="true" />
-                <span>Mindmap</span>
-              </Button>
-            )}
             {headerRightSlot}
           </div>
         </div>
@@ -1827,7 +1998,13 @@ export function NoteSourcePanel({
 
         {effectiveCompactTab === "highlights" && (
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 no-scrollbar">
-            {renderHighlightsList(false, { hideBulkActions: true })}
+            {renderHighlightsList(false)}
+          </div>
+        )}
+
+        {effectiveCompactTab === "notes" && notesSlot && (
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 no-scrollbar">
+            {notesSlot}
           </div>
         )}
 

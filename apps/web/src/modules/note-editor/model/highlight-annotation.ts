@@ -1,4 +1,5 @@
 import type { NoteHighlightTone } from "../../../entities/note";
+import { PDF_STUDY_COLOR_MEANINGS } from "./pdf-study-presets.ts";
 
 /**
  * Pure, browser-free helpers for reading and rewriting the user annotation
@@ -234,17 +235,16 @@ function blockquote(text: string): string {
     .join("\n");
 }
 
-/**
- * Formats a list of highlights into a clean Markdown summary (one block per
- * highlight, ordered by page then input order) suitable for 1-click
- * "Insert highlights into Notes".
- */
-export function formatHighlightsForNotes(
+function extractPositivePage(page: number | undefined): number | undefined {
+  return typeof page === "number" && Number.isFinite(page) && page > 0
+    ? Math.floor(page)
+    : undefined;
+}
+
+function orderHighlightsForNotes(
   highlights: readonly HighlightForNotes[],
-  sourceTitle: string,
-): string {
-  const title = sourceTitle.trim() || "Source";
-  const ordered = highlights
+): HighlightForNotes[] {
+  return highlights
     .map((highlight, index) => ({ highlight, index }))
     .filter(({ highlight }) => {
       const hasQuote = Boolean(highlight.quote?.trim());
@@ -263,12 +263,49 @@ export function formatHighlightsForNotes(
           : Number.POSITIVE_INFINITY;
       if (pageA !== pageB) return pageA - pageB;
       return a.index - b.index;
-    });
+    })
+    .map(({ highlight }) => highlight);
+}
 
+function formatHighlightSourceLine(
+  highlight: HighlightForNotes,
+  title: string,
+  page: number | undefined,
+): string | null {
+  const label = page !== undefined ? `${escapeLinkLabel(title)} · p. ${page}` : escapeLinkLabel(title);
+  const sourceNoteId = highlight.sourceNoteId?.trim();
+  const highlightNoteId = highlight.highlightNoteId?.trim();
+
+  if (sourceNoteId) {
+    const sourceLink = `Source: [${label}](${buildSourceHref(sourceNoteId, page, highlight.id)})`;
+    return highlightNoteId
+      ? `${sourceLink} · [Card](/cards/${encodeURIComponent(highlightNoteId)})`
+      : sourceLink;
+  }
+  if (highlightNoteId) {
+    return `Source: [${label}](/cards/${encodeURIComponent(highlightNoteId)})`;
+  }
+  if (page !== undefined) {
+    return `— p. ${page}`;
+  }
+  return null;
+}
+
+/**
+ * Formats a list of highlights into a clean Markdown summary (one block per
+ * highlight, ordered by page then input order) suitable for 1-click
+ * "Insert highlights into Notes".
+ */
+export function formatHighlightsForNotes(
+  highlights: readonly HighlightForNotes[],
+  sourceTitle: string,
+): string {
+  const title = sourceTitle.trim() || "Source";
+  const ordered = orderHighlightsForNotes(highlights);
   if (ordered.length === 0) return "";
 
   const blocks: string[] = [`## Highlights from ${title}`];
-  for (const { highlight } of ordered) {
+  for (const highlight of ordered) {
     const parts: string[] = [];
     const quote = highlight.quote?.trim();
     const cropSrc = highlight.cropAssetSrc?.trim();
@@ -283,28 +320,116 @@ export function formatHighlightsForNotes(
       parts.push(annotation);
     }
 
-    const page =
-      typeof highlight.page === "number" && Number.isFinite(highlight.page) && highlight.page > 0
-        ? Math.floor(highlight.page)
-        : undefined;
-    const label = page !== undefined ? `${escapeLinkLabel(title)} · p. ${page}` : escapeLinkLabel(title);
-    const sourceNoteId = highlight.sourceNoteId?.trim();
-    const highlightNoteId = highlight.highlightNoteId?.trim();
-
-    if (sourceNoteId) {
-      const sourceLink = `Source: [${label}](${buildSourceHref(sourceNoteId, page, highlight.id)})`;
-      if (highlightNoteId) {
-        parts.push(`${sourceLink} · [Card](/cards/${encodeURIComponent(highlightNoteId)})`);
-      } else {
-        parts.push(sourceLink);
-      }
-    } else if (highlightNoteId) {
-      parts.push(`Source: [${label}](/cards/${encodeURIComponent(highlightNoteId)})`);
-    } else if (page !== undefined) {
-      parts.push(`— p. ${page}`);
+    const page = extractPositivePage(highlight.page);
+    const sourceLine = formatHighlightSourceLine(highlight, title, page);
+    if (sourceLine) {
+      parts.push(sourceLine);
     }
 
     blocks.push(parts.join("\n\n"));
+  }
+
+  return `${blocks.join("\n\n")}\n`;
+}
+
+const MAX_RECALL_ANNOTATION_SUMMARY_LEN = 100;
+const MAX_RECALL_QUOTE_CUE_LEN = 80;
+const RECALL_QUOTE_CUE_WORDS = 6;
+
+function sanitizeSummaryText(value: string): string {
+  return normalizeWhitespace(value).replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function buildShortQuoteCue(quote: string): string {
+  const normalized = normalizeWhitespace(quote);
+  if (!normalized) return "Highlight";
+  const words = normalized.split(" ");
+  const cue = words.length > RECALL_QUOTE_CUE_WORDS
+    ? `${words.slice(0, RECALL_QUOTE_CUE_WORDS).join(" ")}…`
+    : normalized;
+  if (cue.length <= MAX_RECALL_QUOTE_CUE_LEN) return cue;
+  return `${cue.slice(0, MAX_RECALL_QUOTE_CUE_LEN - 1).trimEnd()}…`;
+}
+
+function buildRecallSummary(
+  highlight: HighlightForNotes,
+  annotation: string,
+  page: number | undefined,
+): { summary: string; truncatedFromAnnotation: boolean } {
+  if (annotation) {
+    const firstNonEmptyLine = annotation
+      .split("\n")
+      .find((line) => line.trim().length > 0)
+      ?.trim() ?? "";
+    const normalizedCue = normalizeWhitespace(firstNonEmptyLine);
+    const truncatedFromAnnotation = normalizedCue.length > MAX_RECALL_ANNOTATION_SUMMARY_LEN;
+    const cueText = truncatedFromAnnotation
+      ? `${normalizedCue.slice(0, MAX_RECALL_ANNOTATION_SUMMARY_LEN - 1).trimEnd()}…`
+      : normalizedCue;
+    const safeCue = sanitizeSummaryText(cueText);
+    return {
+      summary: page !== undefined ? `${safeCue} (p. ${page})` : safeCue,
+      truncatedFromAnnotation,
+    };
+  }
+
+  const meaning = (highlight.color ? PDF_STUDY_COLOR_MEANINGS[highlight.color] : undefined)
+    ?? PDF_STUDY_COLOR_MEANINGS.yellow;
+  const pageSuffix = page !== undefined ? ` · p. ${page}` : "";
+  const shortPrompt = highlight.kind === "area"
+    ? "Area diagram"
+    : buildShortQuoteCue(highlight.quote ?? "");
+  return {
+    summary: `${meaning}${pageSuffix}: ${sanitizeSummaryText(shortPrompt)}`,
+    truncatedFromAnnotation: false,
+  };
+}
+
+/**
+ * Formats a list of highlights as Notespace `<details>` active-recall toggles
+ * (ordered by page then input order) so students can test themselves using
+ * their annotation cue or a short study-color hint before revealing the full
+ * passage and deep-link back to the PDF.
+ */
+export function formatHighlightsAsRecallToggles(
+  highlights: readonly HighlightForNotes[],
+  sourceTitle: string,
+): string {
+  const title = sourceTitle.trim() || "Source";
+  const ordered = orderHighlightsForNotes(highlights);
+  if (ordered.length === 0) return "";
+
+  const blocks: string[] = [`## Study Q&A — ${title}`];
+  for (const highlight of ordered) {
+    const quote = highlight.quote?.trim();
+    const cropSrc = highlight.cropAssetSrc?.trim();
+    const annotation = highlight.annotation ? normalizeAnnotationBody(highlight.annotation) : "";
+    const page = extractPositivePage(highlight.page);
+    const { summary, truncatedFromAnnotation } = buildRecallSummary(highlight, annotation, page);
+
+    const bodyParts: string[] = [];
+    const hasAreaImage = highlight.kind === "area" && Boolean(cropSrc);
+    if (hasAreaImage && cropSrc) {
+      bodyParts.push(`![Area highlight](${cropSrc})`);
+    } else if (quote) {
+      bodyParts.push(blockquote(quote));
+    }
+
+    const hasLeadMedia = hasAreaImage || Boolean(quote);
+    if (annotation && (annotation.includes("\n") || truncatedFromAnnotation || !hasLeadMedia)) {
+      bodyParts.push(annotation);
+    }
+
+    const sourceLine = formatHighlightSourceLine(highlight, title, page);
+    if (sourceLine) {
+      bodyParts.push(sourceLine);
+    }
+
+    const bodyMd = bodyParts.join("\n\n");
+    const toggleBlock = bodyMd
+      ? `<details>\n<summary>${summary}</summary>\n\n${bodyMd}\n\n</details>`
+      : `<details>\n<summary>${summary}</summary>\n</details>`;
+    blocks.push(toggleBlock);
   }
 
   return `${blocks.join("\n\n")}\n`;

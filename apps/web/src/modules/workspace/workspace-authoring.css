@@ -394,93 +394,124 @@
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-.notespace-note-content p { margin: 0 0 .5em; }
+.notespace-note-content p { margin: 0 0 .55em; }
 .notespace-note-content h1,
 .notespace-note-content h2,
 .notespace-note-content h3 {
-  margin: .9em 0 .35em;
+  margin: 1.05em 0 .35em;
   color: var(--ink);
   font-weight: 600;
   line-height: 1.25;
 }
-.notespace-note-content h1 { font-size: 1.43em; }
-.notespace-note-content h2 { font-size: 1.22em; }
-.notespace-note-content h3 { font-size: 1.07em; }
+.notespace-note-content h1 { font-size: 1.43em; letter-spacing: -0.015em; }
+.notespace-note-content h2 { font-size: 1.22em; letter-spacing: -0.012em; }
+.notespace-note-content h3 { font-size: 1.07em; letter-spacing: -0.008em; }
 .notespace-note-content ul,
-.notespace-note-content ol { margin: 0 0 .5em; padding-left: 1.35em; }
+.notespace-note-content ol { margin: 0 0 .55em; padding-left: 1.35em; }
 .notespace-note-content ul { list-style: disc; }
 .notespace-note-content ol { list-style: decimal; }
-.notespace-note-content li { margin: .15em 0; }
+.notespace-note-content li { margin: .18em 0; }
 .notespace-note-content li > p { margin: 0; }
 .notespace-note-content ul[data-type="taskList"] { padding-left: .1em; list-style: none; }
 /* The editor's TaskItem node view omits data-type on <li>, so match by the list parent. */
-.notespace-note-content ul[data-type="taskList"] > li { display: flex; align-items: flex-start; gap: .45em; }
-.notespace-note-content ul[data-type="taskList"] > li > label { display: flex; flex: none; margin-top: .25em; }
+.notespace-note-content ul[data-type="taskList"] > li { display: flex; align-items: flex-start; gap: .55em; margin: .25em 0; }
+.notespace-note-content ul[data-type="taskList"] > li > label { display: flex; flex: none; margin-top: .22em; }
 .notespace-note-content ul[data-type="taskList"] > li > label > span:empty { display: none; }
-.notespace-note-content ul[data-type="taskList"] > li > div { flex: 1 1 auto; min-width: 0; }
-.notespace-note-content ul[data-type="taskList"] > li[data-checked="true"] > div { color: var(--muted); text-decoration: line-through; }
-.notespace-note-content input[type="checkbox"] { accent-color: var(--accent); }
+.notespace-note-content ul[data-type="taskList"] > li > div { flex: 1 1 auto; min-width: 0; transition: color 120ms ease; }
+.notespace-note-content ul[data-type="taskList"] > li[data-checked="true"] > div { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 65%, transparent); }
+.notespace-note-content input[type="checkbox"],
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1.5px solid color-mix(in srgb, var(--muted) 48%, var(--line));
+  border-radius: 4px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
+}
+.notespace-note-content input[type="checkbox"]:hover,
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"]:hover {
+  border-color: var(--accent);
+}
+.notespace-note-content input[type="checkbox"]:checked,
+.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 6.3 4.8 8.6 9.5 3.6' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 11px 11px;
+}
 .notespace-note-content blockquote {
-  margin: .5em 0;
-  border-left: 3px solid var(--line);
-  padding-left: .75em;
-  color: var(--muted);
+  margin: .65em 0;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  padding: .08em 0 .08em .85em;
+  color: color-mix(in srgb, var(--ink) 76%, var(--muted));
 }
 .notespace-note-content code {
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   border-radius: 4px;
-  background: color-mix(in srgb, var(--tint) 60%, var(--surface));
-  padding: .1em .3em;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: .88em;
+  background: color-mix(in srgb, var(--tint) 85%, var(--surface));
+  padding: .08em .34em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: .87em;
 }
-.notespace-note-content pre {
-  margin: .5em 0;
+.notespace-note-content pre:not(.notespace-code-block-pre) {
+  margin: .6em 0;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--canvas);
-  padding: .6em .75em;
-  line-height: 1.45;
+  padding: .75em .875em;
+  line-height: 1.6;
 }
-.notespace-note-content pre code { background: none; padding: 0; font-size: .86em; }
+.notespace-note-content pre code { border: 0; border-radius: 0; background: none; padding: 0; font-size: inherit; }
 .notespace-note-content a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-.notespace-note-content hr { margin: .9em 0; border: 0; border-top: 1px solid var(--line); }
-.notespace-note-content img { display: block; max-width: 100%; margin: .5em 0; border-radius: 6px; }
+.notespace-note-content hr { margin: 1.15em 0; border: 0; border-top: 1px solid var(--line); }
+.notespace-note-content img { display: block; max-width: 100%; margin: .55em 0; border-radius: 6px; }
+.notespace-note-content [data-type="imageBlock"] img { margin: 0; border-radius: 8px; }
 .notespace-note-content table { width: 100%; margin: .5em 0; border-collapse: collapse; table-layout: fixed; }
 .notespace-note-content th,
-.notespace-note-content td { border: 1px solid var(--line); padding: .3em .5em; vertical-align: top; text-align: left; }
-.notespace-note-content th { background: var(--canvas); font-weight: 600; }
+.notespace-note-content td { border: 1px solid color-mix(in srgb, var(--line) 78%, transparent); padding: .38em .6em; vertical-align: top; text-align: left; }
+.notespace-note-content th { background: var(--canvas); font-weight: 600; color: var(--ink); }
+.notespace-note-content tbody tr:hover td { background: color-mix(in srgb, var(--tint) 32%, transparent); }
 .notespace-note-content .notespace-note-math .katex-display { margin: .5em 0; }
 
 .notespace-note-callout {
-  margin: .5rem 0;
+  margin: .6rem 0;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--ink) 3%, var(--surface));
-  padding: .5rem .75rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 2.5%, var(--surface));
+  padding: .625rem .85rem;
+  color: var(--ink);
 }
 
 .notespace-note-callout p:first-child { margin-top: 0; }
 .notespace-note-callout p:last-child { margin-bottom: 0; }
 
 .notespace-note-callout-info {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5.5%, var(--surface));
 }
 
 .notespace-note-callout-tip {
-  border-color: color-mix(in srgb, var(--success) 30%, var(--line));
-  background: color-mix(in srgb, var(--success) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--success) 26%, var(--line));
+  background: color-mix(in srgb, var(--success) 6%, var(--surface));
 }
 
 .notespace-note-callout-warning {
-  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
-  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--line));
+  background: color-mix(in srgb, var(--warning) 6.5%, var(--surface));
 }
 
 .notespace-note-callout-danger {
-  border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
-  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 26%, var(--line));
+  background: color-mix(in srgb, var(--danger) 5.5%, var(--surface));
 }
 
 /*
@@ -654,6 +685,8 @@
 
 .notespace-note-content .notespace-note-toggle-content > :not([data-note-toggle-summary]) {
   margin-top: .25em;
+  padding-left: .75rem;
+  border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 
 /* Target block highlight pulse when navigating to ?noteId=...&blockId=... */
@@ -805,8 +838,13 @@
   min-height: 1.55em;
   outline: none;
   color: var(--ink);
-  caret-color: var(--ink);
+  caret-color: var(--accent);
   word-wrap: break-word;
+}
+
+.notespace-block-editor .ProseMirror ::selection {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: inherit;
 }
 
 .notespace-block-editor .ProseMirror > :first-child {
@@ -823,29 +861,38 @@
   font-size: 1.43em;
   font-weight: 600;
   line-height: 1.25;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
   color: var(--ink);
 }
 
 /* Placeholder */
 .notespace-block-editor .ProseMirror p.is-editor-empty:first-child::before,
-.notespace-block-editor .ProseMirror .is-empty::before {
+.notespace-block-editor .ProseMirror p.is-empty::before,
+.notespace-block-editor .ProseMirror h1.is-empty::before,
+.notespace-block-editor .ProseMirror h2.is-empty::before,
+.notespace-block-editor .ProseMirror h3.is-empty::before,
+.notespace-block-editor .ProseMirror h4.is-empty::before,
+.notespace-block-editor .ProseMirror h5.is-empty::before,
+.notespace-block-editor .ProseMirror h6.is-empty::before,
+.notespace-block-editor .ProseMirror [data-type="toggleSummary"].is-empty::before {
   content: attr(data-placeholder);
   float: left;
   height: 0;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 46%, transparent);
   pointer-events: none;
 }
 
 .notespace-block-editor .ProseMirror td .is-empty::before,
-.notespace-block-editor .ProseMirror th .is-empty::before {
+.notespace-block-editor .ProseMirror th .is-empty::before,
+.notespace-block-editor .ProseMirror .notespace-code-block::before,
+.notespace-block-editor .ProseMirror .notespace-code-block .is-empty::before {
   content: none;
   display: none;
 }
 
 /* Typography: paragraphs, H1-H6 hierarchy, inline marks (1:1 parity with .notespace-note-content) */
 .notespace-block-editor .ProseMirror p {
-  margin: 0 0 0.5em;
+  margin: 0 0 0.55em;
 }
 
 .notespace-block-editor .ProseMirror h1,
@@ -854,15 +901,15 @@
 .notespace-block-editor .ProseMirror h4,
 .notespace-block-editor .ProseMirror h5,
 .notespace-block-editor .ProseMirror h6 {
-  margin: 0.9em 0 0.35em;
+  margin: 1.05em 0 0.35em;
   color: var(--ink);
   font-weight: 600;
   line-height: 1.25;
 }
 
-.notespace-block-editor .ProseMirror h1 { font-size: 1.43em; }
-.notespace-block-editor .ProseMirror h2 { font-size: 1.22em; }
-.notespace-block-editor .ProseMirror h3 { font-size: 1.07em; }
+.notespace-block-editor .ProseMirror h1 { font-size: 1.43em; letter-spacing: -0.015em; }
+.notespace-block-editor .ProseMirror h2 { font-size: 1.22em; letter-spacing: -0.012em; }
+.notespace-block-editor .ProseMirror h3 { font-size: 1.07em; letter-spacing: -0.008em; }
 .notespace-block-editor .ProseMirror h4 { font-size: 1em; }
 .notespace-block-editor .ProseMirror h5 { font-size: 0.94em; }
 .notespace-block-editor .ProseMirror h6 {
@@ -895,12 +942,12 @@
 }
 
 .notespace-block-editor .ProseMirror code {
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   border-radius: 4px;
-  background: color-mix(in srgb, var(--tint) 60%, var(--surface));
-  padding: 0.1em 0.3em;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.88em;
+  background: color-mix(in srgb, var(--tint) 85%, var(--surface));
+  padding: 0.08em 0.34em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.87em;
   color: var(--ink);
 }
 
@@ -908,6 +955,7 @@
   background: none;
   padding: 0;
   border: 0;
+  border-radius: 0;
   font-size: inherit;
 }
 
@@ -983,10 +1031,10 @@
 
 /* Blockquotes, callouts, dividers */
 .notespace-block-editor .ProseMirror blockquote {
-  margin: 0.5em 0;
-  border-left: 3px solid var(--line);
-  padding: 0 0 0 0.75em;
-  color: var(--muted);
+  margin: 0.65em 0;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  padding: 0.08em 0 0.08em 0.85em;
+  color: color-mix(in srgb, var(--ink) 76%, var(--muted));
 }
 
 .notespace-block-editor .ProseMirror blockquote > :first-child { margin-top: 0; }
@@ -995,51 +1043,54 @@
 .notespace-block-editor .ProseMirror [data-type="callout"],
 .notespace-block-editor .ProseMirror .notespace-callout,
 .notespace-block-editor .ProseMirror blockquote[data-callout-tone] {
-  margin: 0.5rem 0;
+  margin: 0.6rem 0;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--ink) 3%, var(--surface));
-  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 2.5%, var(--surface));
+  padding: 0.625rem 0.85rem;
   color: var(--ink);
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .notespace-block-editor .ProseMirror [data-type="callout"] > :first-child,
 .notespace-block-editor .ProseMirror .notespace-callout > :first-child,
-.notespace-block-editor .ProseMirror blockquote[data-callout-tone] > :first-child { margin-top: 0; }
+.notespace-block-editor .ProseMirror blockquote[data-callout-tone] > :first-child,
+.notespace-block-editor .ProseMirror .notespace-callout p:first-child { margin-top: 0; }
 .notespace-block-editor .ProseMirror [data-type="callout"] > :last-child,
 .notespace-block-editor .ProseMirror .notespace-callout > :last-child,
-.notespace-block-editor .ProseMirror blockquote[data-callout-tone] > :last-child { margin-bottom: 0; }
+.notespace-block-editor .ProseMirror blockquote[data-callout-tone] > :last-child,
+.notespace-block-editor .ProseMirror .notespace-callout p:last-child { margin-bottom: 0; }
 
 .notespace-block-editor .ProseMirror [data-type="callout"][data-tone="info"],
 .notespace-block-editor .ProseMirror .notespace-callout[data-tone="info"],
 .notespace-block-editor .ProseMirror blockquote[data-callout-tone="info"] {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5.5%, var(--surface));
 }
 
 .notespace-block-editor .ProseMirror [data-type="callout"][data-tone="tip"],
 .notespace-block-editor .ProseMirror .notespace-callout[data-tone="tip"],
 .notespace-block-editor .ProseMirror blockquote[data-callout-tone="tip"] {
-  border-color: color-mix(in srgb, var(--success) 30%, var(--line));
-  background: color-mix(in srgb, var(--success) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--success) 26%, var(--line));
+  background: color-mix(in srgb, var(--success) 6%, var(--surface));
 }
 
 .notespace-block-editor .ProseMirror [data-type="callout"][data-tone="warning"],
 .notespace-block-editor .ProseMirror .notespace-callout[data-tone="warning"],
 .notespace-block-editor .ProseMirror blockquote[data-callout-tone="warning"] {
-  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
-  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--line));
+  background: color-mix(in srgb, var(--warning) 6.5%, var(--surface));
 }
 
 .notespace-block-editor .ProseMirror [data-type="callout"][data-tone="danger"],
 .notespace-block-editor .ProseMirror .notespace-callout[data-tone="danger"],
 .notespace-block-editor .ProseMirror blockquote[data-callout-tone="danger"] {
-  border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
-  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 26%, var(--line));
+  background: color-mix(in srgb, var(--danger) 5.5%, var(--surface));
 }
 
 .notespace-block-editor .ProseMirror hr {
-  margin: 0.9em 0;
+  margin: 1.15em 0;
   border: 0;
   border-top: 1px solid var(--line);
 }
@@ -1121,8 +1172,8 @@
 .notespace-block-editor .ProseMirror ul[data-type="taskList"] > li {
   display: flex;
   align-items: flex-start;
-  gap: 0.45em;
-  margin: 0.15em 0;
+  gap: 0.55em;
+  margin: 0.25em 0;
 }
 
 .notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label {
@@ -1130,21 +1181,13 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  margin-top: 0.24em;
+  margin-top: 0.22em;
   user-select: none;
   cursor: pointer;
 }
 
 .notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label > span:empty {
   display: none;
-}
-
-.notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > label input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 .notespace-block-editor .ProseMirror ul[data-type="taskList"] > li > div {
@@ -1155,6 +1198,8 @@
 .notespace-block-editor .ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div > p {
   color: var(--muted);
   text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 65%, transparent);
+  transition: color 120ms ease;
 }
 
 /* Toggle blocks & toggle headings (keep DOM mounted when collapsed) */
@@ -1236,9 +1281,11 @@
 .notespace-block-editor .ProseMirror [data-type="toggle"] > .notespace-toggle-content,
 .notespace-block-editor .ProseMirror [data-type="toggleHeading"] > [data-toggle-content],
 .notespace-block-editor .ProseMirror [data-type="toggleHeading"] > [data-type="toggleContent"],
-.notespace-block-editor .ProseMirror [data-type="toggleHeading"] > .notespace-toggle-content {
-  padding-left: 0;
+.notespace-block-editor .ProseMirror [data-type="toggleHeading"] > .notespace-toggle-content,
+.notespace-block-editor .ProseMirror .notespace-toggle-inner > [data-type="toggleContent"] {
+  padding-left: 0.75rem;
   margin-top: 0.25em;
+  border-left: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 
 .notespace-block-editor .ProseMirror [data-type="toggle"][data-open="false"] > [data-toggle-content],
@@ -1285,7 +1332,7 @@
   background: var(--accent);
 }
 
-/* Block gutter handle (-left-10, hover/focus visible without layout shift) */
+/* Block gutter handle (-left-10, glides smoothly without layout shift) */
 .notespace-block-editor .notespace-block-gutter,
 .notespace-block-editor [data-notespace-block-gutter="true"] {
   position: absolute;
@@ -1294,7 +1341,8 @@
   align-items: center;
   gap: 2px;
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease;
+  will-change: transform, opacity;
   user-select: none;
   z-index: var(--z-base);
 }
@@ -1317,10 +1365,11 @@
   width: 20px;
   height: 20px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 65%, transparent);
   padding: 0;
+  transition: background-color 100ms ease, color 100ms ease;
 }
 
 .notespace-block-editor [data-compact-gutter="true"] button {
@@ -1356,7 +1405,7 @@
 .notespace-block-editor .ProseMirror td {
   position: relative;
   min-width: 72px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
   padding: 0.375rem 0.625rem;
   vertical-align: top;
   text-align: left;
@@ -1427,23 +1476,54 @@
   cursor: col-resize;
 }
 
-/* Code blocks & lowlight (.hljs-*) readable light-palette syntax tokens */
-.notespace-block-editor .ProseMirror pre,
+/* Code blocks & lowlight (.hljs-*) readable light-palette syntax tokens (1:1 Edit & Read parity) */
+.notespace-block-editor .ProseMirror pre:not(.notespace-code-block-pre),
 .notespace-block-editor .notespace-block-code {
   margin: 0.6em 0;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--canvas);
   color: var(--ink);
-  padding: 0.65em 0.85em;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  padding: 0.75em 0.875em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.86em;
-  line-height: 1.5;
+  line-height: 1.6;
+}
+
+.notespace-code-block .notespace-code-block-pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 35%, transparent) transparent;
+}
+
+.notespace-code-block .notespace-code-block-pre::-webkit-scrollbar {
+  display: block;
+  height: 6px;
+  width: 6px;
+}
+
+.notespace-code-block .notespace-code-block-pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.notespace-code-block .notespace-code-block-pre::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+}
+
+.notespace-code-block .notespace-code-block-pre::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 52%, transparent);
 }
 
 .notespace-block-editor .ProseMirror pre code,
-.notespace-block-editor .notespace-block-code code {
+.notespace-block-editor .notespace-block-code code,
+.notespace-code-block .notespace-code-block-pre code {
   border: 0;
   border-radius: 0;
   background: none;
@@ -1465,7 +1545,9 @@
 .notespace-block-editor .hljs-meta,
 .notespace-block-editor .hljs-doctag,
 .notespace-note-content .hljs-keyword,
-.notespace-note-content .hljs-selector-tag {
+.notespace-note-content .hljs-selector-tag,
+.notespace-note-content .hljs-meta,
+.notespace-note-content .hljs-doctag {
   color: var(--note-tc-purple);
 }
 
@@ -1475,7 +1557,8 @@
 .notespace-block-editor .hljs-meta .hljs-string,
 .notespace-note-content .hljs-string,
 .notespace-note-content .hljs-regexp,
-.notespace-note-content .hljs-addition {
+.notespace-note-content .hljs-addition,
+.notespace-note-content .hljs-meta .hljs-string {
   color: var(--note-tc-green);
 }
 
@@ -1485,7 +1568,10 @@
 .notespace-block-editor .hljs-bullet,
 .notespace-block-editor .hljs-link,
 .notespace-note-content .hljs-number,
-.notespace-note-content .hljs-literal {
+.notespace-note-content .hljs-literal,
+.notespace-note-content .hljs-symbol,
+.notespace-note-content .hljs-bullet,
+.notespace-note-content .hljs-link {
   color: var(--note-tc-orange);
 }
 
@@ -1494,7 +1580,9 @@
 .notespace-block-editor .hljs-function,
 .notespace-block-editor .hljs-title.function_,
 .notespace-note-content .hljs-title,
-.notespace-note-content .hljs-function {
+.notespace-note-content .hljs-section,
+.notespace-note-content .hljs-function,
+.notespace-note-content .hljs-title.function_ {
   color: var(--note-tc-blue);
 }
 
@@ -1503,7 +1591,9 @@
 .notespace-block-editor .hljs-class,
 .notespace-block-editor .hljs-title.class_,
 .notespace-note-content .hljs-type,
-.notespace-note-content .hljs-built_in {
+.notespace-note-content .hljs-built_in,
+.notespace-note-content .hljs-class,
+.notespace-note-content .hljs-title.class_ {
   color: var(--note-tc-yellow);
 }
 
@@ -1514,7 +1604,9 @@
 .notespace-block-editor .hljs-selector-pseudo,
 .notespace-note-content .hljs-attr,
 .notespace-note-content .hljs-attribute,
-.notespace-note-content .hljs-property {
+.notespace-note-content .hljs-property,
+.notespace-note-content .hljs-selector-attr,
+.notespace-note-content .hljs-selector-pseudo {
   color: var(--accent);
 }
 
@@ -1524,6 +1616,9 @@
 .notespace-block-editor .hljs-name,
 .notespace-block-editor .hljs-tag,
 .notespace-note-content .hljs-variable,
+.notespace-note-content .hljs-template-variable,
+.notespace-note-content .hljs-params,
+.notespace-note-content .hljs-name,
 .notespace-note-content .hljs-tag {
   color: var(--note-tc-red);
 }
@@ -1534,8 +1629,10 @@
   background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 
-.notespace-block-editor .hljs-emphasis { font-style: italic; }
-.notespace-block-editor .hljs-strong { font-weight: 600; }
+.notespace-block-editor .hljs-emphasis,
+.notespace-note-content .hljs-emphasis { font-style: italic; }
+.notespace-block-editor .hljs-strong,
+.notespace-note-content .hljs-strong { font-weight: 600; }
 
 /* Math blocks & inline math — node views own their surface/border styling */
 .notespace-block-editor .ProseMirror .katex-display {
@@ -1569,7 +1666,19 @@
   border-radius: 6px;
 }
 
-.notespace-block-editor .ProseMirror [data-type="imageBlock"],
+/* ImageBlock renders its own frameless figure matching NoteReadView 1:1 (no double border or margin jump). */
+.notespace-block-editor .ProseMirror [data-type="imageBlock"] {
+  margin: 0.5rem 0;
+  border: 0;
+  background: transparent;
+}
+
+.notespace-block-editor .ProseMirror [data-type="imageBlock"] img {
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+}
+
 .notespace-block-editor .ProseMirror [data-type="mediaCard"],
 .notespace-block-editor .ProseMirror [data-type="bookmark"],
 .notespace-block-editor .ProseMirror [data-type="embed"],

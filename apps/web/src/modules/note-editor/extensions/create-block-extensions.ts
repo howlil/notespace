@@ -118,6 +118,9 @@ export function createBlockEditorExtensions(
         if (node.type.name === "toggleSummary") {
           return "Toggle";
         }
+        if (node.type.name !== "paragraph") {
+          return "";
+        }
         if (typeof pos === "number" && pos >= 0 && pos <= editor.state.doc.content.size) {
           const $pos = editor.state.doc.resolve(pos);
           for (let depth = $pos.depth; depth > 0; depth -= 1) {

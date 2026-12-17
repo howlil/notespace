@@ -985,6 +985,65 @@ export function CardDetailView({
             layout="split"
             headerLeftSlot={pdfHeaderLeftSlot}
             headerRightSlot={pdfHeaderRightSlot}
+            notesSlot={(
+              <div className="flex min-h-full flex-col">
+                <div className="mb-2.5">
+                  <TagPickerChips
+                    tags={tags}
+                    compact
+                    onAssignTag={async (tag) => {
+                      await assignNoteTag(liveNote.id, tag.id);
+                      setTags((prev) => (prev.some((t) => t.id === tag.id) ? prev : [...prev, tag]));
+                    }}
+                    onRemoveTag={async (tagId) => {
+                      await removeNoteTag(liveNote.id, tagId);
+                      setTags((prev) => prev.filter((t) => t.id !== tagId));
+                    }}
+                  />
+                </div>
+                <div
+                  ref={editorRegionRef}
+                  className="flex min-h-[240px] flex-1 flex-col text-base leading-relaxed"
+                >
+                  <input
+                    ref={titleInputRef}
+                    type="text"
+                    value={headline}
+                    aria-label="Card title"
+                    placeholder="Untitled PDF"
+                    onChange={(event) => handleHeadlineChange(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === "ArrowDown") {
+                        event.preventDefault();
+                        focusEditor();
+                      }
+                    }}
+                    className="mb-2.5 w-full border-0 bg-transparent p-0 text-title font-semibold text-ink placeholder:text-muted/45 focus:outline-none"
+                  />
+                  <BlockNoteEditor
+                    key={liveNote.id}
+                    noteId={liveNote.id}
+                    workspaceId=""
+                    document={cleanBodyDocument}
+                    minHeight={220}
+                    fillContainer
+                    compactGutter
+                    autoFocus={false}
+                    highlightBlockId={highlightBlockId}
+                    placeholder="Take study notes, paraphrase key ideas, or type / for commands…"
+                    transformExternalDocument={(doc) => stripPrimaryMediaFromDoc(splitCardDocTitleAndBody(doc).bodyDoc).notesDoc}
+                    onDocumentChange={handlePdfNotesBodyChange}
+                    readDocument={() => cleanBodyDocRef.current}
+                    onResize={() => undefined}
+                    onError={(message) => setEditorError(message)}
+                    onEscape={() => undefined}
+                    onNavigateNote={handleEditorNavigateNote}
+                    onOpenWorkspace={handleEditorOpenWorkspace}
+                  />
+                </div>
+                {renderConnectionsFooter(true)}
+              </div>
+            )}
             sourceNoteId={liveNote.id}
             sourceTitle={derivedTitle}
             media={sourceMedia}
@@ -997,6 +1056,7 @@ export function CardDetailView({
             onOpenCard={onOpenRelatedCard}
             onOpenInSideCards={onOpenInSideCards}
             onPlaceOnWorkspace={handlePlaceNoteById}
+            onInsertHighlightsToNotes={handleInsertHighlightsToNotes}
           />
         </div>
 
@@ -1120,8 +1180,8 @@ export function CardDetailView({
         >
           <div
             className={cn(
-              "mx-auto flex w-full flex-1 flex-col pt-6 pb-10 max-[600px]:px-4 max-[600px]:pt-5",
-              isFullWidth ? "max-w-none px-12" : "max-w-[740px] px-6",
+              "mx-auto flex w-full flex-1 flex-col pt-8 pb-14 max-[600px]:px-4 max-[600px]:pt-5",
+              isFullWidth ? "max-w-none px-12" : "max-w-[680px] px-6",
             )}
           >
             {isTrashed ? (
@@ -1266,7 +1326,7 @@ export function CardDetailView({
 
                 <div
                   ref={editorRegionRef}
-                  className="mt-3.5 flex min-h-[340px] flex-1 flex-col text-base leading-[1.55]"
+                  className="mt-3.5 flex min-h-[340px] flex-1 flex-col text-base leading-[1.68]"
                 >
                   {titleEyebrow}
                   <input
@@ -1282,7 +1342,7 @@ export function CardDetailView({
                         focusEditor();
                       }
                     }}
-                    className="mb-2.5 w-full border-0 bg-transparent p-0 text-[1.43em] leading-[1.25] font-semibold text-ink placeholder:text-muted/45 focus:outline-none"
+                    className="mb-3 w-full border-0 bg-transparent p-0 text-[1.6em] leading-[1.24] tracking-[-0.018em] font-semibold text-ink placeholder:text-muted/45 focus:outline-none"
                   />
                   <BlockNoteEditor
                     key={liveNote.id}

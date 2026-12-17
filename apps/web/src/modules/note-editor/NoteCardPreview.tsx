@@ -171,7 +171,7 @@ export function NoteCardPreview({
             "text-muted transition-opacity duration-100 hover:text-ink",
             actionsOpen
               ? "bg-tint/50 text-ink opacity-100"
-              : "opacity-45 group-hover:opacity-100 group-focus-within:opacity-100 hover:opacity-100",
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:opacity-100 [@media(hover:none)]:opacity-100",
           )}
           aria-label={`Card actions for ${title}`}
           aria-haspopup="menu"
@@ -327,7 +327,11 @@ export function NoteCardPreview({
           onAuxClick={handlePrimaryAuxClick}
         >
           <div className="flex items-center gap-1.5">
-            <CardEntityIcon size={13} className="shrink-0 text-muted" />
+            {note.kind && note.kind !== "note" ? (
+              <CardKindIcon kind={note.kind} size={13} className="shrink-0 text-muted" />
+            ) : (
+              <CardEntityIcon size={13} className="shrink-0 text-muted" />
+            )}
             <div className="min-w-0 flex-1 truncate text-nav font-medium leading-snug text-ink">
               {title}
             </div>
@@ -453,16 +457,16 @@ export function NoteCardPreview({
     <article
       data-note-card-id={note.id}
       className={cn(
-        "group relative flex min-h-[116px] flex-col rounded-lg border text-left transition-[border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-accent/45 hover:bg-tint/15",
+        "group relative flex min-h-[124px] flex-col rounded-lg border text-left transition-[border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-accent/50 hover:bg-tint/20",
         selected
-          ? "border-accent bg-tint/40 ring-1 ring-inset ring-accent/25"
+          ? "border-accent bg-tint/45 ring-1 ring-inset ring-accent/25"
           : "border-line/85 bg-surface",
       )}
       onPointerDown={(event) => onPointerDown?.(event, note)}
     >
       <button
         type="button"
-        className="flex w-full min-w-0 flex-1 flex-col justify-start space-y-1.5 rounded-lg px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="flex w-full min-w-0 flex-1 flex-col justify-start rounded-lg px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         aria-label={`Open ${title}`}
         onClick={handlePrimaryClick}
         onMouseDown={handlePrimaryMouseDown}
@@ -473,7 +477,7 @@ export function NoteCardPreview({
             {note.kind && note.kind !== "note" && (
               <CardKindIcon kind={note.kind} size={12} className="mt-[3px] shrink-0 text-muted" />
             )}
-            <div className="min-w-0 flex-1 line-clamp-2 break-words text-nav font-semibold leading-snug text-ink">{title}</div>
+            <div className="min-w-0 flex-1 line-clamp-2 break-words text-nav font-semibold leading-snug tracking-[-0.006em] text-ink">{title}</div>
           </div>
           {note.relatedReason && (
             <Badge variant="subtle" className="shrink-0 max-w-[110px] truncate">
@@ -482,12 +486,12 @@ export function NoteCardPreview({
           )}
         </div>
         {preview && (
-          <p className="m-0 line-clamp-3 text-xs leading-relaxed text-muted">
+          <p className="m-0 mt-1.5 line-clamp-3 text-xs leading-relaxed text-muted">
             {preview}
           </p>
         )}
         {note.tags && note.tags.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+          <div className="mt-auto flex flex-wrap items-center gap-1 pt-2.5">
             {note.tags.slice(0, 3).map((tag) => (
               <Badge key={tag.id} variant="neutral">
                 #{tag.name}

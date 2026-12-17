@@ -5,8 +5,10 @@ import { resolvePendingHighlightShortcut } from "./pdf-highlight-shortcuts.ts";
 describe("resolvePendingHighlightShortcut", () => {
   const canPlace = { canPlaceOnCanvas: true };
 
-  it("maps S and D to highlight and place", () => {
+  it("maps S, N, and D to highlight, annotate, and place", () => {
     assert.deepEqual(resolvePendingHighlightShortcut({ key: "s" }, canPlace), { type: "save", placeOnCanvas: false });
+    assert.deepEqual(resolvePendingHighlightShortcut({ key: "n" }, canPlace), { type: "annotate" });
+    assert.deepEqual(resolvePendingHighlightShortcut({ key: "N" }, { canPlaceOnCanvas: false }), { type: "annotate" });
     assert.equal(resolvePendingHighlightShortcut({ key: "A" }, canPlace), null);
     assert.deepEqual(resolvePendingHighlightShortcut({ key: "d" }, canPlace), { type: "save", placeOnCanvas: true });
   });
@@ -21,9 +23,9 @@ describe("resolvePendingHighlightShortcut", () => {
     assert.deepEqual(resolvePendingHighlightShortcut({ key: "Enter" }, canPlace), { type: "save", placeOnCanvas: false });
   });
 
-  it("never claims modified keys such as Ctrl+S or Ctrl+A", () => {
+  it("never claims modified keys such as Ctrl+S, Ctrl+N, or Ctrl+A", () => {
     for (const mod of ["ctrlKey", "metaKey", "altKey"] as const) {
-      for (const key of ["s", "a", "d", "1", "Enter"]) {
+      for (const key of ["s", "n", "N", "a", "d", "1", "Enter"]) {
         assert.equal(resolvePendingHighlightShortcut({ key, [mod]: true }, canPlace), null);
       }
     }

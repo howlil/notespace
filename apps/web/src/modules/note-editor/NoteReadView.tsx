@@ -37,6 +37,7 @@ import {
 } from "../../entities/note";
 import { createNote } from "../../platform/api/note-api";
 import { cn, type FloatingAnchorRect } from "../../shared/ui";
+import { CalloutToneIcon } from "./extensions/callout-blockquote-view";
 import { HIGHLIGHT_SWATCH_COLORS, InlineMarkPopover } from "./InlineMarkPopover";
 import { renderNoteLatex } from "./lib/note-math";
 import { findBlockById, toggleCollapseInDoc, toggleTaskInDoc } from "./model/note-doc-helpers";
@@ -914,13 +915,18 @@ function renderBlock(block: NoteBlockNode, ctx: RenderCtx, key: number): ReactNo
         return (
           <div
             key={key}
-            className={`notespace-note-callout notespace-note-callout-${tone}`}
+            className={`notespace-note-callout notespace-note-callout-${tone} flex items-start gap-2.5`}
             data-note-callout={tone}
             data-callout-tone={tone}
             data-block-id={id}
             data-note-block-id={id}
           >
-            {block.content.map((child, idx) => renderBlock(child, ctx, idx))}
+            <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+              <CalloutToneIcon tone={tone} size={15} />
+            </span>
+            <div className="min-w-0 flex-1">
+              {block.content.map((child, idx) => renderBlock(child, ctx, idx))}
+            </div>
           </div>
         );
       }

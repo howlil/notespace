@@ -2912,7 +2912,7 @@ export function BlockNoteEditor({
         }}
       />
 
-      {/* Block gutter handles (+ add block & drag handle) — zero layout shift */}
+      {/* Block gutter handles (+ add block & drag handle) — glides smoothly without layout shift */}
       {!readOnly && hoveredBlock && (
         <div
           ref={gutterRef}
@@ -2921,7 +2921,11 @@ export function BlockNoteEditor({
           data-active="true"
           data-visible="true"
           className="notespace-block-gutter -left-10"
-          style={compactGutter ? { top: hoveredBlock.top, left: "-0.875rem" } : { top: hoveredBlock.top }}
+          style={
+            compactGutter
+              ? { top: 0, left: "-0.875rem", transform: `translate3d(0, ${hoveredBlock.top}px, 0)` }
+              : { top: 0, transform: `translate3d(0, ${hoveredBlock.top}px, 0)` }
+          }
         >
           {!compactGutter && (
           <button
@@ -2935,7 +2939,7 @@ export function BlockNoteEditor({
               handleAddBlockAfter(hoveredBlock.blockId);
             }}
           >
-            <Plus size={13} aria-hidden="true" />
+            <Plus size={12} aria-hidden="true" />
           </button>
           )}
           <button
@@ -2945,7 +2949,7 @@ export function BlockNoteEditor({
             className="cursor-grab active:cursor-grabbing"
             onPointerDown={(event) => handleDragHandlePointerDown(event, hoveredBlock.blockId)}
           >
-            <GripVertical size={13} aria-hidden="true" />
+            <GripVertical size={12} aria-hidden="true" />
           </button>
         </div>
       )}

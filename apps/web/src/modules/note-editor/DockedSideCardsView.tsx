@@ -508,6 +508,23 @@ export function DockedSideCardsView({
 
           if (isPdfSource && sourceMedia) {
             const pdfTitle = noteFirstLine(entry.note.document).trim() || "Untitled PDF";
+            const sourceNotes = splitSourceCardNotesDoc(entry.note.document);
+            const handlePdfNotesChange = (doc: NoteDocument, meta?: { sourceId?: string }) => {
+              const latestDoc = store.readDocument(noteId) ?? entry.note.document;
+              const latestSplit = splitSourceCardNotesDoc(latestDoc);
+              handleDocumentChange(noteId, latestSplit.restore(doc), meta);
+            };
+            const handleInsertPdfHighlightsToNotes = (markdown: string) => {
+              const trimmedInsert = markdown.trim();
+              if (!trimmedInsert) return;
+              const latestDoc = store.readDocument(noteId) ?? entry.note.document;
+              const latestSplit = splitSourceCardNotesDoc(latestDoc);
+              const existingMd = noteDocumentToMarkdown(latestSplit.notesDoc).trimEnd();
+              const nextMd = existingMd ? `${existingMd}\n\n${trimmedInsert}` : trimmedInsert;
+              const nextNotesDoc = markdownToNoteDocument(nextMd);
+              store.queue(noteId, latestSplit.restore(nextNotesDoc));
+              showToast({ kind: "success", message: "Highlights inserted into Notes." });
+            };
             return (
               <NoteSourcePanel
                 compact
@@ -518,6 +535,37 @@ export function DockedSideCardsView({
                 initialHighlightId={cardLocate?.highlightId ?? null}
                 initialTimestamp={cardLocate?.timestampSeconds}
                 locateToken={cardLocate?.token}
+                notesSlot={(
+                  <div className="space-y-2">
+                    <BlockNoteEditor
+                      key={entry.note.id}
+                      noteId={entry.note.id}
+                      workspaceId={activeWorkspaceId ?? ""}
+                      compactGutter
+                      autoFocus={false}
+                      document={sourceNotes.notesDoc}
+                      highlightBlockId={currentActiveId === noteId ? highlightBlockId : null}
+                      placeholder="Write study notes for this PDF…"
+                      transformExternalDocument={(doc) => splitSourceCardNotesDoc(doc).notesDoc}
+                      readDocument={() => {
+                        const latestDoc = store.readDocument(noteId);
+                        return latestDoc ? splitSourceCardNotesDoc(latestDoc).notesDoc : sourceNotes.notesDoc;
+                      }}
+                      onDocumentChange={handlePdfNotesChange}
+                      onResize={() => {}}
+                      onError={(msg) => setSaveError(msg)}
+                      onEscape={() => {}}
+                      onNavigateNote={(targetId, opts) => {
+                        if (onOpenNoteInSideCards) {
+                          onOpenNoteInSideCards(targetId, opts?.blockId ? { blockId: opts.blockId } : undefined);
+                        } else {
+                          onOpenCardPage?.(targetId);
+                        }
+                      }}
+                    />
+                    {saveError && <p className="m-0 text-xs text-danger">{saveError}</p>}
+                  </div>
+                )}
                 headerRightSlot={(
                   <>
                     {onOpenCardPage && (
@@ -563,6 +611,7 @@ export function DockedSideCardsView({
                 onOpenInSideCards={onOpenNoteInSideCards}
                 onPlaceNote={onPlaceNote}
                 onPlaceOnWorkspace={onPlaceNoteElsewhere}
+                onInsertHighlightsToNotes={handleInsertPdfHighlightsToNotes}
                 onCreateMindmapFromHighlights={onCreateMindmapFromHighlights}
               />
             );

@@ -1,5 +1,7 @@
 import { Node, mergeAttributes, wrappingInputRule } from "@tiptap/core";
+import { ReactNodeViewRenderer } from "@tiptap/react";
 import type { NoteCalloutTone } from "../../../entities/note";
+import { CalloutBlockquoteNodeView } from "./callout-blockquote-view";
 
 export interface CalloutBlockquoteOptions {
   HTMLAttributes: Record<string, unknown>;
@@ -69,6 +71,10 @@ export const CalloutBlockquote = Node.create<CalloutBlockquoteOptions>({
       mergeAttributes(this.options.HTMLAttributes, HTMLAttributes),
       0,
     ];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(CalloutBlockquoteNodeView);
   },
 
   addCommands() {

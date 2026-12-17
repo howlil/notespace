@@ -16,8 +16,11 @@ import { emptyNoteDocument } from "../../entities/note";
 import { Button, Input } from "../../shared/ui";
 import { createNote, deleteNote, getNote, updateNote } from "../../platform/api/note-api";
 import { uploadNoteMediaAsset } from "../../platform/api/media-asset-api";
+import { listNoteHighlights, type NoteHighlight as ApiNoteHighlight } from "../../platform/api/note-highlight-api";
 import { fetchMediaMetadata } from "../../platform/api/note-transcript-api";
 import { AudioPlayerBar } from "./MediaPlayerControls";
+import { hydrateHighlightTones, subscribeHighlightSync } from "./highlight-sync";
+import { extractAnnotationFromHighlightSummary } from "./model/highlight-annotation";
 import { markdownToNoteDocument, noteDocumentToMarkdown } from "./model/note-markdown-codec";
 import {
   formatSourceMediaMarkdown,
@@ -25,6 +28,7 @@ import {
   withMediaWidth,
   type NoteMediaItem,
 } from "./model/note-media";
+import { PDF_HIGHLIGHT_SWATCHES } from "./model/pdf-geometry";
 import { useNoteSurfaceActions } from "./note-surface-actions";
 import { useSharedNoteStore } from "./use-note-store";
 
@@ -145,6 +149,7 @@ function PdfContinuousPage({
   scrollRoot,
   defaultAspectRatio,
   eager,
+  highlights,
   onVisible,
   onAspectRatio,
 }: {
@@ -153,6 +158,7 @@ function PdfContinuousPage({
   scrollRoot: HTMLDivElement | null;
   defaultAspectRatio: number;
   eager: boolean;
+  highlights?: readonly ApiNoteHighlight[];
   onVisible: (pageNumber: number, ratio: number) => void;
   onAspectRatio?: (ratio: number) => void;
 }) {
@@ -262,6 +268,38 @@ function PdfContinuousPage({
           style={{ opacity: rendered ? 1 : 0 }}
         />
       ) : null}
+      {rendered && highlights && highlights.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 mix-blend-multiply">
+          {highlights.map((highlight) => {
+            const swatch = PDF_HIGHLIGHT_SWATCHES[highlight.color] ?? PDF_HIGHLIGHT_SWATCHES.yellow;
+            const isArea = highlight.kind === "area";
+            const rects = isArea ? highlight.rects.slice(0, 1) : highlight.rects;
+            const hasAnnotation = Boolean(extractAnnotationFromHighlightSummary(highlight));
+            return rects.map((rect, idx) => (
+              <div
+                key={`${highlight.id}-${idx}`}
+                className="absolute rounded-xs"
+                style={{
+                  left: `${rect.x * 100}%`,
+                  top: `${rect.y * 100}%`,
+                  width: `${rect.width * 100}%`,
+                  height: `${rect.height * 100}%`,
+                  backgroundColor: swatch.fill,
+                  boxShadow: isArea ? `inset 0 0 0 1.5px ${swatch.border}` : undefined,
+                }}
+              >
+                {hasAnnotation && idx === rects.length - 1 && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-1 -right-1 size-2 rounded-full border border-surface"
+                    style={{ backgroundColor: swatch.swatch }}
+                  />
+                )}
+              </div>
+            ));
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -271,6 +309,8 @@ export function PdfCleanPreview({
   baseSrc,
   pdfSrc,
   initialPage,
+  sourceNoteId,
+  onPageChange,
   fullBleed = false,
   maxHeight,
 }: {
@@ -278,6 +318,8 @@ export function PdfCleanPreview({
   baseSrc: string;
   pdfSrc: string;
   initialPage: number;
+  sourceNoteId?: string;
+  onPageChange?: (page: number) => void;
   fullBleed?: boolean;
   maxHeight?: number;
 }) {
@@ -289,8 +331,18 @@ export function PdfCleanPreview({
   const [defaultAspectRatio, setDefaultAspectRatio] = useState(() => pdfAspectRatioCache.get(baseSrc) ?? 1.414);
   const [activePage, setActivePage] = useState(() => Math.max(1, initialPage));
   const [scrolling, setScrolling] = useState(false);
+  const [highlights, setHighlights] = useState<ApiNoteHighlight[]>([]);
   const visibleRatiosRef = useRef<Map<number, number>>(new Map());
   const scrollTimerRef = useRef<number | null>(null);
+  const initialPageRef = useRef(Math.max(1, initialPage));
+  const latestInitialPageRef = useRef(Math.max(1, initialPage));
+  const scrolledInitialRef = useRef(false);
+  const onPageChangeRef = useRef(onPageChange);
+  const lastReportedPageRef = useRef(Math.max(1, initialPage));
+  const refreshHighlightsInFlightRef = useRef(false);
+
+  latestInitialPageRef.current = Math.max(1, initialPage);
+  onPageChangeRef.current = onPageChange;
 
   const assignScrollRef = useCallback((el: HTMLDivElement | null) => {
     scrollRef.current = el;
@@ -299,6 +351,8 @@ export function PdfCleanPreview({
 
   useEffect(() => {
     let cancelled = false;
+    initialPageRef.current = latestInitialPageRef.current;
+    scrolledInitialRef.current = false;
     setStatus("loading");
     setPdfDoc(null);
     setNumPages(0);
@@ -307,9 +361,11 @@ export function PdfCleanPreview({
     void loadCachedPdfDocument(baseSrc)
       .then((doc) => {
         if (cancelled) return;
+        const clampedInitial = Math.min(Math.max(1, initialPageRef.current), Math.max(1, doc.numPages));
         setPdfDoc(doc);
         setNumPages(doc.numPages);
-        setActivePage(Math.min(Math.max(1, initialPage), Math.max(1, doc.numPages)));
+        setActivePage(clampedInitial);
+        lastReportedPageRef.current = clampedInitial;
         setStatus("ready");
       })
       .catch(() => {
@@ -319,15 +375,73 @@ export function PdfCleanPreview({
     return () => {
       cancelled = true;
     };
-  }, [baseSrc, initialPage]);
+  }, [baseSrc]);
 
   useEffect(() => {
-    if (status !== "ready" || initialPage <= 1 || !scrollRef.current) return;
-    const target = scrollRef.current.querySelector<HTMLElement>(`[data-pdf-page="${initialPage}"]`);
+    if (!sourceNoteId) {
+      setHighlights([]);
+      return undefined;
+    }
+    let active = true;
+    const loadHighlights = () => {
+      if (refreshHighlightsInFlightRef.current) return;
+      refreshHighlightsInFlightRef.current = true;
+      void listNoteHighlights(sourceNoteId)
+        .then((items) => {
+          if (!active) return;
+          hydrateHighlightTones(items);
+          setHighlights(items);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          refreshHighlightsInFlightRef.current = false;
+        });
+    };
+    loadHighlights();
+    const unsubscribe = subscribeHighlightSync(
+      (event) => {
+        if (event.type === "updated" && event.color) {
+          const nextColor = event.color;
+          setHighlights((prev) =>
+            prev.map((item) => {
+              const matches = (event.highlightId && item.id === event.highlightId)
+                || (event.highlightNoteId && item.highlightNoteId === event.highlightNoteId);
+              return matches ? { ...item, color: nextColor } : item;
+            }),
+          );
+          return;
+        }
+        if (event.type === "deleted") {
+          setHighlights((prev) =>
+            prev.filter((item) => !(
+              (event.highlightId && item.id === event.highlightId)
+              || (event.highlightNoteId && item.highlightNoteId === event.highlightNoteId)
+            )),
+          );
+          return;
+        }
+        if (event.type === "created" || event.type === "annotation-updated") {
+          loadHighlights();
+        }
+      },
+      { sourceNoteId },
+    );
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [sourceNoteId]);
+
+  useEffect(() => {
+    if (status !== "ready" || scrolledInitialRef.current || !scrollRef.current) return;
+    scrolledInitialRef.current = true;
+    const targetPage = Math.max(1, initialPageRef.current);
+    if (targetPage <= 1) return;
+    const target = scrollRef.current.querySelector<HTMLElement>(`[data-pdf-page="${targetPage}"]`);
     if (target) {
       scrollRef.current.scrollTop = target.offsetTop;
     }
-  }, [initialPage, status]);
+  }, [status]);
 
   useEffect(() => () => {
     if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
@@ -346,7 +460,13 @@ export function PdfCleanPreview({
         bestPage = p;
       }
     }
-    if (bestRatio > 0) setActivePage(bestPage);
+    if (bestRatio > 0) {
+      setActivePage(bestPage);
+      if (bestPage !== lastReportedPageRef.current) {
+        lastReportedPageRef.current = bestPage;
+        onPageChangeRef.current?.(bestPage);
+      }
+    }
   }, []);
 
   const handleFirstPageAspectRatio = useCallback((ratio: number) => {
@@ -361,6 +481,17 @@ export function PdfCleanPreview({
       setScrolling(false);
     }, 1100);
   }, []);
+
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, ApiNoteHighlight[]>();
+    for (const item of highlights) {
+      if ((item.kind !== "text" && item.kind !== "area") || item.rects.length === 0) continue;
+      const list = map.get(item.page);
+      if (list) list.push(item);
+      else map.set(item.page, [item]);
+    }
+    return map;
+  }, [highlights]);
 
   const pageNumbers = useMemo(
     () => Array.from({ length: numPages }, (_, idx) => idx + 1),
@@ -384,6 +515,7 @@ export function PdfCleanPreview({
       {status === "ready" && pdfDoc && numPages > 0 ? (
         <div
           ref={assignScrollRef}
+          data-note-scroll=""
           onScroll={handleScroll}
           className="no-scrollbar flex h-full w-full flex-col gap-1.5 overflow-y-auto overscroll-contain bg-canvas/60"
           style={containerStyle}
@@ -395,7 +527,8 @@ export function PdfCleanPreview({
               pageNumber={pageNumber}
               scrollRoot={scrollRoot}
               defaultAspectRatio={defaultAspectRatio}
-              eager={Math.abs(pageNumber - Math.max(1, initialPage)) <= 1}
+              eager={Math.abs(pageNumber - Math.max(1, initialPageRef.current)) <= 1}
+              highlights={highlightsByPage.get(pageNumber)}
               onVisible={handlePageVisible}
               onAspectRatio={pageNumber === 1 ? handleFirstPageAspectRatio : undefined}
             />
@@ -943,6 +1076,7 @@ export function NoteMediaEmbed({ item, noteId }: { item: NoteMediaItem; noteId?:
       baseSrc={baseSrc}
       pdfSrc={pdfSrc}
       initialPage={page}
+      sourceNoteId={noteId}
     />
   );
 }

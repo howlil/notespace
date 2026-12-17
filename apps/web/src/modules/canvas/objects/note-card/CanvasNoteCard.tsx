@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { notifyEntityEvent } from "../../../../platform/api/library-invalidation";
-import type { Note } from "../../../../platform/api/note-api";
+import { getNote, type Note } from "../../../../platform/api/note-api";
 import { uploadNoteMediaAsset } from "../../../../platform/api/media-asset-api";
 import {
   createNoteHighlight,
@@ -28,13 +28,16 @@ import {
   getSharedNoteStore,
   hydrateHighlightTones,
   MarkdownNoteEditor,
+  markdownToNoteDocument,
   NoteConflictBanner,
+  noteDocumentToMarkdown,
   NoteReadView,
   parseSourceLocationFromHref,
   PdfCleanPreview,
   PdfInteractiveReader,
   readCachedHighlightTone,
   subscribeHighlightSync,
+  updateHighlightNoteAnnotation,
   useNoteSurfaceActions,
   type CanvasNoteEntry,
   type NoteActivationPoint,
@@ -224,6 +227,8 @@ function NoteCardBody({
   cardHeight,
   bodyMaxHeight,
   highlightBlockId,
+  pdfPage,
+  onPdfPageChange,
   onDocumentChange,
   onAutoResize,
   onNotifySuccess,
@@ -242,6 +247,8 @@ function NoteCardBody({
   cardHeight: number;
   bodyMaxHeight?: number;
   highlightBlockId?: string | null;
+  pdfPage?: number | null;
+  onPdfPageChange?: (page: number) => void;
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   onAutoResize: (elementId: string, height: number) => void;
   onNotifySuccess?: (message: string) => void;
@@ -317,7 +324,7 @@ function NoteCardBody({
   if (detail === "label") return <NoteLabel document={entry.note.document} zoom={zoom} lines={2} />;
   if (pdfSourceMedia) {
     const baseSrc = pdfSourceMedia.src.split("#")[0] ?? pdfSourceMedia.src;
-    const initialPage = pdfSourceMedia.page ?? 1;
+    const initialPage = pdfPage ?? (pdfSourceMedia.page ?? 1);
     const previewHeight = Math.max(360, cardHeight);
     return (
       <div className="h-full w-full overflow-hidden rounded-[inherit]">
@@ -326,6 +333,8 @@ function NoteCardBody({
           baseSrc={baseSrc}
           pdfSrc={`${baseSrc}#page=${initialPage}`}
           initialPage={initialPage}
+          sourceNoteId={entry.note.id}
+          onPageChange={onPdfPageChange}
           fullBleed
           maxHeight={previewHeight}
         />
@@ -356,19 +365,28 @@ function CanvasInlinePdfReader({
   note,
   src,
   height,
+  initialPage,
+  onPageChange,
   onError,
   onEscape,
 }: {
   note: Note;
   src: string;
   height: number;
+  initialPage?: number;
+  onPageChange?: (page: number) => void;
   onError: (message: string) => void;
   onEscape: () => void;
 }) {
   const store = getSharedNoteStore();
   const surfaceActions = useNoteSurfaceActions();
   const syncOrigin = `canvas-inline-pdf:${useId()}`;
-  const [page, setPage] = useState(1);
+  const resolvedInitialPage = Math.max(1, initialPage ?? 1);
+  const [page, setPage] = useState(resolvedInitialPage);
+  const handlePageChange = useCallback((nextPage: number) => {
+    setPage(nextPage);
+    onPageChange?.(nextPage);
+  }, [onPageChange]);
   const [highlights, setHighlights] = useState<ApiNoteHighlight[]>([]);
   const highlightsRef = useRef<ApiNoteHighlight[]>([]);
   const lastOwnCreatedAtRef = useRef<number>(0);
@@ -625,10 +643,14 @@ function CanvasInlinePdfReader({
         sourceNoteId={note.id}
         sourceTitle={noteFirstLine(note.document) || "PDF"}
         page={page}
-        onPageChange={setPage}
+        hasExplicitInitialPage={Boolean(initialPage && initialPage > 1)}
+        onPageChange={handlePageChange}
         highlights={readerHighlights}
         compact
         canPlaceOnCanvas={Boolean(surfaceActions.placeNoteOnCanvas)}
+        onPlaceHighlightOnCanvas={surfaceActions.placeNoteOnCanvas
+          ? (highlightNoteId) => surfaceActions.placeNoteOnCanvas?.(highlightNoteId)
+          : undefined}
         onDragHighlightPointerDown={surfaceActions.placeNoteOnCanvas ? handleDragHighlightPointerDown : undefined}
         onOpenHighlightCard={surfaceActions.openInSideCards
           ? (highlightNoteId) => surfaceActions.openInSideCards?.(highlightNoteId)
@@ -726,6 +748,45 @@ function CanvasInlinePdfReader({
             throw error;
           }
         }}
+        onUpdateHighlightAnnotation={async (highlightId, annotation) => {
+          setActionError(null);
+          const previous = highlightsRef.current;
+          const matched = previous.find((h) => h.id === highlightId);
+          const highlightNoteId = matched?.highlightNoteId;
+          if (!highlightNoteId) return;
+          const normalizedAnnotation = annotation.trim();
+          setHighlights((prev) => prev.map((h) => (
+            h.id === highlightId ? { ...h, excerpt: applyAnnotationToHighlightExcerpt(h, normalizedAnnotation) } : h
+          )));
+          try {
+            const cachedDoc = store.readDocument(highlightNoteId);
+            let currentText = cachedDoc ? noteDocumentToMarkdown(cachedDoc) : undefined;
+            if (currentText === undefined) {
+              const loaded = await getNote(highlightNoteId);
+              store.seed(loaded);
+              if (loaded.deletedAt) {
+                throw new Error("Cannot edit a trashed highlight card.");
+              }
+              currentText = noteDocumentToMarkdown(loaded.document);
+            }
+            const nextText = updateHighlightNoteAnnotation(currentText, normalizedAnnotation);
+            store.queue(highlightNoteId, markdownToNoteDocument(nextText));
+            await store.flush(highlightNoteId);
+            emitHighlightSyncEvent({
+              type: "annotation-updated",
+              sourceNoteId: note.id,
+              highlightId,
+              highlightNoteId,
+              annotation: normalizedAnnotation,
+              page: matched?.page && matched.page > 0 ? matched.page : undefined,
+              origin: syncOrigin,
+            });
+          } catch (error) {
+            setHighlights(previous);
+            reportPdfError(error, "Could not update highlight note.");
+            throw error;
+          }
+        }}
         onDeleteHighlight={async (highlightId) => {
           setActionError(null);
           const matched = highlightsRef.current.find((h) => h.id === highlightId);
@@ -795,6 +856,11 @@ export function CanvasNoteCard({
   const [highlightTone, setHighlightTone] = useState<NoteHighlightTone | undefined>(() => (
     highlightNoteId ? (readCachedHighlightTone(highlightNoteId) ?? "yellow") : undefined
   ));
+  const [pdfPage, setPdfPage] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPdfPage(null);
+  }, [reference.noteId]);
 
   useEffect(() => {
     if (!highlightNoteId) {
@@ -886,6 +952,8 @@ export function CanvasNoteCard({
         cardHeight={element.height}
         bodyMaxHeight={bodyMaxHeight}
         highlightBlockId={highlightBlockId}
+        pdfPage={pdfPage}
+        onPdfPageChange={setPdfPage}
         onDocumentChange={onDocumentChange}
         onAutoResize={onAutoResize}
         onNotifySuccess={onNotifySuccess}
@@ -902,6 +970,8 @@ export function CanvasNoteCard({
                 note={note}
                 src={pdfMedia.src}
                 height={Math.max(360, element.height)}
+                initialPage={pdfPage ?? (pdfMedia.page ?? 1)}
+                onPageChange={setPdfPage}
                 onError={onError}
                 onEscape={() => onEditingChange(null)}
               />

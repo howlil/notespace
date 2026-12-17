@@ -11,6 +11,14 @@
   --scale-round-y: 1px;
 }
 
+.notespace-pdf-page[data-pdf-paper-tone="warm"] > canvas {
+  filter: sepia(0.14) brightness(0.98) contrast(0.98);
+}
+
+.notespace-pdf-page[data-pdf-paper-tone="soft"] > canvas {
+  filter: brightness(0.94) contrast(0.96);
+}
+
 .notespace-pdf-text-layer.textLayer {
   position: absolute;
   inset: 0;

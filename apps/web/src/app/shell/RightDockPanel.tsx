@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { BookOpen, Info, LayoutGrid, ListTree, PanelRightClose } from "lucide-react";
+import { BookOpen, Info, LayoutGrid, ListTree, PanelRightClose, Sparkles } from "lucide-react";
 import type { Workspace } from "../../entities/workspace";
 import type { Note } from "../../platform/api/note-api";
+import { DockedAIPanelView } from "../../modules/ai";
 import {
   DockedCardLibraryView,
   DockedSideCardsView,
@@ -60,6 +61,7 @@ const RAIL_ITEMS: ReadonlyArray<{
   { mode: "sidecards", label: "Side Cards", shortcut: "Alt+2", icon: BookOpen },
   { mode: "info", label: "Info", shortcut: "Alt+3", icon: Info },
   { mode: "outline", label: "Outline", shortcut: "Alt+4", icon: ListTree },
+  { mode: "ai", label: "AI", shortcut: "Alt+5", icon: Sparkles },
 ];
 
 export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
@@ -166,10 +168,12 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           "2": "sidecards",
           "3": "info",
           "4": "outline",
+          "5": "ai",
           Digit1: "library",
           Digit2: "sidecards",
           Digit3: "info",
           Digit4: "outline",
+          Digit5: "ai",
         };
         const targetMode = keyMap[event.key] ?? keyMap[event.code];
         if (targetMode && !(hasActiveWorkspace && targetMode === "outline")) {
@@ -295,6 +299,43 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           onOpenNoteInSideCards={(noteId, options) => openNoteInSideCards(noteId, { focusDock: true, ...options })}
           onFilterByTag={(tagId) => {
             filterRightDockLibraryByTag(tagId);
+          }}
+        />
+      );
+    }
+    if (effectiveMode === "ai") {
+      return (
+        <DockedAIPanelView
+          activeWorkspaceId={activeWorkspace?.id}
+          activeWorkspaceTitle={activeWorkspace?.title}
+          selectedNoteId={contextNoteId}
+          onOpenCitation={(target) => {
+            if (target.noteId) {
+              setDockHighlightBlockId(target.blockId ?? null);
+              openNoteInSideCards(target.noteId, {
+                focusDock: true,
+                blockId: target.blockId ?? null,
+                ...(target.page !== undefined ? { page: target.page } : {}),
+                ...(target.timestampSeconds !== undefined ? { timestampSeconds: target.timestampSeconds } : {}),
+              });
+              openRightDockMode("sidecards");
+              return;
+            }
+            if (target.workspaceId) {
+              if (activeWorkspace?.id === target.workspaceId && target.elementId) {
+                requestFocusElementOnActiveCanvas(target.elementId);
+              } else {
+                void navigate({
+                  to: "/workspaces/$workspaceId",
+                  params: { workspaceId: target.workspaceId },
+                  search: { noteId: undefined },
+                });
+              }
+            }
+          }}
+          onSavedCard={(noteId) => {
+            openNoteInSideCards(noteId, { focusDock: true });
+            openRightDockMode("sidecards");
           }}
         />
       );

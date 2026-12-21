@@ -1,6 +1,6 @@
 import { createStore } from "../../shared/lib/store.ts";
 
-export type RightDockMode = "library" | "sidecards" | "info" | "outline";
+export type RightDockMode = "library" | "sidecards" | "info" | "outline" | "ai";
 export type SideCardsLayout = "tabs" | "stack";
 
 const WIDTH_STORAGE_KEY = "notespace-right-dock-width";
@@ -10,7 +10,7 @@ export const RIGHT_DOCK_MAX_WIDTH = 760;
 export const RIGHT_DOCK_DEFAULT_WIDTH = 368;
 const MAX_PERSISTED_SIDE_CARDS = 50;
 
-const VALID_MODES = new Set<RightDockMode>(["library", "sidecards", "info", "outline"]);
+const VALID_MODES = new Set<RightDockMode>(["library", "sidecards", "info", "outline", "ai"]);
 const VALID_LAYOUTS = new Set<SideCardsLayout>(["tabs", "stack"]);
 
 export function clampRightDockWidth(width: number): number {

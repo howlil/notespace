@@ -5,8 +5,10 @@ package store
 
 import (
 	"context"
+	"sync"
 	"time"
 
+	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/infra/sqlite"
 	"github.com/howlil/notespace/apps/server/internal/infra/store/paging"
 )
@@ -17,6 +19,23 @@ type Store struct {
 	db         *sqlite.DB
 	assetDir   string
 	pagination *paging.Cache
+
+	embedderMu sync.RWMutex
+	embedder   domain.Embedder
+}
+
+// SetEmbedder attaches (or clears when nil) an optional local Embedder for Phase 04 hybrid retrieval.
+func (s *Store) SetEmbedder(emb domain.Embedder) {
+	s.embedderMu.Lock()
+	s.embedder = emb
+	s.embedderMu.Unlock()
+}
+
+func (s *Store) currentEmbedder() domain.Embedder {
+	s.embedderMu.RLock()
+	emb := s.embedder
+	s.embedderMu.RUnlock()
+	return emb
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {

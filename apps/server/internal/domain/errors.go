@@ -45,7 +45,11 @@ var (
 	ErrAssetInvalid  = apperr.Invalid("Invalid image asset")
 	ErrAssetTooLarge = apperr.Invalid("Asset exceeds maximum allowed size")
 
-	ErrBackupInvalid = apperr.Invalid("Invalid backup archive")
+	ErrBackupInvalid         = apperr.Invalid("Invalid backup archive")
+	ErrKnowledgeInvalid      = apperr.Invalid("Invalid knowledge retrieval request")
+	ErrAIInvalid             = apperr.Invalid("Invalid AI request")
+	ErrAINotFound            = apperr.NotFound("AI conversation not found")
+	ErrAIProviderUnavailable = apperr.Unavailable("Selected local CLI provider is not installed or unavailable")
 )
 
 func ValidID(value string, maxLen int) bool {

@@ -37,7 +37,7 @@ export function usePdfSourceTextIndex(options: {
         inFlight.add(key);
         try {
           const status = await getNoteSourceText(sourceNoteId);
-          if (cancelled || (status.indexed && status.current && status.assetId === assetId)) return;
+          if (cancelled || (status.indexed && status.current && status.hasPages && status.assetId === assetId)) return;
 
           const pageTexts: string[] = [];
           const limit = Math.min(numPages, SOURCE_TEXT_MAX_PAGES);
@@ -55,7 +55,12 @@ export function usePdfSourceTextIndex(options: {
           }
           if (cancelled) return;
           const built = buildSourceText(pageTexts);
-          await putNoteSourceText(sourceNoteId, { assetId, pageCount: numPages, text: built.text });
+          await putNoteSourceText(sourceNoteId, {
+            assetId,
+            pageCount: numPages,
+            text: built.text,
+            pages: built.pages,
+          });
         } catch {
           // Indexing is best effort; the next open retries.
         } finally {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -11,6 +12,29 @@ import (
 )
 
 const currentAssetSHASQL = `(SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=st.asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1)`
+
+func encodeSourceTextPages(pages []domain.SourceTextPage) (string, error) {
+	if pages == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(pages)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func decodeSourceTextPages(raw string) []domain.SourceTextPage {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var pages []domain.SourceTextPage
+	if err := json.Unmarshal([]byte(raw), &pages); err != nil {
+		return nil
+	}
+	return pages
+}
 
 // GetNoteSourceText reports whether extracted text exists for the note and whether it still
 // matches the asset's current bytes. A note without stored text is not an error.
@@ -25,10 +49,11 @@ func (s *Store) GetNoteSourceText(ctx context.Context, noteID string) (domain.So
 			return err
 		}
 		var currentSHA sql.NullString
+		var pagesJSON string
 		err := tx.QueryRowContext(ctx,
-			`SELECT st.asset_id, st.source_sha256, st.page_count, st.updated_at, `+currentAssetSHASQL+`
+			`SELECT st.asset_id, st.source_sha256, st.page_count, st.pages_json, st.updated_at, `+currentAssetSHASQL+`
 			FROM note_source_texts st WHERE st.note_id=?`, noteID,
-		).Scan(&out.AssetID, &out.SourceSHA256, &out.PageCount, &out.UpdatedAt, &currentSHA)
+		).Scan(&out.AssetID, &out.SourceSHA256, &out.PageCount, &pagesJSON, &out.UpdatedAt, &currentSHA)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -37,6 +62,7 @@ func (s *Store) GetNoteSourceText(ctx context.Context, noteID string) (domain.So
 		}
 		out.Indexed = true
 		out.Current = currentSHA.Valid && currentSHA.String == out.SourceSHA256 && out.SourceSHA256 != ""
+		out.HasPages = strings.TrimSpace(pagesJSON) != ""
 		return nil
 	})
 	return out, err
@@ -51,8 +77,21 @@ func (s *Store) PutNoteSourceText(ctx context.Context, noteID string, req domain
 	if !domain.ValidID(noteID, domain.MaxNoteIDLength) || !domain.ValidSourceTextRequest(req) {
 		return domain.SourceText{}, domain.ErrNoteInvalid
 	}
+	pagesJSON, err := encodeSourceTextPages(req.Pages)
+	if err != nil {
+		return domain.SourceText{}, err
+	}
+	if req.Text == "" && len(req.Pages) > 0 {
+		parts := make([]string, 0, len(req.Pages))
+		for _, p := range req.Pages {
+			if trimmed := strings.TrimSpace(p.Text); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		req.Text = strings.Join(parts, "\n\n")
+	}
 	var out domain.SourceText
-	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
 		note, err := getNoteTx(ctx, tx, noteID)
 		if err != nil {
 			return err
@@ -75,10 +114,10 @@ func (s *Store) PutNoteSourceText(ctx context.Context, noteID string, req domain
 		}
 		now := sqlite.NowUTC()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO note_source_texts(note_id,asset_id,source_sha256,page_count,text,updated_at) VALUES (?,?,?,?,?,?)
+			INSERT INTO note_source_texts(note_id,asset_id,source_sha256,page_count,text,pages_json,updated_at) VALUES (?,?,?,?,?,?,?)
 			ON CONFLICT(note_id) DO UPDATE SET asset_id=excluded.asset_id, source_sha256=excluded.source_sha256,
-				page_count=excluded.page_count, text=excluded.text, updated_at=excluded.updated_at`,
-			noteID, req.AssetID, sha, req.PageCount, req.Text, now,
+				page_count=excluded.page_count, text=excluded.text, pages_json=excluded.pages_json, updated_at=excluded.updated_at`,
+			noteID, req.AssetID, sha, req.PageCount, req.Text, pagesJSON, now,
 		); err != nil {
 			return err
 		}
@@ -87,7 +126,7 @@ func (s *Store) PutNoteSourceText(ctx context.Context, noteID string, req domain
 		}
 		out = domain.SourceText{
 			NoteID: noteID, AssetID: req.AssetID, SourceSHA256: sha, PageCount: req.PageCount,
-			Indexed: true, Current: true, UpdatedAt: now,
+			Indexed: true, Current: true, HasPages: pagesJSON != "", UpdatedAt: now,
 		}
 		return nil
 	})
@@ -96,7 +135,7 @@ func (s *Store) PutNoteSourceText(ctx context.Context, noteID string, req domain
 
 func snapshotNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.NoteSourceText, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT note_id,asset_id,source_sha256,page_count,text,updated_at FROM note_source_texts ORDER BY note_id ASC`)
+		`SELECT note_id,asset_id,source_sha256,page_count,text,pages_json,updated_at FROM note_source_texts ORDER BY note_id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -104,9 +143,11 @@ func snapshotNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.No
 	items := []domain.NoteSourceText{}
 	for rows.Next() {
 		var item domain.NoteSourceText
-		if err := rows.Scan(&item.NoteID, &item.AssetID, &item.SourceSHA256, &item.PageCount, &item.Text, &item.UpdatedAt); err != nil {
+		var pagesJSON string
+		if err := rows.Scan(&item.NoteID, &item.AssetID, &item.SourceSHA256, &item.PageCount, &item.Text, &pagesJSON, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
+		item.Pages = decodeSourceTextPages(pagesJSON)
 		items = append(items, item)
 	}
 	return items, rows.Err()
@@ -114,9 +155,13 @@ func snapshotNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.No
 
 func restoreNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX, items []domain.NoteSourceText) error {
 	for _, item := range items {
+		pagesJSON, err := encodeSourceTextPages(item.Pages)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO note_source_texts(note_id,asset_id,source_sha256,page_count,text,updated_at) VALUES (?,?,?,?,?,?)`,
-			item.NoteID, item.AssetID, item.SourceSHA256, item.PageCount, item.Text, item.UpdatedAt,
+			`INSERT INTO note_source_texts(note_id,asset_id,source_sha256,page_count,text,pages_json,updated_at) VALUES (?,?,?,?,?,?,?)`,
+			item.NoteID, item.AssetID, item.SourceSHA256, item.PageCount, item.Text, pagesJSON, item.UpdatedAt,
 		); err != nil {
 			return err
 		}

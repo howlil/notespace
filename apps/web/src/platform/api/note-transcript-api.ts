@@ -137,6 +137,11 @@ export function listHighlightsOverview(sourceNoteId?: string): Promise<Highlight
   return request<HighlightsOverview>(`/api/highlights${qs}`);
 }
 
+export type NoteSourceTextPage = {
+  page: number;
+  text: string;
+};
+
 export type NoteSourceText = {
   noteId: string;
   assetId: string;
@@ -146,6 +151,8 @@ export type NoteSourceText = {
   indexed: boolean;
   /** The stored text was extracted from the asset's current bytes. */
   current: boolean;
+  /** Per-page boundaries were stored alongside flat text. */
+  hasPages?: boolean;
   updatedAt?: string;
 };
 
@@ -155,7 +162,7 @@ export function getNoteSourceText(noteId: string): Promise<NoteSourceText> {
 
 export function putNoteSourceText(
   noteId: string,
-  input: { assetId: string; pageCount: number; text: string },
+  input: { assetId: string; pageCount: number; text: string; pages?: NoteSourceTextPage[] },
 ): Promise<NoteSourceText> {
   return request<NoteSourceText>(`/api/notes/${encodeURIComponent(noteId)}/source-text`, {
     method: "PUT",

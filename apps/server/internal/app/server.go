@@ -15,7 +15,9 @@ import (
 
 	"github.com/howlil/notespace/apps/server/internal/app/desktop"
 	"github.com/howlil/notespace/apps/server/internal/httpapi"
+	"github.com/howlil/notespace/apps/server/internal/infra/aicli"
 	"github.com/howlil/notespace/apps/server/internal/infra/eraser"
+	"github.com/howlil/notespace/apps/server/internal/infra/localml"
 	"github.com/howlil/notespace/apps/server/internal/infra/sqlite"
 	"github.com/howlil/notespace/apps/server/internal/infra/store"
 	"github.com/howlil/notespace/apps/server/internal/infra/transcript"
@@ -48,10 +50,19 @@ func Run(cfg Config) error {
 	}
 	defer func() { _ = st.Close() }()
 
+	if emb, embErr := localml.NewEmbedderFromEnv(); embErr != nil {
+		slog.Warn("local embedding disabled due to invalid configuration", "error", embErr)
+	} else if emb != nil {
+		st.SetEmbedder(emb)
+		st.StartEmbeddingWorker(ctx, 5*time.Second)
+		slog.Info("local embedding worker enabled", "model", emb.ModelID())
+	}
+
 	api := httpapi.WithSameOriginMutations(httpapi.New(httpapi.Dependencies{
 		Library:     st,
 		Icons:       eraser.NewEraserSource(&http.Client{Timeout: 5 * time.Second}, eraser.DefaultOrigin),
 		Transcripts: transcript.NewSource(&http.Client{Timeout: 5 * time.Minute}, transcript.DefaultYouTubeOrigin),
+		AI:          aicli.NewRunner(aicli.Options{}),
 	}))
 	api = httpapi.WithRequestObservability(api, func() httpapi.PoolStats {
 		stats := st.PoolStats()

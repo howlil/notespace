@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/howlil/notespace/apps/server/internal/domain"
@@ -91,7 +92,7 @@ func TestArchiveCarriesSourceTextsOutsideTheManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(decoded.NoteSourceTexts) != 1 || decoded.NoteSourceTexts[0] != b.NoteSourceTexts[0] {
+	if len(decoded.NoteSourceTexts) != 1 || !reflect.DeepEqual(decoded.NoteSourceTexts[0], b.NoteSourceTexts[0]) {
 		t.Fatalf("source texts = %+v, want %+v", decoded.NoteSourceTexts, b.NoteSourceTexts)
 	}
 

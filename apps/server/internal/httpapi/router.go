@@ -16,6 +16,7 @@ type Dependencies struct {
 	Library     *store.Store
 	Icons       domain.IconSource
 	Transcripts domain.TranscriptSource
+	AI          domain.AIProvider
 }
 
 type PoolStats = middleware.PoolStats
@@ -32,6 +33,7 @@ func New(deps Dependencies) http.Handler {
 		Library:     deps.Library,
 		Icons:       deps.Icons,
 		Transcripts: deps.Transcripts,
+		AI:          deps.AI,
 	})
 	mux := http.NewServeMux()
 
@@ -118,8 +120,17 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/backup", h.ExportBackup)
 	mux.HandleFunc("POST /api/backup/restore", h.RestoreBackup)
 
-	// Global Search
+	// Global Search & Knowledge Retrieval
 	mux.HandleFunc("GET /api/search", h.Search)
+	mux.HandleFunc("POST /api/knowledge/retrieve", h.RetrieveKnowledge)
+
+	// Grounded AI Assistant (local multi-provider CLI)
+	mux.HandleFunc("GET /api/ai/providers", h.ListAIProviders)
+	mux.HandleFunc("GET /api/ai/conversations", h.ListAIConversations)
+	mux.HandleFunc("POST /api/ai/conversations", h.CreateAIConversation)
+	mux.HandleFunc("GET /api/ai/conversations/{id}", h.GetAIConversation)
+	mux.HandleFunc("DELETE /api/ai/conversations/{id}", h.DeleteAIConversation)
+	mux.HandleFunc("POST /api/ai/conversations/{id}/ask", h.AskAIConversation)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		transport.SendJSON(w, http.StatusNotFound, map[string]string{"error": "Not found"})

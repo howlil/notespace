@@ -268,7 +268,7 @@ jobs:
       - name: Configure isolated release tools root
         shell: pwsh
         run: '"RELEASE_TOOLS_ROOT=$env:RUNNER_TOOL_CACHE/notespace-release-tools" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: release-tools
         with:
           path: ${{ env.RELEASE_TOOLS_ROOT }}
@@ -334,7 +334,7 @@ jobs:
         if: needs.release-credentials-preflight.outputs.authenticode_enabled == 'true'
         shell: pwsh
         run: '"ARTIFACT_SIGNING_ROOT=$env:RUNNER_TOOL_CACHE/notespace-artifact-signing-cli" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: needs.release-credentials-preflight.outputs.authenticode_enabled == 'true'
         id: signing-cli
         with:
@@ -381,7 +381,7 @@ jobs:
       - name: Configure isolated native driver root
         shell: pwsh
         run: '"TAURI_DRIVER_ROOT=$env:RUNNER_TOOL_CACHE/notespace-tauri-driver" >> $env:GITHUB_ENV'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: native-driver
         with:
           path: ${{ env.TAURI_DRIVER_ROOT }}

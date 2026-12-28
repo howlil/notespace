@@ -27,12 +27,20 @@ import {
   NotespaceTableRow,
 } from "./table-extensions";
 import { NotespaceTaskItem } from "./task-item-rule";
-import { HighlightMark, SafeLinkMark, TextColorMark } from "./text-marks";
+import {
+  FontFamilyMark,
+  FontSizeMark,
+  HighlightMark,
+  SafeLinkMark,
+  SubscriptMark,
+  SuperscriptMark,
+  TextColorMark,
+} from "./text-marks";
 import { ToggleContentNode, ToggleNode, ToggleSummaryNode } from "./toggle-node";
 
 export interface BlockEditorCallbacks {
   onNavigateReference?: ReferenceNavigateHandler;
-  onUploadFiles?: (files: File[], options?: { compact?: boolean }) => void | Promise<void>;
+  onUploadFiles?: (files: File[], options?: { compact?: boolean; insertPos?: number }) => void | Promise<void>;
   onCopyMarkdown?: (markdown: string, blockIds: string[]) => void;
   onSelectionChange?: (selection: BlockSelectionState) => void;
 }
@@ -146,6 +154,10 @@ export function createBlockEditorExtensions(
     CalloutBlockquote,
     TextColorMark,
     HighlightMark,
+    SuperscriptMark,
+    SubscriptMark,
+    FontSizeMark,
+    FontFamilyMark,
     SafeLinkMark,
     InlineMathNode,
     MathBlockNode,

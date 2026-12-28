@@ -9,7 +9,7 @@ import {
 } from "../../runtime/durability-barrier";
 import { useStore } from "../../../shared/lib/use-store";
 import { Button } from "../../../shared/ui";
-import { desktopCloseStore, setDesktopCloseStatus } from "../desktop-store";
+import { desktopCloseStore, setDesktopCloseStatus } from "./desktop-store";
 
 export function DesktopCloseBridge() {
   const { state: closeState, message: closeError } = useStore(desktopCloseStore);

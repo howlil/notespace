@@ -22,8 +22,8 @@ import {
 import { useDesktopChrome } from "../../platform/desktop";
 import { SettingsTrigger } from "../settings";
 import { useLibraryExplorer } from "../../modules/library";
-import { appShellStore, openQuickOpen, setCanvasFullMode } from "./app-shell-store";
-import { deactivateActiveTab, markExplicitHomeNavigation } from "./browser-nav-store";
+import { appShellStore, openQuickOpen, setCanvasFullMode } from "./stores/app-shell-store";
+import { deactivateActiveTab, markExplicitHomeNavigation } from "./stores/browser-nav-store";
 
 const DEFAULT_WIDTH = 248;
 const MIN_WIDTH = 200;

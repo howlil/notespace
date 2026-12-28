@@ -19,14 +19,14 @@ import {
   activeWorkspaceStore,
   requestFocusElementOnActiveCanvas,
   requestPlaceNoteOnActiveCanvas,
-} from "../shell/active-workspace-store";
+} from "../shell/stores/active-workspace-store";
 import {
   appShellStore,
   openQuickOpen,
   setQuickOpen,
-} from "../shell/app-shell-store";
-import { browserNavStore, openBackgroundTab, selectTab } from "../shell/browser-nav-store";
-import { openNoteInSideCards } from "../shell/right-dock-store";
+} from "../shell/stores/app-shell-store";
+import { browserNavStore, openBackgroundTab, selectTab } from "../shell/stores/browser-nav-store";
+import { openNoteInSideCards } from "../shell/stores/right-dock-store";
 import {
   dedupeQuickOpenSearchResults,
   filterLocalQuickOpenDestinations,

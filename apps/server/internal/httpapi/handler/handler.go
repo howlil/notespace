@@ -11,6 +11,7 @@ type Dependencies struct {
 	Library     *store.Store
 	Icons       domain.IconSource
 	Transcripts domain.TranscriptSource
+	AI          domain.AIProvider
 }
 
 type Handler struct {

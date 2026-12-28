@@ -110,6 +110,9 @@ func (s *Store) PutNoteTranscript(ctx context.Context, noteID string, tr domain.
 		)
 		return err
 	})
+	if err == nil {
+		s.enqueueKnowledgeIngest(noteID)
+	}
 	return out, err
 }
 

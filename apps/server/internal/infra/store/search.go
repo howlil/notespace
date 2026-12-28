@@ -98,7 +98,7 @@ func (s *Store) searchIndexIsStale(ctx context.Context) (bool, error) {
 }
 
 func (s *Store) syncSearchIndex(ctx context.Context) error {
-	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	return s.db.WithTxQuiet(ctx, func(tx *sql.Tx) error {
 		return syncSearchIndexTx(ctx, tx)
 	})
 }
@@ -572,6 +572,7 @@ func extractCanvasSearchContent(rawCanvasState string) string {
 	type nativeMindmap struct {
 		Nodes []struct {
 			Text string `json:"text"`
+			Note string `json:"note"`
 		} `json:"nodes"`
 	}
 	for _, rawMindmap := range mindmaps {
@@ -582,6 +583,9 @@ func extractCanvasSearchContent(rawCanvasState string) string {
 		for _, node := range mm.Nodes {
 			if txt := strings.TrimSpace(node.Text); txt != "" {
 				chunks = append(chunks, txt)
+			}
+			if note := strings.TrimSpace(node.Note); note != "" {
+				chunks = append(chunks, note)
 			}
 		}
 	}

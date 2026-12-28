@@ -16,7 +16,7 @@ import {
   filterCodeLanguages,
   normalizeCodeLanguage,
   resolveCodeLanguageLabel,
-} from "../model/code-languages";
+} from "../model/doc/code-languages";
 
 const lowlightInstance = createLowlight(common);
 

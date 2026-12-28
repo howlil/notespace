@@ -15,7 +15,7 @@ import { QuickOpen } from "./command-palette";
 import { AppSettings } from "./settings";
 import { RoutePending } from "./shell/RoutePending";
 import { PersistentAppShell } from "./shell/PersistentAppShell";
-import { appShellStore } from "./shell/app-shell-store";
+import { appShellStore } from "./shell/stores/app-shell-store";
 
 export function AppRoot() {
   const initialRoutePending = useRouterState({

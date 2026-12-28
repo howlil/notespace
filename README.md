@@ -24,7 +24,7 @@ Notespace brings spatial notes, diagrams, sketches, images and code into a singl
 
 - **Spatial canvas** — arrange ideas, diagrams, images and executable code blocks; preview HTML in an isolated surface.
 - **Canvas notes** — write and connect notes inside the canvas, including linked placements that share the same note identity.
-- **Workspace library** — organize workspaces by category and navigate with Quick Open (`Ctrl/Cmd+K`).
+- **Workspace library** — organize nested workspaces and navigate with Quick Open (`Ctrl/Cmd+K`).
 - **Durable editing** — versioned autosave, conflict recovery and save barriers.
 - **Data ownership** — export a library backup, restore it transactionally and recover deleted items from Trash.
 

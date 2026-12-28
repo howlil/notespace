@@ -116,12 +116,12 @@ import {
 } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
-import { openNoteInSideCards } from "../shell/right-dock-store";
+import { openNoteInSideCards } from "../shell/stores/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
-import { TagBulkActionBar } from "./TagBulkActionBar";
-import { TagGalleryView } from "./TagGalleryView";
-import { TagListView } from "./TagListView";
-import { TagTreeList, type TagRow } from "./TagTreeList";
+import { TagBulkActionBar } from "./tags/TagBulkActionBar";
+import { TagGalleryView } from "./tags/TagGalleryView";
+import { TagListView } from "./tags/TagListView";
+import { TagTreeList, type TagRow } from "./tags/TagTreeList";
 
 const TAG_DATABASE_PAGE_SIZE = 100;
 const FILTER_DEBOUNCE_MS = 300;

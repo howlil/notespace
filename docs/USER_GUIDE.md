@@ -2,7 +2,7 @@
 
 ## Library and navigation
 
-Welcome and Canvas share one shell at `/` and `/workspaces/:id`. Organize workspaces in categories, toggle the Explorer with the logo, and find workspaces using Quick Open (`Ctrl/Cmd+K`). Browser and Windows desktop share the same core product behavior.
+Home / Map (`/`, `/map`), Cards (`/cards`, `/cards/$noteId`), Journal (`/journal`), Highlights (`/highlights`), Tags (`/tags`), and Workspace (`/workspaces/:id`) share one persistent shell. Organize nested Workspaces in the Explorer sidebar, toggle Focus Mode (`Alt+Z`), and find workspaces or cards using Quick Open (`Ctrl/Cmd+K`). Browser and Windows desktop share the same core product behavior.
 
 ## Canvas
 
@@ -10,25 +10,13 @@ A workspace contains a canvas for spatial authoring. Use shapes, arrows, diagram
 
 ### Notes
 
-Notes are authored on the canvas as cards, not separate note pages. Create a Note card, type content, and use canvas connections to relate it to other ideas. Select a card to move or resize it; use Enter or double-click to edit. A linked placement references the same note content, while Duplicate creates a separate note. Drop or paste an image into the editor to add it to the note. Removing a placement is not the same as deleting the note: use Trash for intentional note deletion and recovery. See the [product contract](../.agents/product.md) for detailed interaction semantics.
+Notes can be authored across four canonical Card surfaces: **Canvas Note cards**, **Side Cards** in the Right Dock, **Full-Page Card View** (`/cards/$noteId`), and **Card Popups**. Select a card on the canvas to move or resize it; press Enter or double-click to edit. A linked placement references the same note content, while Duplicate creates a separate note. Drop or paste an image into the editor to add it to the note. Removing a placement is not the same as deleting the note: use Trash for intentional note deletion and recovery. See the [product contract](../.agents/product.md) for detailed interaction semantics.
 
-#### Writing in Markdown
+#### Rich-text authoring
 
-A note is plain Markdown text. Headings, emphasis, lists, task lists, quotes, links, code, tables and images use the standard syntax, and a note shows its rendered form until you edit it. Clicking a task or a toggle on a card updates the text. Notespace adds a few conventions:
+Notes are stored as structured **Canonical Block Document JSON v2** and edited with a WYSIWYG rich-text editor (persistent formatting toolbar, selection popover, `/` slash commands, and familiar Markdown input shortcuts). Headings, emphasis, superscript/subscript, font size/family, alignment, lists, task lists, quotes, callouts, toggles, tables, code blocks, math (`$x^2$` / `$$`), links, embeds, and images render inline while you edit. Clicking a task or toggle on a card updates the document directly, and notes can be imported from or exported to Markdown cleanly.
 
-| Write | To get |
-|---|---|
-| `$x^2$` or a `$$` block | typeset math |
-| `> [!tip]` first line of a quote | callout (`note`, `info`, `tip`, `warning`, `danger`) |
-| `<details open>` with `<summary>Title</summary>` | toggle |
-| `<mark data-tone="yellow">`, `<span data-color="blue">`, `<u>` | highlight, text colour, underline |
-| `^id` at the end of a block | a name other notes can point to |
-| `![label](/workspaces/<workspace>?noteId=<note>)` | embedded note |
-| `[label](/workspaces/<workspace>?noteId=<note>&blockId=<id>)` | reference to a block of another note |
-
-Other HTML, unsafe links and images from outside the library are shown as text and never run. The first readable line of a note is its label. Notes written before Markdown became the only format were converted once when you upgraded; see Compatibility below.
-
-The former standalone note navigation, Split View and Focus Mode are retired. Current workspace links can use `noteId` or `blockId` query parameters to focus canvas content.
+Unsafe links and images from outside the library are sanitized and never execute. The first readable line of a note is its derived label. Workspace links can use `noteId` or `blockId` query parameters to focus canvas content.
 
 ## Save and consistency behavior
 
@@ -56,15 +44,15 @@ The Library tools surface exposes:
 - **Restore** — transactionally replaces the current library from a Notespace ZIP backup;
 - **Trash** — restores deleted Workspaces and Notes or deletes them permanently.
 
-The library backup contains categories, workspace snapshots, image assets, Canvas Notes and note placements. Backups from earlier versions are accepted and their notes are converted to Markdown on import; a backup that cannot be converted is rejected and your library is left unchanged. FTS/search projection rows are intentionally excluded because they are derived and rebuilt from authored state.
+The library backup contains nested workspaces, workspace snapshots, image assets, Canvas Notes (Block Document JSON v2), note placements, tags, highlights, journal entries, and learning state. Backups from earlier archive versions are accepted and legacy notes are upgraded on import; an invalid backup is rejected and your library is left unchanged. FTS/search projection rows are intentionally excluded because they are derived and rebuilt from authored state.
 
-The application backup/restore path is currently intentionally capped at **64 MiB** because the archive adapter still assembles a round trip in memory. For a larger installation, use infrastructure-level backup until archive streaming is implemented: stop the container and copy the complete SQLite volume, or use an equivalent SQLite-safe snapshot procedure. Do not copy a live database directory file-by-file as a substitute for a consistent SQLite snapshot.
+The application backup/restore path streams ZIP archives and is capped at **2 GiB**. For a larger installation, use infrastructure-level backup: stop the container and copy the complete SQLite volume, or use an equivalent SQLite-safe snapshot procedure. Do not copy a live database directory file-by-file as a substitute for a consistent SQLite snapshot.
 
 Restore replaces the current library. Export a fresh backup first, keep it outside the application data directory, and verify the restored content before discarding the original copy.
 
 ## Compatibility
 
-When a library from an earlier version opens for the first time, Notespace saves a verified recovery copy of the database, then converts each rich note to Markdown in one step. Note identities, placements, links and images are kept, and the original of every converted note stays in the library. Formatting Markdown cannot express, such as merged table cells or styling inside a toggle title, is simplified; the text is not lost. A backup exported after this change can only be restored by a version that understands it.
+When a library from an earlier version opens for the first time, Notespace saves a verified recovery copy of the database and migrates legacy notes forward to Canonical Block Document JSON v2 in a transaction. Note identities, placements, links, and images are preserved, and historical originals from the earlier schema transition remain retained in the database. A backup exported in the current archive format can only be restored by a version that understands it.
 
 Historical Capture, Task, Milestone and Activity interfaces are retired. Legacy archive and migration handling does not imply those HTTP routes or screens remain available.
 

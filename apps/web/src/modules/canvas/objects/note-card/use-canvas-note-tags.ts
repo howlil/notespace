@@ -34,9 +34,17 @@ export function useCanvasNoteTags(workspaceId: string): ReadonlyMap<string, read
         });
     };
     load();
-    const unsubscribe = subscribeLibraryChanges(load);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = subscribeLibraryChanges(() => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        load();
+      }, 250);
+    });
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
       unsubscribe();
     };
   }, [workspaceId]);
@@ -70,9 +78,17 @@ export function useCanvasNoteProperties(
         });
     };
     load();
-    const unsubscribe = subscribeLibraryChanges(load);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = subscribeLibraryChanges(() => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        load();
+      }, 250);
+    });
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
       unsubscribe();
     };
   }, [workspaceId]);

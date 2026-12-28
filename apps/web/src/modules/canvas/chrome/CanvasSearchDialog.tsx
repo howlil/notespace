@@ -421,14 +421,18 @@ export function CanvasSearchDialog({
           (linkedDoc ? noteFirstLine(linkedDoc) : "")
           || node.text.trim()
           || (isRoot ? "Mindmap root" : "Mindmap node");
-        const extraSearch = linkedDoc ? notePlainText(linkedDoc) : undefined;
+        const hiddenNote = !node.noteId && node.note?.trim() ? node.note.trim() : undefined;
+        const extraSearch = [linkedDoc ? notePlainText(linkedDoc) : undefined, hiddenNote]
+          .filter(Boolean)
+          .join("\n") || undefined;
+        const baseSubtitle = isRoot ? "Mindmap root" : `Mindmap · ${rootTitle}`;
         hits.push({
           key: `mm-${mm.id}-${node.id}`,
           mindmapId: mm.id,
           mindmapNodeId: node.id,
           kind: "mindmap",
           title: nodeTitle,
-          subtitle: isRoot ? "Mindmap root" : `Mindmap · ${rootTitle}`,
+          subtitle: hiddenNote ? `${baseSubtitle} · Note` : baseSubtitle,
           ...(extraSearch ? { searchText: extraSearch } : {}),
           ...(node.noteId ? { noteId: node.noteId } : {}),
         });

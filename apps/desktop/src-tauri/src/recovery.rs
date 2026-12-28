@@ -28,7 +28,7 @@ fn is_snapshot_name(name: &str) -> bool {
     else {
         return false;
     };
-    // M1 format: UTC timestamp and 16 hex random bytes. Do not trust file
+    // Expected filename format: UTC timestamp and 16 hex random bytes. Do not trust file
     // extension alone: .partial files or user symlinks must not be offered.
     let Some((timestamp, random)) = stem.rsplit_once('-') else {
         return false;

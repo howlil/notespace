@@ -1,5 +1,8 @@
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type WheelEvent } from "react";
+import { memo, useEffect, useMemo, useRef, type KeyboardEvent, type WheelEvent } from "react";
+import type { ExternalStore } from "../../../../shared/lib/store";
+import { useWorldLayerViewport } from "../../core/viewport/use-world-layer-viewport";
+import { worldLayerTransform } from "../note-card/model/note-card-layout";
 import {
   codeThemeSurface, codeTokenColor, detectCodeLanguage, effectiveCanvasCodeLanguage, highlightCodeLines,
   readCanvasCodeBlock, resolveCodeTheme, type CanvasCodeBlockData,
@@ -65,12 +68,13 @@ function matchesInitialMeasurement(baseline: InitialCodeMeasurement | undefined,
   return baseline?.code === block.code && baseline.width === element.width && baseline.lineNumbers === block.lineNumbers;
 }
 
-export function CanvasCodeBlockLayer({
-  elements, viewport, appDark, selectedElementId, editingElementId, runs, views,
+export const CanvasCodeBlockLayer = memo(function CanvasCodeBlockLayer({
+  elements, viewport, viewportStore, appDark, selectedElementId, editingElementId, runs, views,
   onUpdate, onEditingChange, onRun, onAutoFit,
 }: {
   elements: readonly OrderedExcalidrawElement[];
-  viewport: CanvasViewport;
+  viewport?: CanvasViewport;
+  viewportStore?: ExternalStore<CanvasViewport>;
   appDark: boolean;
   selectedElementId: string | null;
   editingElementId: string | null;
@@ -81,30 +85,44 @@ export function CanvasCodeBlockLayer({
   onRun: (elementId: string, block: CanvasCodeBlockData) => void;
   onAutoFit: (elementId: string, height: number) => void;
 }) {
-  const layerRef = useRef<HTMLDivElement>(null);
-  const [layerSize, setLayerSize] = useState({ width: 0, height: 0 });
+  const codeElements = useMemo(
+    () => elements.flatMap((element) => {
+      if (element.isDeleted) return [];
+      const block = readCanvasCodeBlock(element);
+      return block ? [{ element, block }] : [];
+    }),
+    [elements],
+  );
+  const { layerRef, worldRef, layerSize, liveViewport, cullViewport } = useWorldLayerViewport({
+    viewportStore,
+    viewport,
+    enabled: codeElements.length > 0,
+  });
   // Removing chrome must not resize existing auto-height snapshots on opening.
   const initialMeasurements = useRef(new Map(elements.flatMap((element) => {
     const block = readCanvasCodeBlock(element);
     return block ? [[element.id, { code: block.code, width: element.width, lineNumbers: block.lineNumbers, height: element.height }] as const] : [];
   })));
-  const codeElements = elements.filter((element) => !element.isDeleted)
-    .flatMap((element) => { const block = readCanvasCodeBlock(element); return block ? [{ element, block }] : []; });
-  useEffect(() => {
-    const layer = layerRef.current;
-    if (!layer || typeof ResizeObserver === "undefined") return;
-    const measure = () => setLayerSize({ width: layer.clientWidth, height: layer.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(layer);
-    return () => observer.disconnect();
-  }, []);
-  const visibleElements = codeElements.filter(({ element }) => codeBlockIntersectsViewport({
-    ...element, ...viewport, viewportWidth: layerSize.width, viewportHeight: layerSize.height,
-  }));
+  const visibleElements = useMemo(() => {
+    if (codeElements.length === 0 || layerSize.width <= 0 || layerSize.height <= 0) return codeElements;
+    return codeElements.filter(({ element }) => (
+      element.id === selectedElementId
+      || element.id === editingElementId
+      || codeBlockIntersectsViewport({
+        ...element,
+        ...cullViewport,
+        viewportWidth: layerSize.width,
+        viewportHeight: layerSize.height,
+        overscan: 420,
+      })
+    ));
+  }, [codeElements, cullViewport, editingElementId, layerSize.height, layerSize.width, selectedElementId]);
+
+  if (codeElements.length === 0) return null;
+
   return (
     <div ref={layerRef} className="pointer-events-none absolute inset-0 z-[var(--z-base)] overflow-clip" aria-label="Canvas code blocks">
-      {codeElements.map(({ element, block }) => {
+      {visibleElements.map(({ element, block }) => {
         if (block.heightMode !== "auto") return null;
         const baseline = initialMeasurements.current.get(element.id);
         const fitRevision = views[element.id]?.fitRevision ?? 0;
@@ -112,60 +130,70 @@ export function CanvasCodeBlockLayer({
         const preserveHeight = wordWrap && fitRevision === 0 && matchesInitialMeasurement(baseline, element, block) ? baseline?.height : undefined;
         return <CanvasCodeBlockMeasure key={`measure-${element.id}`} code={block.code} width={element.width} lineNumbers={block.lineNumbers} wordWrap={wordWrap} fitRevision={fitRevision} preserveHeight={preserveHeight} onHeight={(height) => { if (preserveHeight === undefined) initialMeasurements.current.delete(element.id); onAutoFit(element.id, height); }} />;
       })}
-      {visibleElements.map(({ element, block }) => <CodeCard key={element.id} element={element} block={block} viewport={viewport} appDark={appDark}
-        selected={selectedElementId === element.id} editing={editingElementId === element.id}
-        run={runs[element.id]} view={views[element.id] ?? defaultCodeBlockView}
-        onUpdate={(next) => onUpdate(element.id, next)} onEditingChange={onEditingChange} onRun={() => onRun(element.id, block)} />)}
+      <div
+        ref={worldRef}
+        className="pointer-events-none absolute inset-0 origin-top-left will-change-transform"
+        style={{ transform: worldLayerTransform(liveViewport) }}
+      >
+        {visibleElements.map(({ element, block }) => <CodeCard key={element.id} element={element} block={block} appDark={appDark}
+          selected={selectedElementId === element.id} editing={editingElementId === element.id}
+          run={runs[element.id]} view={views[element.id] ?? defaultCodeBlockView}
+          onUpdate={onUpdate} onEditingChange={onEditingChange} onRun={onRun} />)}
+      </div>
     </div>
   );
-}
+});
 
 type CodeCardProps = {
-  element: OrderedExcalidrawElement; block: CanvasCodeBlockData; viewport: CanvasViewport;
+  element: OrderedExcalidrawElement; block: CanvasCodeBlockData;
   appDark: boolean; selected: boolean; editing: boolean; run?: CodeRunView; view: CodeBlockViewOptions;
-  onUpdate: (block: CanvasCodeBlockData) => void; onEditingChange: (id: string | null) => void; onRun: () => void;
+  onUpdate: (elementId: string, block: CanvasCodeBlockData) => void; onEditingChange: (id: string | null) => void; onRun: (elementId: string, block: CanvasCodeBlockData) => void;
 };
 
-function codeCardMetrics(element: OrderedExcalidrawElement, viewport: CanvasViewport, view: CodeBlockViewOptions) {
-  const zoom = viewport.zoom;
-  const width = Math.max(1, element.width * zoom);
-  const height = Math.max(1, element.height * zoom);
+function codeCardMetrics(element: OrderedExcalidrawElement, view: CodeBlockViewOptions) {
+  const width = Math.max(1, element.width);
+  const height = Math.max(1, element.height);
   const layout = codeBlockOutputLayout(width);
   const compactOutput = view.showOutput && layout === "stack" && element.height < 70;
   return {
-    width, height, layout, compactOutput, zoom,
-    paddingX: CODE_BLOCK_BODY_PADDING_X * zoom,
-    paddingY: compactOutput ? 0 : CODE_BLOCK_BODY_PADDING_Y * zoom,
-    gutterWidth: CODE_BLOCK_LINE_NUMBER_WIDTH * zoom,
-    fontSize: CODE_BLOCK_FONT_SIZE * zoom,
-    lineHeight: (compactOutput ? 14 : CODE_BLOCK_LINE_HEIGHT) * zoom,
+    width, height, layout, compactOutput, zoom: 1,
+    paddingX: CODE_BLOCK_BODY_PADDING_X,
+    paddingY: compactOutput ? 0 : CODE_BLOCK_BODY_PADDING_Y,
+    gutterWidth: CODE_BLOCK_LINE_NUMBER_WIDTH,
+    fontSize: CODE_BLOCK_FONT_SIZE,
+    lineHeight: compactOutput ? 14 : CODE_BLOCK_LINE_HEIGHT,
     columns: view.showOutput && layout === "split" ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr)",
     rows: view.showOutput && layout === "stack" ? "minmax(0,1fr) minmax(0,1fr)" : "minmax(0,1fr)",
-    sourceHeight: view.showOutput ? undefined : Math.max(0, height - CODE_BLOCK_BORDER_ALLOWANCE * zoom),
+    sourceHeight: view.showOutput ? undefined : Math.max(0, height - CODE_BLOCK_BORDER_ALLOWANCE),
   };
 }
 
 type CodeCardMetrics = ReturnType<typeof codeCardMetrics>;
 
-function CodeCard(props: CodeCardProps) {
-  const { element, block, viewport, appDark, selected, editing, run, view } = props;
+const CodeCard = memo(function CodeCard(props: CodeCardProps) {
+  const { element, block, appDark, selected, editing, run, view, onUpdate, onEditingChange, onRun } = props;
   const resolvedTheme = resolveCodeTheme(block.theme, appDark);
   const palette = codeThemeSurface(resolvedTheme);
   const language = effectiveCanvasCodeLanguage(block);
   const previewable = canPreviewHtml(language);
   const previewActive = Boolean(view.showOutput && view.previewHtml && previewable);
-  const metrics = codeCardMetrics(element, viewport, view);
+  const metrics = codeCardMetrics(element, view);
   const { width, height, fontSize, lineHeight, layout } = metrics;
+  const angle = element.angle ?? 0;
+  const halfWidth = width / 2;
+  const halfHeight = height / 2;
+  const rotation = angle ? ` translate(${halfWidth}px, ${halfHeight}px) rotate(${angle}rad) translate(${-halfWidth}px, ${-halfHeight}px)` : "";
   return (
     <section data-canvas-code-block={element.id} aria-label={`Code block, ${language}`} data-output-layout={view.showOutput ? layout : undefined}
       className="absolute overflow-clip rounded-md"
-      style={{ left: (element.x + viewport.scrollX) * viewport.zoom, top: (element.y + viewport.scrollY) * viewport.zoom,
-        width, height, transform: `rotate(${element.angle}rad)`, transformOrigin: "center",
+      style={{ left: 0, top: 0,
+        width, height, transform: `translate3d(${element.x}px, ${element.y}px, 0)${rotation}`, transformOrigin: "0 0",
+        contain: editing ? undefined : "layout style",
         fontFamily: '"JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace', fontSize, lineHeight: `${lineHeight}px`,
         background: palette.background, color: palette.foreground, border: `1px solid ${selected ? "var(--accent)" : palette.border}`,
         display: "grid", gridTemplateColumns: metrics.columns, gridTemplateRows: metrics.rows }}>
       <CodeSource block={block} language={language} resolvedTheme={resolvedTheme} metrics={metrics} selected={selected} editing={editing} wordWrap={view.wordWrap}
-        onUpdate={props.onUpdate} onFinishEditing={() => props.onEditingChange(null)} onRun={props.onRun} />
+        onUpdate={(next) => onUpdate(element.id, next)} onFinishEditing={() => onEditingChange(null)} onRun={() => onRun(element.id, block)} />
       {view.showOutput && <div className={selected ? "pointer-events-auto min-h-0 min-w-0" : "min-h-0 min-w-0"}
         style={{ borderLeft: layout === "split" ? `1px solid ${palette.border}` : undefined, borderTop: layout === "stack" ? `1px solid ${palette.border}` : undefined }}
         onPointerDown={(event) => event.stopPropagation()}>
@@ -173,7 +201,7 @@ function CodeCard(props: CodeCardProps) {
       </div>}
     </section>
   );
-}
+});
 
 function CodeSource({ block, language, resolvedTheme, metrics, selected, editing, wordWrap, onUpdate, onFinishEditing, onRun }: {
   block: CanvasCodeBlockData; language: string; resolvedTheme: "light" | "dark"; metrics: CodeCardMetrics; selected: boolean; editing: boolean; wordWrap: boolean;

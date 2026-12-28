@@ -115,4 +115,56 @@ func TestJournalEnsureOverviewAndDueTodos(t *testing.T) {
 	if ov2.DueTodos[1].DueDate != "2026-12-02" || ov2.DueTodos[1].TaskIndex != 2 || !ov2.DueTodos[1].Checked {
 		t.Fatalf("unexpected second due todo: %+v", ov2.DueTodos[1])
 	}
+
+	// 5. GET /api/journal?includeTodos=false skips due-todo scanning while returning entries
+	ovRecNoTodos := httptest.NewRecorder()
+	handler.ServeHTTP(ovRecNoTodos, httptest.NewRequest(http.MethodGet, "/api/journal?includeTodos=false", nil))
+	if ovRecNoTodos.Code != http.StatusOK {
+		t.Fatalf("GET /api/journal?includeTodos=false status=%d", ovRecNoTodos.Code)
+	}
+	var ovNoTodos domain.JournalOverview
+	if err := json.Unmarshal(ovRecNoTodos.Body.Bytes(), &ovNoTodos); err != nil {
+		t.Fatalf("decode ovNoTodos: %v", err)
+	}
+	if len(ovNoTodos.Entries) != 1 || len(ovNoTodos.DueTodos) != 0 {
+		t.Fatalf("expected 1 entry and 0 due todos when includeTodos=false, got %+v", ovNoTodos)
+	}
+
+	// 6. POST /api/journal/batch ensures mixed existing + new dates in one atomic transaction
+	batchBody, _ := json.Marshal(domain.BatchEnsureJournalNotesRequest{
+		Dates: []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-02"},
+	})
+	batchReq := httptest.NewRequest(http.MethodPost, "/api/journal/batch", bytes.NewReader(batchBody))
+	batchReq.Header.Set("Content-Type", "application/json")
+	batchRec := httptest.NewRecorder()
+	handler.ServeHTTP(batchRec, batchReq)
+	if batchRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/journal/batch status=%d body=%s", batchRec.Code, batchRec.Body.String())
+	}
+	var batchRes domain.BatchEnsureJournalNotesResult
+	if err := json.Unmarshal(batchRec.Body.Bytes(), &batchRes); err != nil {
+		t.Fatalf("decode batchRes: %v", err)
+	}
+	if len(batchRes.Notes) != 4 {
+		t.Fatalf("expected 4 notes in batch response, got %d", len(batchRes.Notes))
+	}
+	if batchRes.Notes[0].ID != note1.ID {
+		t.Fatalf("existing date 2026-12-01 should reuse note1 ID %q, got %q", note1.ID, batchRes.Notes[0].ID)
+	}
+	if batchRes.Notes[1].ID != batchRes.Notes[3].ID {
+		t.Fatalf("duplicate date 2026-12-02 should return identical note ID, got %q vs %q", batchRes.Notes[1].ID, batchRes.Notes[3].ID)
+	}
+	if batchRes.Notes[1].ID == batchRes.Notes[2].ID {
+		t.Fatalf("distinct dates 2026-12-02 and 2026-12-03 should produce distinct notes")
+	}
+
+	// 7. Invalid batch date fails cleanly with 400
+	badBody, _ := json.Marshal(domain.BatchEnsureJournalNotesRequest{Dates: []string{"2026-12-01", "not-a-date"}})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/journal/batch", bytes.NewReader(badBody))
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid batch date status=%d, want 400", badRec.Code)
+	}
 }

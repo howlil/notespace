@@ -27,7 +27,7 @@ const (
 	BacklinkKindBlockRef = "blockRef"
 )
 
-// DocumentSummary holds the read-model fields derived from a Note's Markdown.
+// DocumentSummary holds the read-model fields derived from a Note's Canonical Doc JSON v2 document (with legacy Markdown fallback).
 type DocumentSummary struct {
 	PlainText string
 	Label     string
@@ -65,10 +65,6 @@ func (d ParsedDocument) MediaURLs() []string  { return extractDocV2MediaURLs(d.d
 func (d ParsedDocument) IsEmpty() bool        { return isDocV2Empty(d.doc) }
 func (d ParsedDocument) Summary() DocumentSummary {
 	return summarizeDocV2(d.doc)
-}
-
-func (d ParsedDocument) BacklinkInfo(targetNoteID string) (string, []string) {
-	return backlinkInfoDocV2(d.doc, targetNoteID)
 }
 
 // markdownText decodes the envelope; strict also requires exactly two keys.

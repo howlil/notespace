@@ -5,7 +5,7 @@ Notespace runs as a Windows desktop app or a self-hosted browser app. Both use S
 ## Windows desktop
 
 1. Open [Releases](https://github.com/howlil/notespace/releases).
-2. Choose a stable release, or a prerelease if you deliberately want the beta channel.
+2. Choose the latest stable release.
 3. Download the Windows x64 MSI listed in Assets and follow the installer.
 4. Launch Notespace and create a workspace.
 
@@ -17,7 +17,7 @@ Get-FileHash -Algorithm SHA256 .\Notespace_<version>_x64_en-US.msi
 
 Replace the placeholder with the actual downloaded filename. A checksum checks integrity against the published manifest; it is not by itself a publisher signature. Windows may warn about installers without a trusted publisher certificate. Verify the source before proceeding. Do not disable OS security controls.
 
-Beta releases from v0.1.0-beta.3 support Tauri-signature-verified in-app updates; earlier betas require a one-time manual upgrade. Back up your library before upgrading. See [desktop distribution](DESKTOP_FIRST_RELEASE.md) for channel-specific signing and release details.
+Stable releases (and historical betas from `v0.1.0-beta.3`) support Tauri-signature-verified in-app updates; earlier prereleases require a one-time manual upgrade. Back up your library before upgrading. See [desktop distribution](DESKTOP_FIRST_RELEASE.md) for signing and release details.
 
 ## Self-hosted browser
 
@@ -33,7 +33,7 @@ Open http://localhost:8080. Keep the persistent volume; do not run `docker compo
 
 ## First workspace
 
-1. Create or select a category in the workspace library.
+1. Open the workspace library or Map (`/`).
 2. Create a workspace and open its canvas.
 3. Use the canvas tools to add notes, shapes, connections, images or code.
 4. Wait for durable saves to finish before closing or switching workspaces.

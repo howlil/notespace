@@ -10,4 +10,4 @@ export {
   setDesktopCloseStatus,
   type DesktopCloseSnapshot,
   type DesktopCloseState,
-} from "./desktop-store";
+} from "./lifecycle/desktop-store";

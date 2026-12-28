@@ -361,6 +361,25 @@ func validateOptionalBlockID(attrs map[string]any) bool {
 	return true
 }
 
+func validLineHeight(value string) bool {
+	return value == "" || value == "1.25" || value == "1.5" || value == "1.75" || value == "2"
+}
+
+func validFontFamily(value string) bool {
+	return value == "sans" || value == "serif" || value == "mono" || value == "display"
+}
+
+func validFontSize(value string) bool {
+	if len(value) != 4 || value[2] != 'p' || value[3] != 'x' {
+		return false
+	}
+	if value[0] < '0' || value[0] > '9' || value[1] < '0' || value[1] > '9' {
+		return false
+	}
+	px := int(value[0]-'0')*10 + int(value[1]-'0')
+	return px >= 10 && px <= 72
+}
+
 func validateBlockNode(n DocNode, depth int) bool {
 	if depth > MaxDocumentDepth {
 		return false
@@ -386,6 +405,12 @@ func validateBlockNode(n DocNode, depth int) bool {
 		if align, ok := attrOptionalString(n.Attrs, "textAlign"); !ok || (align != "" && align != "left" && align != "center" && align != "right" && align != "justify") {
 			return false
 		}
+		if lh, ok := attrOptionalString(n.Attrs, "lineHeight"); !ok || !validLineHeight(lh) {
+			return false
+		}
+		if indent, present, ok := attrOptionalInt(n.Attrs, "indent"); !ok || (present && (indent < 0 || indent > 6)) {
+			return false
+		}
 		return validateInlineNodes(n.Content, depth+1)
 
 	case "heading":
@@ -400,6 +425,12 @@ func validateBlockNode(n DocNode, depth int) bool {
 			return false
 		}
 		if align, ok := attrOptionalString(n.Attrs, "textAlign"); !ok || (align != "" && align != "left" && align != "center" && align != "right" && align != "justify") {
+			return false
+		}
+		if lh, ok := attrOptionalString(n.Attrs, "lineHeight"); !ok || !validLineHeight(lh) {
+			return false
+		}
+		if indent, present, ok := attrOptionalInt(n.Attrs, "indent"); !ok || (present && (indent < 0 || indent > 6)) {
 			return false
 		}
 		return validateInlineNodes(n.Content, depth+1)
@@ -853,8 +884,14 @@ func validateMark(m DocMark) bool {
 		return false
 	}
 	switch m.Type {
-	case "bold", "italic", "underline", "strike", "code":
+	case "bold", "italic", "underline", "strike", "code", "superscript", "subscript":
 		return true
+	case "fontSize":
+		size, ok := attrRequiredString(m.Attrs, "size")
+		return ok && validFontSize(size)
+	case "fontFamily":
+		family, ok := attrRequiredString(m.Attrs, "family")
+		return ok && validFontFamily(family)
 	case "textColor":
 		_, ok := attrRequiredString(m.Attrs, "color")
 		return ok

@@ -8,9 +8,8 @@ import type { CanvasNavMode } from "../chrome/canvas-viewport-prefs";
 import { readCanvasCodeBlock } from "../objects/code-block/model/canvas-code-block";
 import { codeElementContainsClientPoint } from "../objects/code-block/model/canvas-code-block-layout";
 import { computeArrowMidpoint, readConnectionLabel } from "../objects/connection/model/connection-model";
-import { directionFromKey, type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
-import type { CanvasController, CanvasOverlayMode } from "./canvas-controller";
-import { findNonFrameElementAtScenePoint } from "./canvas-shortcuts";
+import { directionFromKey, type DirectionalSpawnDirection } from "../objects/flowchart/model/CanvasDirectionalSpawn";
+import type { CanvasController, CanvasOverlayMode } from "./state/canvas-controller";
 
 const MOUSE_WHEEL_EXCLUSION_SELECTOR =
   '[data-note-scroll], [data-note-editing="true"], [data-mindmap-canvas-mode="standalone"], .ProseMirror, [data-notespace-block-editor], [role="dialog"], [role="menu"], [data-object-context-menu]';
@@ -229,7 +228,7 @@ export function useCanvasSurfaceEvents({
   const onDoubleClickCapture = useCallback((event: MouseEvent<HTMLDivElement>) => {
     if (editingCodeBlockId || editingNoteElementId) return;
     const target = event.target;
-    if (target instanceof Element && target.closest(".notespace-selection-actions, .notespace-note-ui, [data-mindmap-node-id], [data-mindmap-canvas-mode='standalone'], [role='toolbar'], [role='dialog'], [data-flowchart-handle]")) return;
+    if (target instanceof Element && target.closest(".notespace-selection-actions, .notespace-note-ui, [data-mindmap-node-id], [data-mindmap-edge-insert], [data-mindmap-canvas-mode='standalone'], [role='toolbar'], [role='dialog'], [data-flowchart-handle]")) return;
     const value = apiRef.current;
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!value || !rect) return;
@@ -315,31 +314,8 @@ export function useCanvasSurfaceEvents({
         }
       }
     }
-
-    // Heptabase interaction: plain double-click on empty canvas (or empty space inside a Section)
-    // creates a new Note Card at those world coordinates instead of raw Excalidraw Text.
-    // Text tool (`T`) still creates raw Text elements normally.
-    if (
-      !event.altKey
-      && !event.ctrlKey
-      && !event.metaKey
-      && !event.shiftKey
-      && !viewModeEnabled
-      && canCreateNote
-      && appState.activeTool.type === "selection"
-      && !appState.openDialog
-      && !appState.editingTextElement
-      && !appState.editingLinearElement
-      && target instanceof Element
-      && target.closest(".excalidraw__canvas")
-    ) {
-      const hitElement = findNonFrameElementAtScenePoint(allElements, sceneX, sceneY, zoom);
-      if (!hitElement) {
-        event.preventDefault();
-        event.stopPropagation();
-        void insertNoteAt(sceneX, sceneY);
-      }
-    }
+    // Plain double-click on empty canvas falls through to Excalidraw's native Text creation.
+    // Alt + double-click still creates a Note Card (handled above).
   }, [
     apiRef,
     canCreateNote,

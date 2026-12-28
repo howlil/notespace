@@ -16,7 +16,7 @@ import {
   isNativeFlowchartShapeType,
   keyFromDirection,
   type DirectionalSpawnDirection,
-} from "./CanvasDirectionalSpawn";
+} from "./model/CanvasDirectionalSpawn";
 import type { CanvasFlowchartAnchor } from "./CanvasFlowchartHandles";
 
 type FlowchartAppState = AppState & { editingLinearElement?: unknown };

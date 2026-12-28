@@ -20,7 +20,7 @@ import {
   jumpToHistoryIndex,
   reopenClosedTab,
   type NavDestination,
-} from "./browser-nav-store";
+} from "./stores/browser-nav-store";
 
 export function TabHistoryControls() {
   const navigate = useNavigate();

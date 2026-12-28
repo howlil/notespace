@@ -161,6 +161,18 @@ func (h *Handler) UpdateCanvas(w http.ResponseWriter, r *http.Request) {
 	if !transport.DecodeJSON(w, r, &body) {
 		return
 	}
+	if r.Header.Get("X-Notespace-Ack") == "minimal" || r.URL.Query().Get("ack") == "minimal" {
+		ack, err := h.deps.Library.UpdateCanvasMinimal(r.Context(), r.PathValue("id"), body)
+		if err != nil {
+			transport.Fail(w, err)
+			return
+		}
+		transport.SendJSON(w, http.StatusOK, map[string]any{
+			"version":   ack.Version,
+			"updatedAt": ack.UpdatedAt,
+		})
+		return
+	}
 	canvas, err := h.deps.Library.UpdateCanvas(r.Context(), r.PathValue("id"), body)
 	if err != nil {
 		transport.Fail(w, err)

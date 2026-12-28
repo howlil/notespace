@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { renderSingleMindmapSvg } from "../mindmap-svg-export.ts";
 import { computeNativeMindmapLayout } from "./mindmap-layout.ts";
+import { parseNativeMindmap } from "./mindmap-types.ts";
 import {
   addChildNode,
   addSiblingNode,
@@ -13,7 +15,9 @@ import {
   deleteNodeSubtree,
   removeNodeKeepChildren,
   findNextNodeByArrow,
+  insertBetweenParentAndChildren,
   insertMarkdownBranches,
+  insertParentNode,
   linkNodeToCard,
   looksLikeMarkdownOutline,
   moveMindmapRoot,
@@ -29,6 +33,7 @@ import {
   toggleCollapseNode,
   undoHistory,
   unlinkCardFromNode,
+  updateNodeNote,
   updateNodeText,
 } from "./mindmap-ops.ts";
 
@@ -146,6 +151,91 @@ describe("mindmap tree operations", () => {
     const unlinked = unlinkCardFromNode(relinked, "c-card", { fallbackText: "Plain Node" });
     assert.equal(unlinked.nodes.find((n) => n.id === "c-card")?.noteId, undefined);
     assert.equal(unlinked.nodes.find((n) => n.id === "c-card")?.highlightColor, undefined);
+  });
+
+  it("inserts an intermediary parent between parent and a single child while keeping order, side, color, and descendants", () => {
+    let mm = createMindmap({ x: 0, y: 0, id: "mm-1", rootId: "r", layout: "balanced" });
+    mm = addChildNode(mm, "r", { text: "A", id: "a", side: "right" }).mindmap;
+    mm = addChildNode(mm, "r", { text: "B", id: "b", side: "left", branchColor: "green" }).mindmap;
+    mm = addChildNode(mm, "r", { text: "C", id: "c", side: "right" }).mindmap;
+    mm = addChildNode(mm, "b", { text: "B1", id: "b1" }).mindmap;
+
+    const inserted = insertParentNode(mm, "b", { id: "mid", text: "Group B" });
+    assert.equal(inserted.nodeId, "mid");
+    const rootChildren = inserted.mindmap.nodes
+      .filter((n) => n.parentId === "r")
+      .sort((x, y) => x.order - y.order);
+    assert.deepEqual(
+      rootChildren.map((n) => [n.id, n.order, n.side, n.branchColor]),
+      [
+        ["a", 0, "right", undefined],
+        ["mid", 1, "left", "green"],
+        ["c", 2, "right", undefined],
+      ],
+    );
+    const movedB = inserted.mindmap.nodes.find((n) => n.id === "b")!;
+    assert.equal(movedB.parentId, "mid");
+    assert.equal(movedB.order, 0);
+    assert.equal(movedB.side, undefined);
+    assert.equal(inserted.mindmap.nodes.find((n) => n.id === "b1")?.parentId, "b");
+
+    // Root and missing nodes are no-ops.
+    assert.equal(insertParentNode(mm, "r").nodeId, null);
+    assert.equal(insertParentNode(mm, "missing").nodeId, null);
+  });
+
+  it("inserts an intermediary node between a parent and all of its children", () => {
+    let mm = createMindmap({ x: 0, y: 0, id: "mm-1", rootId: "r", layout: "right" });
+    mm = addChildNode(mm, "r", { text: "A", id: "a" }).mindmap;
+    mm = addChildNode(mm, "r", { text: "B", id: "b" }).mindmap;
+    mm = addChildNode(mm, "b", { text: "B1", id: "b1" }).mindmap;
+
+    const wrapped = insertBetweenParentAndChildren(mm, "r", { id: "wrap", text: "All Branches" });
+    assert.equal(wrapped.nodeId, "wrap");
+    assert.deepEqual(
+      wrapped.mindmap.nodes.filter((n) => n.parentId === "r").map((n) => n.id),
+      ["wrap"],
+    );
+    const wrappedKids = wrapped.mindmap.nodes
+      .filter((n) => n.parentId === "wrap")
+      .sort((x, y) => x.order - y.order)
+      .map((n) => [n.id, n.order]);
+    assert.deepEqual(wrappedKids, [["a", 0], ["b", 1]]);
+    assert.equal(wrapped.mindmap.nodes.find((n) => n.id === "b1")?.parentId, "b");
+
+    // Leaf node cannot wrap children.
+    assert.equal(insertBetweenParentAndChildren(mm, "a").nodeId, null);
+  });
+
+  it("stores, clears, parses, and exports per-node hidden notes in Markdown while keeping SVG clean", () => {
+    let mm = createMindmap({ x: 0, y: 0, rootText: "Overview", id: "mm-1", rootId: "r" });
+    mm = addChildNode(mm, "r", { text: "Phase 1", id: "p1" }).mindmap;
+    mm = addChildNode(mm, "p1", { text: "Task", id: "t1" }).mindmap;
+
+    const withNote = updateNodeNote(mm, "p1", "Line one\nLine two");
+    assert.equal(withNote.nodes.find((n) => n.id === "p1")?.note, "Line one\nLine two");
+    assert.equal(updateNodeNote(withNote, "p1", "Line one\nLine two"), withNote);
+
+    const parsed = parseNativeMindmap(JSON.parse(JSON.stringify(withNote)));
+    assert.equal(parsed?.nodes.find((n) => n.id === "p1")?.note, "Line one\nLine two");
+
+    const markdown = serializeNativeMindmapMarkdown(withNote);
+    assert.equal(
+      markdown,
+      [
+        "- Overview",
+        "  - Phase 1",
+        "    > Line one",
+        "    > Line two",
+        "    - Task",
+      ].join("\n"),
+    );
+
+    const svg = renderSingleMindmapSvg(withNote);
+    assert.equal(svg.includes("Line one"), false);
+
+    const cleared = updateNodeNote(withNote, "p1", "   ");
+    assert.equal(cleared.nodes.find((n) => n.id === "p1")?.note, undefined);
   });
 });
 

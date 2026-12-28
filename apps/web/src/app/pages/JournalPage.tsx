@@ -5,7 +5,7 @@ import { emptyNoteDocument, isEmptyNoteDocument, noteFirstLine, type NoteDocumen
 import type { WorkspaceSummary } from "../../entities/workspace";
 import {
   CardDetailView,
-  MarkdownNoteEditor,
+  BlockNoteEditor,
   ensureNoteDocument,
   joinCardDocTitleAndBody,
   toggleTaskInDoc,
@@ -24,7 +24,7 @@ import {
 } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
-import { openNoteInSideCards, selectDockNote } from "../shell/right-dock-store";
+import { openNoteInSideCards, selectDockNote } from "../shell/stores/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
 function formatLocalDate(date: Date): string {
@@ -607,7 +607,7 @@ export function JournalPage({
                 {formatLongDate(selectedDate)}
               </h1>
               <div className="flex flex-1 flex-col text-sm leading-relaxed">
-                <MarkdownNoteEditor
+                <BlockNoteEditor
                   noteId={`journal-draft-${selectedDate}`}
                   workspaceId=""
                   document={draftDoc}

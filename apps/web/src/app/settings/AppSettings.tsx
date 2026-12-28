@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { isDesktopUpdaterEnabled } from "../../platform/desktop/desktop-updater";
+import { isDesktopUpdaterEnabled } from "../../platform/desktop/updates/desktop-updater";
 import { requestDesktopUpdateCheck } from "../../platform/desktop";
 import { DatabaseBackup, Monitor, Settings2, SlidersHorizontal } from "lucide-react";
 import {
@@ -27,7 +27,7 @@ import {
   openAppSettings,
   setAppSettingsOpen,
   setAppSettingsTab,
-} from "../shell/app-shell-store";
+} from "../shell/stores/app-shell-store";
 
 export function SettingsTrigger({ className, showLabel = false }: { className?: string; showLabel?: boolean }) {
   if (showLabel) {

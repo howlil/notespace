@@ -36,11 +36,11 @@ import {
   findBlockById,
   findBlockPreviewInDoc,
   noteDocBodyExcerpt,
-} from "../model/note-doc-helpers";
-import { resolveUnresolvedReferenceKind } from "../model/unresolved-reference";
-import { useNoteSurfaceActions } from "../note-surface-actions";
-import { UnresolvedReferencePopover } from "../UnresolvedReferencePopover";
-import { useReferencedCanvasNote } from "../use-note-store";
+} from "../model/doc/note-doc-helpers";
+import { resolveUnresolvedReferenceKind } from "../model/doc/unresolved-reference";
+import { useNoteSurfaceActions } from "../surfaces/note-surface-actions";
+import { UnresolvedReferencePopover } from "../editor/UnresolvedReferencePopover";
+import { useReferencedCanvasNote } from "../store/use-note-store";
 
 export type NoteReferenceTargetType = "note" | "block" | "workspace" | "date";
 

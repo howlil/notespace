@@ -4,8 +4,8 @@ import { X } from "lucide-react";
 import { beginDesktopQuiescence, flushDesktopState, isTauriRuntime, sealDesktopWrites } from "../../runtime/durability-barrier";
 import { Button, IconButton } from "../../../shared/ui";
 import { installDesktopUpdateWith } from "./install-desktop-update";
-import { registerDesktopUpdateChecker } from "../desktop-store";
-import { isDesktopUpdaterEnabled } from "../desktop-updater";
+import { registerDesktopUpdateChecker } from "../lifecycle/desktop-store";
+import { isDesktopUpdaterEnabled } from "./desktop-updater";
 
 type PreparedUpdate = { version: string; notes?: string | null };
 type Phase = "idle" | "checking" | "ready" | "saving" | "installing" | "error" | "current";

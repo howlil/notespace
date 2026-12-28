@@ -1,8 +1,8 @@
 import { Suspense, useCallback } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { prepareActiveWorkspaceForDelete } from "../shell/active-workspace-store";
-import { openAppSettings } from "../shell/app-shell-store";
-import { pruneDeletedWorkspace, syncEntityTitle } from "../shell/browser-nav-store";
+import { prepareActiveWorkspaceForDelete } from "../shell/stores/active-workspace-store";
+import { openAppSettings } from "../shell/stores/app-shell-store";
+import { pruneDeletedWorkspace, syncEntityTitle } from "../shell/stores/browser-nav-store";
 import { openWorkspaceFromCanvas } from "../shell/PersistentAppShell";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 import { LazyCanvasEditor } from "../../modules/canvas";

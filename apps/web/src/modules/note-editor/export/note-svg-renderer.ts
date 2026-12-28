@@ -15,8 +15,8 @@ import {
   normalizeMermaidSource,
   sanitizeMermaidSvg,
 } from "../lib/note-mermaid.ts";
-import { findBlockPreviewInDoc } from "../model/note-doc-helpers.ts";
-import { ensureNoteDocument } from "../model/note-markdown-codec.ts";
+import { findBlockPreviewInDoc } from "../model/doc/note-doc-helpers.ts";
+import { ensureNoteDocument } from "../model/doc/note-markdown-codec.ts";
 import {
   escapeXml,
   estimateTextWidth,
@@ -56,7 +56,7 @@ export type NoteExportPropertyBadge = {
   value: string;
 };
 
-/** Adaptive Note card tints: calm paper-dyed tones in Light mode and atmospheric dark surfaces in Dark mode. */
+/** Paper-dyed Note card tints for light-mode SVG export. */
 const LIGHT_CARD_COLORS: Record<NoteCardColor, CardPalette> = {
   default: { background: "#FFFDF9", border: "#E1DACD" },
   blue: { background: "#E4EEF8", border: "#BFD4EC" },

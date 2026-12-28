@@ -31,7 +31,7 @@ import {
   type PendingNoteCopy,
 } from "../../../entities/note";
 import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../entities/workspace-shortcut";
-import { arrowKeyDirection, nextTileInDirection } from "../objects/shortcut/shortcut-navigation";
+import { arrowKeyDirection, nextTileInDirection } from "../objects/shortcut/model/shortcut-navigation";
 import {
   WorkspaceShortcutContextMenu,
   type WorkspaceShortcutTileDetail,
@@ -45,23 +45,23 @@ import {
   parseIsoDateUtc,
   type JournalCalendarConfig,
 } from "../objects/journal/JournalCalendarDialog";
-import { ensureJournalNote, getJournalOverview } from "../../../platform/api/journal-api";
+import { ensureJournalNote, ensureJournalNotesBatch, getJournalOverview } from "../../../platform/api/journal-api";
 import { createNote, createNoteInstance, deleteNote, getNote, updateNote, type CreateNoteInstanceRequest, type CreateNoteInstanceResult, type Note } from "../../../platform/api/note-api";
 import { ALLOWED_MEDIA_ACCEPT, uploadNoteMediaAsset } from "../../../platform/api/media-asset-api";
 import { fetchMediaMetadata } from "../../../platform/api/note-transcript-api";
 import { createWorkspace, deleteWorkspace, updateWorkspaceCanvas } from "../../../platform/api/workspace-api";
 import { uploadNoteImageAsset } from "../../../platform/assets/image-api";
 import { loadImageAsset, storeImageAsset } from "../../../platform/assets/image-store";
-import { notifyLibraryChanged } from "../../../platform/api/library-invalidation";
+import { notifyLibraryChanged, subscribeEntityEvents } from "../../../platform/api/library-invalidation";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";
 import { hasActiveOverlay, isFocusedInCanvasSurface, isTextInputTarget } from "../../../shared/browser/keyboard-guards";
 import { DEFAULT_THEME_PALETTE, paletteCanvasColor, type ThemePalette } from "../../../shared/ui/theme/theme-model";
 import type { ExternalStore } from "../../../shared/lib/store";
 import { useStore } from "../../../shared/lib/use-store";
 import {
-  appendBlocksToNoteDocument,
   createCompactResourceBlock,
   createExternalImageBlock,
+  enqueuePdfBackgroundIndex,
   extractExternalResourcesFromDataTransfer,
   extractHighlightCardView,
   extractSourceLocationFromMarkdown,
@@ -69,7 +69,8 @@ import {
   formatTimestamp,
   getSharedNoteStore,
   hasPotentialExternalResourceDrop,
-  MarkdownNoteEditor,
+  insertBlocksIntoNoteDocument,
+  BlockNoteEditor,
   markdownToNoteDocument,
   NoteReadView,
   noteDocBodyExcerpt,
@@ -81,6 +82,7 @@ import {
   useNoteSurfaceActions,
   type CanvasNoteStore,
   type ExtractedExternalResource,
+  type NoteDocumentBlockInsertionTarget,
   type SideCardOpenOptions,
 } from "../../note-editor";
 import {
@@ -109,18 +111,19 @@ import { readStoredLibraryItems, writeStoredLibraryItems } from "./assets/canvas
 import { useCanvasAssets } from "./assets/use-canvas-assets";
 import { executeNativeAction } from "./excalidraw-bridge/CanvasNativeActions";
 import { useCanvasPinch } from "./viewport/use-canvas-pinch";
-import { mergeDiagramHistory, sameDiagramSelection, sameStructuredDiagrams } from "./canvas-state";
+import { mergeDiagramHistory, sameDiagramSelection, sameStructuredDiagrams } from "./model/canvas-state";
 import {
   captureObjectGeometryMap,
   canvasBackgroundColor,
   codeOverlayElements,
+  compactDeletedElements,
   sceneSignature,
-} from "./canvas-scene-state";
-import { createCanvasController, isOverlayBlockingCanvas, type CanvasController } from "./canvas-controller";
-import { CanvasControllerProvider } from "./CanvasControllerContext";
-import { CANVAS_RESIZE_ADAPTERS, decorateDirectionalSpawnWithPlugins } from "./canvas-object-registry";
-import { createSpatialUndoTimeline } from "./spatial-undo-timeline";
-import { stripMigratedMindmapElements, useCanvasExcalidrawBridge } from "./use-canvas-excalidraw-bridge";
+} from "./state/canvas-scene-state";
+import { createCanvasController, isOverlayBlockingCanvas, type CanvasController } from "./state/canvas-controller";
+import { CanvasControllerProvider } from "./state/CanvasControllerContext";
+import { CANVAS_RESIZE_ADAPTERS, decorateDirectionalSpawnWithPlugins } from "./state/canvas-object-registry";
+import { createSpatialUndoTimeline } from "./model/spatial-undo-timeline";
+import { stripMigratedMindmapElements, useCanvasExcalidrawBridge } from "./excalidraw-bridge/use-canvas-excalidraw-bridge";
 import { useCanvasExportBridge } from "./use-canvas-export-bridge";
 import { useCanvasSurfaceEvents } from "./use-canvas-surface-events";
 import { CanvasOverlayLayers } from "./CanvasOverlayLayers";
@@ -151,7 +154,7 @@ import {
   type StructuredDiagram,
 } from "../objects/diagram/model/diagram";
 import { useCanvasDiagramCommands } from "../objects/diagram/use-canvas-diagram-commands";
-import { type DirectionalSpawnDirection } from "../objects/flowchart/CanvasDirectionalSpawn";
+import { type DirectionalSpawnDirection } from "../objects/flowchart/model/CanvasDirectionalSpawn";
 import { CanvasFlowchartHandles } from "../objects/flowchart/CanvasFlowchartHandles";
 import {
   activeDirectionFromFlowchartState,
@@ -170,7 +173,7 @@ import {
   buildWorkspaceOutlineTree,
   computeAutoGrownSectionUpdates,
   type WorkspaceOutlineSection,
-} from "../objects/frame/section-model";
+} from "../objects/frame/model/section-model";
 import { listConnectedObjects } from "../objects/connection/model/connected-objects";
 import { readConnectionLabel, withConnectionLabelData } from "../objects/connection/model/connection-model";
 
@@ -359,7 +362,29 @@ function CanvasViewportChrome({
       }),
     [mindmaps],
   );
-  const showBackToContent = isViewportEmptyOfElements(elements, viewport, surfaceSize, mindmapBounds);
+  const sceneBounds = useMemo(
+    () => computeSceneBounds(elements, mindmapBounds),
+    [elements, mindmapBounds],
+  );
+  const showBackToContent = (() => {
+    if (!sceneBounds || viewport.zoom <= 0 || surfaceSize.width <= 0 || surfaceSize.height <= 0) {
+      return false;
+    }
+    const margin = 24;
+    const viewMinX = -viewport.scrollX - margin;
+    const viewMinY = -viewport.scrollY - margin;
+    const viewMaxX = surfaceSize.width / viewport.zoom - viewport.scrollX + margin;
+    const viewMaxY = surfaceSize.height / viewport.zoom - viewport.scrollY + margin;
+    if (
+      sceneBounds.maxX < viewMinX
+      || sceneBounds.minX > viewMaxX
+      || sceneBounds.maxY < viewMinY
+      || sceneBounds.minY > viewMaxY
+    ) {
+      return true;
+    }
+    return isViewportEmptyOfElements(elements, viewport, surfaceSize, mindmapBounds);
+  })();
   const narrowCanvas = surfaceSize.width > 0 && surfaceSize.width <= 680;
   return (
     <CanvasViewportBar
@@ -399,9 +424,10 @@ export default function CanvasEditor({
       parsedMindmaps,
     );
     const didMigrate = migration.migratedCount > 0 || migration.migratedElementIds.size > 0;
-    const cleanElements = didMigrate
+    const migratedElements = didMigrate
       ? stripMigratedMindmapElements(rawElements, migration.migratedElementIds)
       : rawElements;
+    const cleanElements = compactDeletedElements(migratedElements);
     const data: Record<string, unknown> = { ...initial.data, elements: cleanElements };
     delete data.files;
     delete data[DIAGRAM_DATA_KEY];
@@ -482,7 +508,7 @@ export default function CanvasEditor({
   const [selectedMindmapIds, setSelectedMindmapIds] = useState<ReadonlySet<string>>(() => new Set());
   const [editingMindmapNodeId, setEditingMindmapNodeId] = useState<string | null>(null);
   const [externalMindmapDropTarget, setExternalMindmapDropTarget] = useState<NativeMindmapSelection | null>(null);
-  const [dropTargetNoteElementId, setDropTargetNoteElementId] = useState<string | null>(null);
+  const [dropTargetNote, setDropTargetNote] = useState<{ elementId: string; indicatorTop: number | null } | null>(null);
   const [mindmapPreviewRevision, setMindmapPreviewRevision] = useState(0);
   const [canvasApi, setCanvasApi] = useState<ExcalidrawImperativeAPI | null>(null);
 
@@ -738,18 +764,43 @@ export default function CanvasEditor({
   useEffect(() => {
     if (mindmapNoteIds.length === 0) return;
     const unsubs: Array<() => void> = [];
+    const mindmapIdSet = new Set(mindmapNoteIds);
     if (noteStore) {
+      const readTrackedEntries = () => {
+        const entries = noteStore.getSnapshot().entries;
+        const map = new Map<string, unknown>();
+        for (const id of mindmapNoteIds) {
+          map.set(id, entries[id]);
+        }
+        return map;
+      };
+      let prevEntries = readTrackedEntries();
       unsubs.push(noteStore.subscribe(() => {
+        const entries = noteStore.getSnapshot().entries;
+        let changed = false;
+        for (const id of mindmapNoteIds) {
+          if (entries[id] !== prevEntries.get(id)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return;
+        prevEntries = readTrackedEntries();
         setMindmapPreviewRevision((prev) => prev + 1);
       }));
     }
-    unsubs.push(subscribeHighlightSync(() => {
-      setMindmapPreviewRevision((prev) => prev + 1);
+    unsubs.push(subscribeHighlightSync((event) => {
+      if (
+        (event.highlightNoteId && mindmapIdSet.has(event.highlightNoteId))
+        || (event.sourceNoteId && mindmapIdSet.has(event.sourceNoteId))
+      ) {
+        setMindmapPreviewRevision((prev) => prev + 1);
+      }
     }));
     return () => {
       for (const unsub of unsubs) unsub();
     };
-  }, [mindmapNoteIds.length, noteStore]);
+  }, [mindmapNoteIds, noteStore]);
 
   const resolveMindmapCardPreview = useCallback((noteId: string): MindmapCardPreview | null => {
     // Depend on mindmapPreviewRevision so layout/previews refresh live when noteStore or highlight tone updates.
@@ -806,7 +857,7 @@ export default function CanvasEditor({
           className="overflow-visible px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
           onWheel={(event) => event.stopPropagation()}
         >
-          <MarkdownNoteEditor
+          <BlockNoteEditor
             noteId={noteId}
             workspaceId={workspaceId}
             compactGutter
@@ -1296,6 +1347,7 @@ export default function CanvasEditor({
     placeLinkedNote,
     deleteSelectedNote,
     removeNotesByElementIds,
+    removeNoteElementsByNoteIds,
     restoreRemovedNotes,
     removeMissingNote,
     duplicateSelectedNote,
@@ -1331,6 +1383,7 @@ export default function CanvasEditor({
     canvasOverlayInteractionActive,
     viewModeEnabled: sceneState.viewModeEnabled,
     onCreateNote: createNoteWithMindmaps,
+    onSeedNote: noteStore?.seed,
     onDeleteNoteInstance: deleteNoteInstanceWithMindmaps,
     onFocusNote: focusNoteOnCanvas,
     onNoteRemoved: handleNoteRemovedForTimeline,
@@ -1348,6 +1401,16 @@ export default function CanvasEditor({
   });
   nativeNoteCopiesRef.current = resolveNativeNoteCopies;
   spawnedNoteRef.current = spawnConnectedNote;
+
+  // Immediately strip any Note card from the Canvas when it is moved to Trash or deleted from any surface.
+  useEffect(() => {
+    if (sceneState.viewModeEnabled) return undefined;
+    return subscribeEntityEvents((event) => {
+      if (event.kind === "card-deleted") {
+        removeNoteElementsByNoteIds([event.noteId]);
+      }
+    });
+  }, [removeNoteElementsByNoteIds, sceneState.viewModeEnabled]);
 
   const handleSpatialUndo = useCallback((): boolean => {
     const timeline = spatialUndoTimelineRef.current;
@@ -1747,12 +1810,21 @@ export default function CanvasEditor({
     emitOutline();
 
     if (!noteStore || currentCanvasNoteIds.size === 0) return;
-    return noteStore.subscribe(() => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = noteStore.subscribe(() => {
       const nextTitlesSignature = computeTitlesSignature();
       if (nextTitlesSignature === lastTitlesSignature) return;
       lastTitlesSignature = nextTitlesSignature;
-      emitOutline();
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        emitOutline();
+      }, 180);
     });
+    return () => {
+      unsubscribe();
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+    };
   }, [
     currentCanvasNoteIds,
     nativeMindmaps,
@@ -1806,6 +1878,13 @@ export default function CanvasEditor({
       const text = formatSourceMediaMarkdown({ title, mediaType, src: uploaded.src, includeHeading: false });
       const updated = await updateNote(created.id, markdownToNoteDocument(text), created.revision);
       noteStore?.seed(updated);
+      if (mediaType === "pdf") {
+        enqueuePdfBackgroundIndex({
+          sourceNoteId: updated.id,
+          assetId: uploaded.assetId,
+          assetUrl: uploaded.src,
+        });
+      }
       await placeLinkedNoteOrAttach(updated.id, clientPoint ? { clientPoint } : undefined);
       notifyLibraryChanged();
       reportCanvasSuccess(`Uploaded ${file.name}`);
@@ -1814,12 +1893,75 @@ export default function CanvasEditor({
     }
   }, [noteStore, placeLinkedNoteOrAttach, reportCanvasAssetError, reportCanvasSuccess]);
 
+  const resolveCardDropInsertion = useCallback((
+    card: HTMLElement,
+    cardRect: DOMRect,
+    clientY: number,
+  ): (NoteDocumentBlockInsertionTarget & { indicatorTop: number | null }) | undefined => {
+    const contentRoot = card.querySelector<HTMLElement>(".notespace-note-content");
+    if (!contentRoot) return undefined;
+
+    const children = Array.from(contentRoot.children).filter(
+      (child): child is HTMLElement => child instanceof HTMLElement,
+    );
+    if (children.length === 0) return undefined;
+
+    let bestIndex = -1;
+    let bestRect: DOMRect | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    let bestBlockId: string | null = null;
+
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      const rect = child.getBoundingClientRect();
+      if (rect.height === 0 && rect.width === 0) continue;
+      const directId = child.getAttribute("data-block-id") ?? child.getAttribute("data-note-block-id");
+      const nestedId = directId
+        ?? child.querySelector("[data-block-id], [data-note-block-id]")?.getAttribute("data-block-id")
+        ?? child.querySelector("[data-note-block-id]")?.getAttribute("data-note-block-id")
+        ?? null;
+
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        bestIndex = i;
+        bestRect = rect;
+        bestBlockId = nestedId;
+        bestDist = 0;
+        break;
+      }
+      const dist = clientY < rect.top ? rect.top - clientY : clientY - rect.bottom;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIndex = i;
+        bestRect = rect;
+        bestBlockId = nestedId;
+      }
+    }
+
+    if (bestIndex < 0 || !bestRect) return undefined;
+    const midY = (bestRect.top + bestRect.bottom) / 2;
+    const position: "before" | "after" = clientY < midY ? "before" : "after";
+    const edgeScreenY = position === "before" ? bestRect.top : bestRect.bottom;
+    const scaleY = card.offsetHeight > 0 && cardRect.height > 0 ? cardRect.height / card.offsetHeight : 1;
+    const localTop = Math.round((edgeScreenY - cardRect.top) / (scaleY || 1));
+    const maxTop = Math.max(8, (card.offsetHeight || Math.round(cardRect.height)) - 6);
+    const indicatorTop = Math.max(6, Math.min(maxTop, localTop));
+
+    return {
+      targetBlockId: bestBlockId,
+      position,
+      fallbackIndex: position === "before" ? bestIndex : bestIndex + 1,
+      indicatorTop,
+    };
+  }, []);
+
   const findNoteCardDropTargetAtPoint = useCallback((clientX: number, clientY: number): {
     kind: "canvas-note";
     elementId: string;
+    insertion?: NoteDocumentBlockInsertionTarget & { indicatorTop: number | null };
   } | {
     kind: "mindmap-note";
     noteId: string;
+    insertion?: NoteDocumentBlockInsertionTarget & { indicatorTop: number | null };
   } | null => {
     const surface = surfaceRef.current;
     if (!surface) return null;
@@ -1834,20 +1976,29 @@ export default function CanvasEditor({
         && clientY >= rect.top
         && clientY <= rect.bottom
       ) {
+        const insertion = resolveCardDropInsertion(card, rect, clientY);
         if (card.dataset.noteElement) {
-          return { kind: "canvas-note", elementId: card.dataset.noteElement };
+          return { kind: "canvas-note", elementId: card.dataset.noteElement, insertion };
         }
         if (card.dataset.mindmapNoteId) {
-          return { kind: "mindmap-note", noteId: card.dataset.mindmapNoteId };
+          return { kind: "mindmap-note", noteId: card.dataset.mindmapNoteId, insertion };
         }
       }
     }
     return null;
-  }, []);
+  }, [resolveCardDropInsertion]);
 
   const handleDropExternalResourcesOnNoteCard = useCallback(
     async (
-      target: { kind: "canvas-note"; elementId: string } | { kind: "mindmap-note"; noteId: string },
+      target: {
+        kind: "canvas-note";
+        elementId: string;
+        insertion?: NoteDocumentBlockInsertionTarget;
+      } | {
+        kind: "mindmap-note";
+        noteId: string;
+        insertion?: NoteDocumentBlockInsertionTarget;
+      },
       extracted: readonly ExtractedExternalResource[],
     ) => {
       if (extracted.length === 0) return;
@@ -1900,8 +2051,10 @@ export default function CanvasEditor({
           if (resourceType === "pdf") {
             const created = await createNote(emptyNoteDocument(), { kind: "source" });
             let updated;
+            let uploadedAsset: { assetId: string; src: string };
             try {
               const uploaded = await uploadNoteMediaAsset(created.id, file);
+              uploadedAsset = uploaded;
               updated = await updateNote(
                 created.id,
                 markdownToNoteDocument(formatSourceMediaMarkdown({ title, mediaType: "pdf", src: uploaded.src })),
@@ -1912,6 +2065,11 @@ export default function CanvasEditor({
               throw uploadError;
             }
             store.seed(updated);
+            enqueuePdfBackgroundIndex({
+              sourceNoteId: updated.id,
+              assetId: uploadedAsset.assetId,
+              assetUrl: uploadedAsset.src,
+            });
             notifyLibraryChanged();
             blocks.push(createCompactResourceBlock({
               mediaType: "pdf",
@@ -1939,7 +2097,7 @@ export default function CanvasEditor({
           store.seed(loaded);
           currentDoc = loaded.document;
         }
-        const nextDoc = appendBlocksToNoteDocument(currentDoc, blocks);
+        const nextDoc = insertBlocksIntoNoteDocument(currentDoc, blocks, target.insertion);
         store.queue(noteId, nextDoc);
         if (element && reference?.compact === true) {
           toggleFoldNote(element.id, reference);
@@ -1997,7 +2155,7 @@ export default function CanvasEditor({
 
     void (async () => {
       const entryMap = config.onlyPopulated
-        ? new Map((await getJournalOverview()).entries.map((e) => [e.date, e]))
+        ? new Map((await getJournalOverview({ includeTodos: false })).entries.map((e) => [e.date, e]))
         : null;
 
       const dateEntries: Array<{ iso: string; utcMs: number }> = [];
@@ -2018,7 +2176,7 @@ export default function CanvasEditor({
 
       toastId = showToast({
         kind: "loading",
-        message: `Preparing journal cards (0/${dateEntries.length})…`,
+        message: `Preparing ${dateEntries.length} journal card${dateEntries.length === 1 ? "" : "s"}…`,
         duration: Infinity,
         action: {
           label: "Cancel",
@@ -2028,26 +2186,10 @@ export default function CanvasEditor({
         },
       });
 
-      const journals = new Array<Note | null>(dateEntries.length).fill(null);
-      let nextIndex = 0;
-      let completed = 0;
-      const workerCount = Math.min(4, dateEntries.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (!cancelled) {
-          const idx = nextIndex++;
-          if (idx >= dateEntries.length) break;
-          const journal = await ensureJournalNote(dateEntries[idx]!.iso);
-          journals[idx] = journal;
-          noteStore?.seed(journal);
-          completed += 1;
-          if (!cancelled && toastId) {
-            updateToast(toastId, {
-              message: `Preparing journal cards (${completed}/${dateEntries.length})…`,
-            });
-          }
-        }
-      });
-      await Promise.all(workers);
+      const journals = await ensureJournalNotesBatch(dateEntries.map((entry) => entry.iso));
+      for (const journal of journals) {
+        if (journal) noteStore?.seed(journal);
+      }
 
       if (cancelled) {
         if (toastId) dismissToast(toastId);
@@ -2929,7 +3071,7 @@ export default function CanvasEditor({
           const insideEditableNote = event.target instanceof Element
             && Boolean(event.target.closest("[data-note-editing='true'], [data-notespace-block-editor]"));
           if (insideEditableNote) {
-            if (dropTargetNoteElementId !== null) setDropTargetNoteElementId(null);
+            if (dropTargetNote !== null) setDropTargetNote(null);
             return;
           }
           if (hasPotentialExternalResourceDrop(event.dataTransfer)) {
@@ -2938,12 +3080,19 @@ export default function CanvasEditor({
               event.preventDefault();
               event.stopPropagation();
               if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-              const nextHighlightId = target.kind === "canvas-note" ? target.elementId : null;
-              if (dropTargetNoteElementId !== nextHighlightId) setDropTargetNoteElementId(nextHighlightId);
+              const nextHighlight = target.kind === "canvas-note"
+                ? { elementId: target.elementId, indicatorTop: target.insertion?.indicatorTop ?? null }
+                : null;
+              if (
+                dropTargetNote?.elementId !== nextHighlight?.elementId
+                || dropTargetNote?.indicatorTop !== nextHighlight?.indicatorTop
+              ) {
+                setDropTargetNote(nextHighlight);
+              }
               return;
             }
           }
-          if (dropTargetNoteElementId !== null) setDropTargetNoteElementId(null);
+          if (dropTargetNote !== null) setDropTargetNote(null);
           const hasMedia = Array.from(event.dataTransfer?.files ?? []).some((file) => isMediaMimeType(file.type))
             || Array.from(event.dataTransfer?.items ?? []).some((item) => item.kind === "file" && isMediaMimeType(item.type));
           if (!hasMedia) return;
@@ -2951,14 +3100,14 @@ export default function CanvasEditor({
           event.stopPropagation();
         }}
         onDragLeave={(event) => {
-          if (dropTargetNoteElementId === null) return;
+          if (dropTargetNote === null) return;
           const nextTarget = event.relatedTarget as Node | null;
           if (!nextTarget || !surfaceRef.current?.contains(nextTarget)) {
-            setDropTargetNoteElementId(null);
+            setDropTargetNote(null);
           }
         }}
         onDropCapture={(event) => {
-          if (dropTargetNoteElementId !== null) setDropTargetNoteElementId(null);
+          if (dropTargetNote !== null) setDropTargetNote(null);
           if (mode === "map" || sceneState.viewModeEnabled) return;
           const insideEditableNote = event.target instanceof Element
             && Boolean(event.target.closest("[data-note-editing='true'], [data-notespace-block-editor]"));
@@ -3013,7 +3162,8 @@ export default function CanvasEditor({
           selectedMindmapIds={selectedMindmapIds}
           editingMindmapNodeId={editingMindmapNodeId}
           externalMindmapDropTarget={externalMindmapDropTarget}
-          dropTargetNoteElementId={dropTargetNoteElementId}
+          dropTargetNoteElementId={dropTargetNote?.elementId ?? null}
+          dropTargetNoteIndicatorTop={dropTargetNote?.indicatorTop ?? null}
           resolveMindmapCardPreview={resolveMindmapCardPreview}
           renderMindmapCardBody={renderMindmapCardBody}
           onChangeMindmaps={(next, meta) => commitMindmaps(next, { recordHistory: meta?.recordHistory })}
@@ -3055,6 +3205,7 @@ export default function CanvasEditor({
           onAutoResizeNote={resizeNote}
           onMoveNote={moveNote}
           onRemoveMissingNote={removeMissingNote}
+          onRemoveNotesByIds={sceneState.viewModeEnabled ? undefined : removeNoteElementsByNoteIds}
           onSuccess={reportCanvasSuccess}
           onError={reportCanvasAssetError}
         />

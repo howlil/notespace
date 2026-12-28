@@ -42,7 +42,7 @@ import { useToast } from "../../../shared/ui/feedback/toast-provider";
 import type { ThemePalette } from "../../../shared/ui/theme/theme-model";
 import { WorkspaceCrudDialogs } from "../dialogs/WorkspaceCrudDialogs";
 import { buildWorkspaceTree } from "../model/hierarchy";
-import { useLibraryRevision } from "../use-library-revision";
+import { useLibraryRevision } from "../collection/use-library-revision";
 import type { WorkspaceLibraryModel } from "../collection/use-workspace-library";
 import { syncMapCanvasSnapshot } from "./map-canvas-sync";
 import {

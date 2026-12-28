@@ -5,7 +5,7 @@ import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/t
 import { useCallback, type RefObject } from "react";
 import { notePlacement } from "../../../../entities/note";
 import { withCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
-import { codeOverlayElements } from "../../core/canvas-scene-state";
+import { codeOverlayElements } from "../../core/state/canvas-scene-state";
 import { excalidrawConnectionRouter } from "../../core/excalidraw-bridge/connection-router";
 import { isBoundConnection } from "../connection/model/connection-sync";
 import { planSectionMove } from "../connection/model/section-connections";
@@ -19,7 +19,7 @@ import {
   findDeepestContainingFrame,
   readSectionParentFrameId,
   withSectionParentFrameId,
-} from "./section-model";
+} from "./model/section-model";
 
 type UseCanvasSectionsParams = {
   apiRef: RefObject<ExcalidrawImperativeAPI | null>;

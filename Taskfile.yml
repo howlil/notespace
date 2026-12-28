@@ -111,7 +111,7 @@ tasks:
     cmds:
       - task: test:web
         vars:
-          TEST: apps/web/src/modules/canvas/core/canvas-scene-state.test.ts
+          TEST: apps/web/src/modules/canvas/core/state/canvas-scene-state.test.ts
       - task: perf:persistence
 
   perf:persistence:
@@ -171,13 +171,20 @@ tasks:
       - task: desktop:prepare
       - task: desktop:run
 
+  desktop:dev:fast:
+    desc: Fast desktop dev loop (skips full web production build; uses live Vite HMR + fresh Go sidecar)
+    cmds:
+      - task: desktop:stop
+      - node scripts/dev/prepare-desktop-sidecar.mjs
+      - task: desktop:run
+
   desktop:run:
     internal: true
     dir: apps/desktop/src-tauri
     env:
       NOTESPACE_DEV_SERVER_URL: http://127.0.0.1:3000
     cmds:
-      - cargo tauri dev
+      - cargo tauri dev --config tauri.dev.conf.json
 
   desktop:build:
     desc: Build the desktop application for the current host platform

@@ -14,8 +14,8 @@ import {
   WorkspaceEntityIcon,
 } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
-import { openAppSettings, openQuickOpen } from "../shell/app-shell-store";
-import { openBackgroundTab } from "../shell/browser-nav-store";
+import { openAppSettings, openQuickOpen } from "../shell/stores/app-shell-store";
+import { openBackgroundTab } from "../shell/stores/browser-nav-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
 type Props = {

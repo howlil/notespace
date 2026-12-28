@@ -52,24 +52,24 @@ func subpackageViolation(sourcePackage, targetImport string) string {
 		if isInternal && (targetInternal == "domain" || strings.HasPrefix(targetInternal, "domain/")) {
 			return "infra/sqlite must stay domain-free; inject hooks from infra/store instead"
 		}
-		if isInternal && (targetInternal == "infra/store" || strings.HasPrefix(targetInternal, "infra/store/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
+		if isInternal && (targetInternal == "infra/store" || strings.HasPrefix(targetInternal, "infra/store/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript" || targetInternal == "infra/aicli" || targetInternal == "infra/localml") {
 			return "infra/sqlite must not import " + targetInternal
 		}
 	case sourcePackage == "infra/store/paging":
 		if targetImport == "database/sql" {
 			return "infra/store/paging must remain SQL-free"
 		}
-		if isInternal && (targetInternal == "infra/store" || targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
+		if isInternal && (targetInternal == "infra/store" || targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript" || targetInternal == "infra/aicli" || targetInternal == "infra/localml") {
 			return "infra/store/paging must not import " + targetInternal
 		}
 	case sourcePackage == "infra/store" || strings.HasPrefix(sourcePackage, "infra/store/"):
 		if targetImport == "net/http" {
 			return "infra/store must not import net/http"
 		}
-		if isInternal && (targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
+		if isInternal && (targetInternal == "infra/eraser" || targetInternal == "infra/transcript" || targetInternal == "infra/aicli" || targetInternal == "infra/localml") {
 			return "infra/store must not import " + targetInternal
 		}
-	case sourcePackage == "infra/eraser" || sourcePackage == "infra/transcript":
+	case sourcePackage == "infra/eraser" || sourcePackage == "infra/transcript" || sourcePackage == "infra/aicli" || sourcePackage == "infra/localml":
 		if targetImport == "database/sql" {
 			return sourcePackage + " must not import database/sql"
 		}
@@ -78,12 +78,12 @@ func subpackageViolation(sourcePackage, targetImport string) string {
 		}
 	}
 
-	// Tier 2: httpapi must never touch SQL, sqlite, eraser, or transcript directly.
+	// Tier 2: httpapi must never touch SQL, sqlite, eraser, transcript, aicli, or localml directly.
 	if sourcePackage == "httpapi" || strings.HasPrefix(sourcePackage, "httpapi/") {
 		if targetImport == "database/sql" {
 			return "httpapi must not import database/sql"
 		}
-		if isInternal && (targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript") {
+		if isInternal && (targetInternal == "infra/sqlite" || strings.HasPrefix(targetInternal, "infra/sqlite/") || targetInternal == "infra/eraser" || targetInternal == "infra/transcript" || targetInternal == "infra/aicli" || targetInternal == "infra/localml") {
 			return "httpapi must not import " + targetInternal
 		}
 	}
@@ -125,9 +125,21 @@ func TestSubpackageBoundaryGuard(t *testing.T) {
 		{"infra/store/paging", modulePrefix + "infra/sqlite"},
 		{"infra/eraser", "database/sql"},
 		{"infra/eraser", modulePrefix + "infra/store"},
+		{"infra/transcript", "database/sql"},
+		{"infra/transcript", modulePrefix + "infra/store"},
+		{"infra/aicli", "database/sql"},
+		{"infra/aicli", modulePrefix + "infra/store"},
+		{"infra/localml", "database/sql"},
+		{"infra/localml", modulePrefix + "infra/store"},
+		{"infra/store", modulePrefix + "infra/aicli"},
+		{"infra/store", modulePrefix + "infra/localml"},
+		{"infra/store", modulePrefix + "infra/transcript"},
 		{"httpapi/handler", "database/sql"},
 		{"httpapi/handler", modulePrefix + "infra/sqlite"},
 		{"httpapi/handler", modulePrefix + "infra/eraser"},
+		{"httpapi/handler", modulePrefix + "infra/aicli"},
+		{"httpapi/handler", modulePrefix + "infra/localml"},
+		{"httpapi/handler", modulePrefix + "infra/transcript"},
 		{"httpapi/handler", modulePrefix + "httpapi"},
 		{"httpapi/handler", modulePrefix + "httpapi/middleware"},
 		{"httpapi/middleware", modulePrefix + "infra/store"},
@@ -147,6 +159,9 @@ func TestSubpackageBoundaryGuard(t *testing.T) {
 		{"infra/store", modulePrefix + "infra/sqlite"},
 		{"infra/store", modulePrefix + "domain"},
 		{"infra/eraser", modulePrefix + "domain"},
+		{"infra/transcript", modulePrefix + "domain"},
+		{"infra/aicli", modulePrefix + "domain"},
+		{"infra/localml", modulePrefix + "domain"},
 		{"httpapi/middleware", modulePrefix + "httpapi/transport"},
 		{"httpapi/handler", modulePrefix + "httpapi/transport"},
 		{"httpapi/handler", modulePrefix + "infra/store"},

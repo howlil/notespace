@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directionalSpawnPosition, spawnConnectedStructuredNode } from "../../flowchart/CanvasDirectionalSpawn.ts";
+import { directionalSpawnPosition, spawnConnectedStructuredNode } from "../../flowchart/model/CanvasDirectionalSpawn.ts";
 import {
   addCatalogNode,
   connectDiagramNodes,

@@ -11,45 +11,58 @@ export {
 export {
   CanvasNoteStoreProvider,
   getSharedNoteStore,
+  useCanvasNoteSaveStatus,
   useCanvasNoteSnapshot,
   useCanvasNoteStore,
   useReferencedCanvasNote,
   useSharedNoteStore,
-} from "./use-note-store";
-export { ensureBlockIdInMarkdown, findBlockPreview, toggleNoteDetails, toggleNoteTask } from "./model/note-markdown";
+} from "./store/use-note-store";
 export {
   NoteSurfaceActionsProvider,
   useNoteSurfaceActions,
   type NoteSurfaceActions,
   type SideCardOpenOptions,
-} from "./note-surface-actions";
+} from "./surfaces/note-surface-actions";
 export { renderNoteLatex } from "./lib/note-math";
-export { InternalNoteLink, NoteEmbedCard, NoteBlockReferenceCard } from "./NoteReferenceCards";
+export { InternalNoteLink, NoteEmbedCard, NoteBlockReferenceCard } from "./surfaces/NoteReferenceCards";
 export {
   BlockNoteEditor,
   type BlockNoteEditorProps,
   type NoteActivationPoint,
-} from "./BlockNoteEditor";
-export { MarkdownNoteEditor, type MarkdownNoteEditorProps } from "./MarkdownNoteEditor";
-export { NoteLinkPopover, type NoteLinkPopoverProps } from "./NoteLinkPopover";
-export { NoteConflictBanner, type NoteConflictBannerProps } from "./NoteConflictBanner";
+} from "./editor/BlockNoteEditor";
+export { NoteLinkPopover, type NoteLinkPopoverProps } from "./editor/NoteLinkPopover";
+export { NoteConflictBanner, type NoteConflictBannerProps } from "./surfaces/NoteConflictBanner";
 export {
   UnresolvedReferencePopover,
   type UnresolvedReferencePopoverProps,
-} from "./UnresolvedReferencePopover";
-export { NoteTableToolbar, type NoteTableToolbarProps } from "./NoteTableToolbar";
-export { NoteVersionHistoryDialog, type NoteVersionHistoryDialogProps } from "./NoteVersionHistoryDialog";
-export { NoteInfoContent, type NoteInfoContentProps } from "./NoteInfoContent";
-export { NoteMentionPopover, type NoteMentionPopoverProps } from "./NoteMentionPopover";
-export { NoteReadView } from "./NoteReadView";
-export { NoteMediaEmbed, PdfCleanPreview } from "./NoteMediaEmbed";
+} from "./editor/UnresolvedReferencePopover";
+export { NoteTableToolbar, type NoteTableToolbarProps } from "./editor/NoteTableToolbar";
+export { NoteVersionHistoryDialog, type NoteVersionHistoryDialogProps } from "./surfaces/NoteVersionHistoryDialog";
+export { NoteInfoContent, type NoteInfoContentProps } from "./surfaces/NoteInfoContent";
+export { NoteMentionPopover, type NoteMentionPopoverProps } from "./editor/NoteMentionPopover";
+export { NoteReadView } from "./surfaces/NoteReadView";
+export { NoteMediaEmbed, PdfCleanPreview } from "./blocks/NoteMediaEmbed";
 export {
   NoteSourcePanel,
   type NoteSourcePanelProps,
   type SourceHighlightsMindmapInput,
-} from "./NoteSourcePanel";
-export { PdfInteractiveReader, type PdfInteractiveReaderProps } from "./PdfInteractiveReader";
-export { PDF_HIGHLIGHT_SWATCHES } from "./model/pdf-geometry";
+} from "./pdf/NoteSourcePanel";
+export { PdfInteractiveReader, type PdfInteractiveReaderProps } from "./pdf/PdfInteractiveReader";
+export {
+  triggerPdfReindex,
+  usePdfIndexStatus,
+  type PdfIndexState,
+  type PdfIndexStatusKind,
+} from "./store/pdf-index-status";
+export {
+  enqueuePdfBackgroundIndex,
+  type PdfBackgroundIndexJob,
+} from "./pdf/pdf-background-indexer";
+export {
+  PDF_HIGHLIGHT_SWATCHES,
+  createOptimisticHighlightId,
+  isOptimisticHighlightId,
+} from "./model/pdf/pdf-geometry";
 export {
   exportTranscript,
   formatTranscriptClock,
@@ -57,48 +70,44 @@ export {
   parseTranscriptInput,
   type TranscriptExportFormat,
   type TranscriptSegment,
-} from "./model/note-transcript";
+} from "./model/pdf/note-transcript";
 export {
-  extractPrimaryMediaFromMarkdown,
   extractSourceLocationFromMarkdown,
   formatHighlightCardMarkdown,
   formatSourceMediaMarkdown,
   formatTimestamp,
   parseInlinePdfCardLink,
   parseMediaLink,
-  parseMediaPlaceholder,
   parseSourceLocationFromHref,
   parseTimestampSeconds,
   parseYouTubeVideoId,
-  restorePrimaryMediaDirectiveInMarkdown,
-  stripPrimaryMediaDirectiveFromMarkdown,
   withMediaWidth,
   type NoteMediaItem,
   type NoteMediaType,
   type SourceLocation,
-} from "./model/note-media";
+} from "./model/doc/note-media";
 export {
   extractHighlightCardView,
   restoreHighlightSourceBlock,
   type HighlightCardView,
-} from "./model/note-doc-helpers";
+} from "./model/doc/note-doc-helpers";
 export {
   appendBlocksToNoteDocument,
-  appendImageBlocksToNoteDocument,
   createCompactResourceBlock,
   createExternalImageBlock,
   extractExternalImagesFromDataTransfer,
   extractExternalResourcesFromDataTransfer,
-  hasPotentialExternalImageDrop,
   hasPotentialExternalResourceDrop,
+  insertBlocksIntoNoteDocument,
   type ExtractedExternalImage,
   type ExtractedExternalResource,
-} from "./model/external-image-drop";
-export { NoteCardPreview } from "./NoteCardPreview";
-export { BUILTIN_CARD_TEMPLATES, type NoteTemplateItem } from "./NoteSlashPopover";
-export { CardFilterMenu, type CardFilterMenuProps } from "./CardFilterMenu";
-export { TagPickerChips, type TagPickerChipsProps } from "./TagPickerChips";
-export { CardTagPropertiesSection, TagPropertyValueCell } from "./TagPropertyEditors";
+  type NoteDocumentBlockInsertionTarget,
+} from "./model/doc/external-image-drop";
+export { NoteCardPreview } from "./surfaces/NoteCardPreview";
+export { BUILTIN_CARD_TEMPLATES, type NoteTemplateItem } from "./editor/NoteSlashPopover";
+export { CardFilterMenu, type CardFilterMenuProps } from "./surfaces/CardFilterMenu";
+export { TagPickerChips, type TagPickerChipsProps } from "./blocks/TagPickerChips";
+export { CardTagPropertiesSection, TagPropertyValueCell } from "./blocks/TagPropertyEditors";
 export {
   TAG_OPTION_COLORS,
   TAG_PROPERTY_KINDS,
@@ -132,7 +141,7 @@ export {
   type KanbanColumn,
   type TagCardRecord,
   type TagTreeNode,
-} from "./model/tag-database";
+} from "./model/tag-database/tag-database";
 export {
   ROLLUP_AGGREGATIONS,
   TABLE_SUMMARY_MODES,
@@ -145,7 +154,7 @@ export {
   parseClipboardGrid,
   resolveCardPropertyValue,
   type FormulaContext,
-} from "./model/tag-database-computed";
+} from "./model/tag-database/tag-database-computed";
 export {
   NO_SELECTION,
   TITLE_FIELD,
@@ -162,11 +171,11 @@ export {
   type CellAddress,
   type TableGrid,
   type TableSelection,
-} from "./model/table-selection";
-export { DockedCardLibraryView } from "./DockedCardLibraryView";
-export { DockedSideCardsView, type SideCardsLayout } from "./DockedSideCardsView";
-export { CardDetailView } from "./CardDetailView";
-export { useNoteCollection } from "./use-note-collection";
+} from "./model/tag-database/table-selection";
+export { DockedCardLibraryView } from "./surfaces/DockedCardLibraryView";
+export { DockedSideCardsView, type SideCardsLayout } from "./surfaces/DockedSideCardsView";
+export { CardDetailView } from "./surfaces/CardDetailView";
+export { useNoteCollection } from "./store/use-note-collection";
 export type {
   Note,
   NoteCollectionScope,
@@ -208,11 +217,9 @@ export type {
 } from "../../platform/api/journal-api";
 export {
   detectMentionTrigger,
-  formatNoteMentionLink,
   type MentionTrigger,
   type MentionTriggerKind,
-} from "./model/mention-trigger";
-export { extractMarkdownHeadings, type MarkdownHeadingItem } from "./model/note-headings";
+} from "./model/doc/mention-trigger";
 export {
   noteCardSurfaceColors,
   renderNoteDocumentSvgBody,
@@ -225,7 +232,7 @@ export {
   formatHighlightsForNotes,
   type HighlightForNotes,
   type HighlightSummaryLike,
-} from "./model/highlight-annotation";
+} from "./model/pdf/highlight-annotation";
 export {
   emitHighlightSyncEvent,
   subscribeHighlightSync,
@@ -236,17 +243,17 @@ export {
   type HighlightSyncEvent,
   type HighlightSyncEventType,
   type HighlightSyncFilter,
-} from "./highlight-sync";
+} from "./store/highlight-sync";
 export {
   InlineMarkPopover,
   HIGHLIGHT_SWATCH_COLORS,
   type InlineMarkPopoverProps,
-} from "./InlineMarkPopover";
+} from "./editor/InlineMarkPopover";
 export {
   markdownToNoteDocument,
   noteDocumentToMarkdown,
   ensureNoteDocument,
-} from "./model/note-markdown-codec";
+} from "./model/doc/note-markdown-codec";
 export {
   extractPrimaryMediaFromDoc,
   stripPrimaryMediaFromDoc,
@@ -261,4 +268,4 @@ export {
   findBlockPreviewInDoc,
   type DocHeadingItem,
   type CardDocSections,
-} from "./model/note-doc-helpers";
+} from "./model/doc/note-doc-helpers";

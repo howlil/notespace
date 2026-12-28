@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { BookOpen, Info, LayoutGrid, ListTree, PanelRightClose } from "lucide-react";
+import { BookOpen, Info, LayoutGrid, ListTree, PanelRightClose, Sparkles } from "lucide-react";
 import type { Workspace } from "../../entities/workspace";
+import { noteFirstLine } from "../../entities/note";
 import type { Note } from "../../platform/api/note-api";
+import { DockedAIPanelView } from "../../modules/ai";
 import {
   DockedCardLibraryView,
   DockedSideCardsView,
@@ -25,15 +27,18 @@ import {
   requestFocusElementOnActiveCanvas,
   requestFocusNoteOnActiveCanvas,
   requestPlaceNoteOnActiveCanvas,
-} from "./active-workspace-store";
+} from "./stores/active-workspace-store";
 import { DockedOutlineView } from "./DockedOutlineView";
+import { openCardPopup } from "./stores/card-popup-store";
 import {
   RIGHT_DOCK_MAX_WIDTH,
   clampRightDockWidth,
+  clearPendingAIContext,
   clearRightDockLibraryTagFilter,
   closeRightDock,
   closeSideCard,
   filterRightDockLibraryByTag,
+  openAIWithContext,
   openNoteInSideCards,
   openRightDockMode,
   requestPlaceNoteDialog,
@@ -42,8 +47,9 @@ import {
   setRightDockWidth,
   toggleRightDock,
   toggleRightDockMode,
+  type PendingAIContext,
   type RightDockMode,
-} from "./right-dock-store";
+} from "./stores/right-dock-store";
 
 type Props = {
   activeWorkspace?: Workspace;
@@ -60,6 +66,7 @@ const RAIL_ITEMS: ReadonlyArray<{
   { mode: "sidecards", label: "Side Cards", shortcut: "Alt+2", icon: BookOpen },
   { mode: "info", label: "Info", shortcut: "Alt+3", icon: Info },
   { mode: "outline", label: "Outline", shortcut: "Alt+4", icon: ListTree },
+  { mode: "ai", label: "AI", shortcut: "Alt+5", icon: Sparkles },
 ];
 
 export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
@@ -77,6 +84,7 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   const workspaceChanged = prevWorkspaceIdRef.current !== activeWorkspace?.id;
 
   const contextNoteId = dock.selectedNoteId ?? activeCard?.id ?? null;
+  const activeCardTitle = activeCard ? (noteFirstLine(activeCard.document) || "Untitled card") : undefined;
   const hasActiveWorkspace = Boolean(activeWorkspace);
   const visibleRailItems = hasActiveWorkspace
     ? RAIL_ITEMS.filter((item) => item.mode !== "outline")
@@ -84,6 +92,30 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
   const effectiveMode: RightDockMode = hasActiveWorkspace && dock.mode === "outline"
     ? "library"
     : dock.mode;
+  const [hasOpenedAI, setHasOpenedAI] = useState(() => effectiveMode === "ai");
+
+  useEffect(() => {
+    if (effectiveMode === "ai") {
+      setHasOpenedAI(true);
+    }
+  }, [effectiveMode]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onAskAI = (event: Event) => {
+      const detail = (event as CustomEvent<Omit<PendingAIContext, "token">>).detail ?? {};
+      openAIWithContext({
+        ...detail,
+        ...(detail.noteId
+          ? {}
+          : activeCard
+            ? { noteId: activeCard.id, noteTitle: activeCardTitle }
+            : {}),
+      });
+    };
+    window.addEventListener("notespace:ask-ai", onAskAI);
+    return () => window.removeEventListener("notespace:ask-ai", onAskAI);
+  }, [activeCard, activeCardTitle]);
 
   useEffect(() => {
     if (hasActiveWorkspace && dock.open && dock.mode === "outline") {
@@ -166,10 +198,12 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           "2": "sidecards",
           "3": "info",
           "4": "outline",
+          "5": "ai",
           Digit1: "library",
           Digit2: "sidecards",
           Digit3: "info",
           Digit4: "outline",
+          Digit5: "ai",
         };
         const targetMode = keyMap[event.key] ?? keyMap[event.code];
         if (targetMode && !(hasActiveWorkspace && targetMode === "outline")) {
@@ -298,6 +332,9 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
           }}
         />
       );
+    }
+    if (effectiveMode === "ai") {
+      return null;
     }
     if (effectiveMode === "info") {
       return (
@@ -446,7 +483,63 @@ export function RightDockPanel({ activeWorkspace, activeCard }: Props) {
             </IconButton>
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
-            {renderDrawerContent()}
+            {hasOpenedAI && (
+              <div className={cn("h-full min-h-0", effectiveMode !== "ai" && "hidden")}>
+                <DockedAIPanelView
+                  activeWorkspaceId={activeWorkspace?.id}
+                  activeWorkspaceTitle={activeWorkspace?.title}
+                  selectedNoteId={contextNoteId}
+                  selectedNoteTitle={activeCardTitle}
+                  pendingContext={dock.pendingAIContext}
+                  onConsumePendingContext={clearPendingAIContext}
+                  onOpenCitation={(target) => {
+                    if (target.noteId) {
+                      if (target.page !== undefined || target.timestampSeconds !== undefined) {
+                        setDockHighlightBlockId(target.blockId ?? null);
+                        openNoteInSideCards(target.noteId, {
+                          focusDock: true,
+                          blockId: target.blockId ?? null,
+                          ...(target.page !== undefined ? { page: target.page } : {}),
+                          ...(target.timestampSeconds !== undefined
+                            ? { timestampSeconds: target.timestampSeconds }
+                            : {}),
+                        });
+                        openRightDockMode("sidecards");
+                        return;
+                      }
+                      openCardPopup(target.noteId);
+                      return;
+                    }
+                    if (target.elementId === "map_overview") {
+                      void navigate({ to: "/map" });
+                      return;
+                    }
+                    if (target.workspaceId) {
+                      if (
+                        activeWorkspace?.id === target.workspaceId
+                        && target.elementId
+                        && target.elementId !== "board_overview"
+                      ) {
+                        requestFocusElementOnActiveCanvas(target.elementId);
+                      } else {
+                        void navigate({
+                          to: "/workspaces/$workspaceId",
+                          params: { workspaceId: target.workspaceId },
+                          search: { noteId: undefined },
+                        });
+                      }
+                    }
+                  }}
+                  onSavedCard={(noteId) => {
+                    openNoteInSideCards(noteId, { focusDock: false });
+                  }}
+                  onPlaceSavedCard={activeWorkspace
+                    ? (noteId) => handlePlaceNote(noteId)
+                    : undefined}
+                />
+              </div>
+            )}
+            {effectiveMode !== "ai" && renderDrawerContent()}
           </div>
         </div>
         </motion.aside>

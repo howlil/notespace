@@ -4,7 +4,11 @@ import {
   isSafeNoteLink,
   NOTE_HIGHLIGHT_TONES,
   NOTE_TEXT_COLOR_TONES,
+  normalizeNoteFontFamily,
+  normalizeNoteFontSize,
   normalizeNoteHexColor,
+  type NoteFontFamily,
+  type NoteFontSize,
   type NoteHighlightValue,
   type NoteTextColorValue,
 } from "../../../entities/note";
@@ -36,6 +40,24 @@ declare module "@tiptap/core" {
       setHighlight: (tone?: NoteHighlightValue) => ReturnType;
       toggleHighlight: (tone?: NoteHighlightValue) => ReturnType;
       unsetHighlight: () => ReturnType;
+    };
+    superscript: {
+      setSuperscript: () => ReturnType;
+      toggleSuperscript: () => ReturnType;
+      unsetSuperscript: () => ReturnType;
+    };
+    subscript: {
+      setSubscript: () => ReturnType;
+      toggleSubscript: () => ReturnType;
+      unsetSubscript: () => ReturnType;
+    };
+    fontSize: {
+      setFontSize: (size: NoteFontSize) => ReturnType;
+      unsetFontSize: () => ReturnType;
+    };
+    fontFamily: {
+      setFontFamily: (family: NoteFontFamily) => ReturnType;
+      unsetFontFamily: () => ReturnType;
     };
   }
 }
@@ -232,6 +254,208 @@ export const SafeLinkMark = Link.extend({
           }
           return parentCommands?.toggleLink?.(attributes)(props) ?? false;
         },
+    };
+  },
+});
+
+export const SuperscriptMark = Mark.create({
+  name: "superscript",
+
+  excludes: "subscript",
+
+  parseHTML() {
+    return [
+      { tag: "sup" },
+      {
+        style: "vertical-align",
+        getAttrs: (value) => (value === "super" ? {} : false),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["sup", mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addCommands() {
+    return {
+      setSuperscript:
+        () =>
+        ({ commands }) =>
+          commands.setMark(this.name),
+      toggleSuperscript:
+        () =>
+        ({ commands }) =>
+          commands.toggleMark(this.name),
+      unsetSuperscript:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      "Mod-.": () => this.editor.commands.toggleSuperscript(),
+    };
+  },
+});
+
+export const SubscriptMark = Mark.create({
+  name: "subscript",
+
+  excludes: "superscript",
+
+  parseHTML() {
+    return [
+      { tag: "sub" },
+      {
+        style: "vertical-align",
+        getAttrs: (value) => (value === "sub" ? {} : false),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["sub", mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addCommands() {
+    return {
+      setSubscript:
+        () =>
+        ({ commands }) =>
+          commands.setMark(this.name),
+      toggleSubscript:
+        () =>
+        ({ commands }) =>
+          commands.toggleMark(this.name),
+      unsetSubscript:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      "Mod-,": () => this.editor.commands.toggleSubscript(),
+    };
+  },
+});
+
+export const FontSizeMark = Mark.create({
+  name: "fontSize",
+
+  addAttributes() {
+    return {
+      size: {
+        default: null,
+        parseHTML: (element) =>
+          normalizeNoteFontSize(element.getAttribute("data-font-size") || element.style.fontSize),
+        renderHTML: (attributes) => {
+          const size = normalizeNoteFontSize(attributes.size);
+          if (!size) return {};
+          return {
+            "data-font-size": size,
+            style: `font-size: ${size};`,
+          };
+        },
+      },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: "span[data-font-size]",
+        getAttrs: (element) => {
+          if (typeof element === "string") return false;
+          const size = normalizeNoteFontSize(element.getAttribute("data-font-size"));
+          return size ? { size } : false;
+        },
+      },
+      {
+        style: "font-size",
+        getAttrs: (value) => {
+          const size = normalizeNoteFontSize(value);
+          return size ? { size } : false;
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["span", mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addCommands() {
+    return {
+      setFontSize:
+        (size) =>
+        ({ commands }) => {
+          const normalized = normalizeNoteFontSize(size);
+          if (!normalized) return false;
+          return commands.setMark(this.name, { size: normalized });
+        },
+      unsetFontSize:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
+    };
+  },
+});
+
+export const FontFamilyMark = Mark.create({
+  name: "fontFamily",
+
+  addAttributes() {
+    return {
+      family: {
+        default: null,
+        parseHTML: (element) => normalizeNoteFontFamily(element.getAttribute("data-font-family")),
+        renderHTML: (attributes) => {
+          const family = normalizeNoteFontFamily(attributes.family);
+          if (!family) return {};
+          return {
+            "data-font-family": family,
+            class: `notespace-font-${family}`,
+          };
+        },
+      },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: "span[data-font-family]",
+        getAttrs: (element) => {
+          if (typeof element === "string") return false;
+          const family = normalizeNoteFontFamily(element.getAttribute("data-font-family"));
+          return family ? { family } : false;
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["span", mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addCommands() {
+    return {
+      setFontFamily:
+        (family) =>
+        ({ commands }) => {
+          const normalized = normalizeNoteFontFamily(family);
+          if (!normalized) return false;
+          return commands.setMark(this.name, { family: normalized });
+        },
+      unsetFontFamily:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
     };
   },
 });

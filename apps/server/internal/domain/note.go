@@ -266,6 +266,17 @@ type HighlightsOverview struct {
 	Highlights []NoteHighlight          `json:"highlights"`
 }
 
+const MaxBatchGetNoteIDs = 200
+
+type BatchGetNotesRequest struct {
+	IDs []string `json:"ids"`
+}
+
+type BatchGetNotesResponse struct {
+	Notes      []Note   `json:"notes"`
+	MissingIDs []string `json:"missingIds"`
+}
+
 // MaxHighlightAnchorContextRunes bounds quote prefix/suffix stored with an anchor.
 const MaxHighlightAnchorContextRunes = 160
 

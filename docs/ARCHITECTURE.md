@@ -35,7 +35,7 @@ The production container serves both the built SPA and the API from one Go proce
 The main user-facing model is:
 
 ```text
-Home / Category Explorer
+Home / Map / Explorer
 └── Workspace
     ├── Canvas
     ├── durable image assets
@@ -55,24 +55,26 @@ A Workspace is the main spatial unit and Canvas is the authoring surface. Canvas
 apps/
 ├── web/src/
 │   ├── routes/              URL boundary
-│   ├── app/                 page, shell, Quick Open and Settings composition
-│   ├── modules/             capability-owned workflows: library, workspace, canvas, note-editor
+│   ├── app/                 page (incl. pages/tags/), shell, dialogs, Quick Open and Settings composition
+│   ├── modules/             capability-owned workflows: ai, canvas, library, mindmap, note-editor, workspace
 │   ├── platform/            HTTP clients, assets, desktop IPC, runtime barriers
-│   ├── entities/            pure Workspace and Note rules
-│   └── shared/              reusable foundations
+│   ├── entities/            pure Workspace, shortcut, connected-object, and Note rules
+│   └── shared/              reusable foundations (browser, lib, styles, ui)
 ├── server/
-│   ├── cmd/notespace/        process entrypoint
-│   ├── internal/             strict 4-tier architecture
-│   │   ├── app/              Tier 1: composition root, config, auth, SPA web, desktop/
-│   │   ├── httpapi/          Tier 2: router facade + middleware/, transport/, handler/
-│   │   ├── domain/           Tier 3: pure models, apperr/, archive/, icon contract, parsers
-│   │   └── infra/            Tier 4: sqlite/ (+ migrations/sql/), store/ (+ paging/), eraser/
-│   └── tests/                AST architecture guard + black-box httpapi/ integration suite
+│   ├── cmd/
+│   │   ├── notespace/       process entrypoint
+│   │   └── rag-eval/        local RAG evaluation CLI (never run in CI)
+│   ├── internal/            strict 4-tier architecture
+│   │   ├── app/             Tier 1: composition root, config, auth, SPA web, desktop/
+│   │   ├── httpapi/         Tier 2: router facade + middleware/, transport/, handler/
+│   │   ├── domain/          Tier 3: pure models, apperr/, archive/, legacynote/, codecs, verifier
+│   │   └── infra/           Tier 4: sqlite/ (+ migrations/sql/), store/ (+ paging/), eraser/, transcript/, aicli/, localml/
+│   └── tests/               AST architecture guard + black-box httpapi/ integration suite
 └── desktop/src-tauri/src/
     ├── lib.rs               Tauri assembly and command registration
     ├── runtime.rs           crate-private runtime facade
     ├── runtime/             state, sidecar, readiness, shutdown
-    └── window.rs recovery.rs updates.rs diagnostics.rs
+    └── window.rs recovery.rs updates.rs diagnostics.rs preview_isolation.rs
 
 tests/e2e/                   canvas, library, settings, support
 scripts/                     dev, verify, release, assets
@@ -84,23 +86,25 @@ The web and server are both capability-oriented. Notespace deliberately avoids g
 
 ### Routes
 
-`apps/web/src/routes` owns URL parsing, route loading, redirects, and page selection. Routed surfaces are Home / Library and Workspace. Routes do not own editor workflows or mutation orchestration.
+`apps/web/src/routes` owns URL parsing, route loading, redirects, and page selection. Routed surfaces are Home / Map (`/`, `/map`), Cards (`/cards`, `/cards/$noteId`), Journal (`/journal`), Highlights (`/highlights`), Tags (`/tags`), and Workspace (`/workspaces/:id`). Routes do not own editor workflows or mutation orchestration.
 
 ### App
 
-`apps/web/src/app` composes pages (`pages/home`, `pages/workspace`), the persistent shell (`shell/PersistentAppShell.tsx` is the only mount of `LibraryPageShell`), Settings and Quick Open from modules. Product logic stays in the owning module or entity.
+`apps/web/src/app` composes pages (flat page files under `apps/web/src/app/pages/`, plus `pages/tags/`), the persistent shell (`shell/PersistentAppShell.tsx` is the only mount of `LibraryPageShell`), Settings and Quick Open from modules. Product logic stays in the owning module or entity.
 
 ### Modules
 
 ```text
 modules/
-├── library/         collection, explorer, backup
-├── workspace/       session, save orchestration, authoring composition
+├── ai/              grounded AI chat panel and verified answer-to-card codec
 ├── canvas/          core (Excalidraw orchestrator), chrome, objects, selection
-└── note-editor/     Markdown editor, read view, SVG export, Note store
+├── library/         collection, explorer, map, dialogs, backup, model
+├── mindmap/         native mindmap canvas, layout/ops models, SVG export
+├── note-editor/     editor, surfaces, blocks, pdf, store, extensions, export, lib, model
+└── workspace/       session, save orchestration, authoring composition, model
 ```
 
-Outside callers use a module's `index.ts`; internals import each other directly. `workspace` may use `canvas` and `note-editor`, and `canvas` may use `note-editor`; other modules compose in `app`. CanvasEditor stays lazy and the Explorer provider stays mounted at the root across route changes.
+Outside callers use a module's `index.ts`; internals import each other directly. `workspace` may use `canvas`, `mindmap`, and `note-editor`, and `canvas` may use `note-editor` and `mindmap`; other modules (`ai`, `library`, `mindmap`, `note-editor`) compose in `app`. CanvasEditor stays lazy and the Explorer provider stays mounted at the root across route changes.
 
 Important orchestration boundaries:
 
@@ -111,7 +115,7 @@ These exist so behavior with meaningful failure modes can be tested without moun
 
 ### Notes
 
-A Note is Markdown text in `{ type: "markdown", text }` and nothing else. `modules/note-editor` holds one CodeMirror editor for it and one token model, `model/note-markdown.ts`, that lexes the text with marked and feeds both the React read view and the SVG export. The read view never mounts an editor, builds React elements instead of HTML strings (KaTeX output is the only injected markup), and re-lexes only when the text changes. The same text drives the label, search text, excerpt and backlinks on the server. The Markdown conventions are listed in the [user guide](USER_GUIDE.md#writing-in-markdown); the format decision is `K8` in [`.agents/engineering.md`](../.agents/engineering.md).
+Canonical Notes use Block Document JSON v2 (`{"type":"doc","version":2,"content":[...]}`) with unique `attrs.blockId` per block, edited by Tiptap/ProseMirror (`modules/note-editor/editor/BlockNoteEditor.tsx`) across all canonical Card surfaces; Markdown is AST import/export only (`modules/note-editor/model/doc/note-markdown-codec.ts`). Read-only instances (`modules/note-editor/surfaces/NoteReadView.tsx`) render structured nodes without mounting an editor, and SVG export (`modules/note-editor/export/note-svg-renderer.ts`) shares the same document structure. The format decision is `K8` / `DEC5` in [`.agents/engineering.md`](../.agents/engineering.md).
 
 ### Entities
 
@@ -161,7 +165,7 @@ SQLite transaction
 
 Canvas has its own optimistic version and Excalidraw-specific element reconciliation.
 
-The original standalone Note model was retired by migrations `0025_remove_notes.sql` and `0026_scrub_retired_note_artifacts.sql`. Current Canvas Notes are a distinct canonical capability introduced by `0027_canvas_notes.sql` and extended by subsequent migrations through `0034_note_markdown_assets.sql`; `0033_note_markdown_only.sql` converts every earlier rich Note to Markdown in one transaction and keeps each original in `canvas_note_legacy_documents`. Note content and placement identities are saved independently from Canvas geometry; current note APIs and library backup records are not the retired standalone Note contract. Historical migration checksums remain supported.
+The original standalone Note model was retired by migrations `0025_remove_notes.sql` and `0026_scrub_retired_note_artifacts.sql`. Current Canvas Notes are a distinct canonical capability introduced by `0027_canvas_notes.sql` and extended through `0045_block_document_v2.sql` (Canonical Block Document JSON v2) up to `0054_learning_state.sql`; `0033_note_markdown_only.sql` converted earlier legacy rich notes in one transaction and preserved originals in `canvas_note_legacy_documents`, while `0045_block_document_v2.sql` upgraded canonical storage to Block Document JSON v2. Note content and placement identities are saved independently from Canvas geometry; current note APIs and library backup records are not the retired standalone Note contract. Historical migration checksums remain supported.
 
 ### Granular save conflict recovery
 
@@ -200,7 +204,7 @@ Pan/zoom remain per-tab view state and are not authored Canvas state.
 
 ## Library request ownership
 
-Library category/all-workspace pages use request generations so an older async response cannot overwrite a newer user selection.
+Library workspace/collection pages use request generations so an older async response cannot overwrite a newer user selection.
 
 ```text
 request A starts
@@ -218,7 +222,7 @@ This is a frontend consistency rule, not a backend caching mechanism.
 The server enforces a strict 4-tier one-way DAG (`app` → `httpapi` → `domain` / `infra`):
 
 ```text
-cmd/notespace
+cmd/notespace (+ cmd/rag-eval)
     ↓
 Tier 1: internal/app (+ desktop/)
     ├──→ Tier 2: internal/httpapi (router.go)
@@ -231,35 +235,32 @@ Tier 1: internal/app (+ desktop/)
     │       ├──→ domain/archive     ──→ domain, domain/apperr
     │       └──→ Tier 3: internal/domain ──→ domain/apperr
     ├──→ Tier 4: internal/infra/sqlite (read-only manual snapshot worker)
-    └──→ Tier 4: internal/infra/eraser ──→ domain, domain/apperr
+    └──→ Tier 4: internal/infra/{eraser,transcript,aicli,localml} ──→ domain, domain/apperr
 ```
 
 `cmd/notespace` delegates directly to `internal/app`, which is the composition root: it parses configuration, opens `store.Store`, wires `httpapi`, wraps owner auth / SPA serving / desktop sidecar boundaries, and manages graceful shutdown.
 
 ### Tier 2 — `internal/httpapi`
 
-Owns HTTP transport concerns only and never imports `database/sql`, `infra/sqlite`, or `infra/eraser`:
+Owns HTTP transport concerns only and never imports `database/sql`, `infra/sqlite`, `infra/eraser`, `infra/transcript`, `infra/aicli`, or `infra/localml`:
 
 - `router.go` — public `New(Dependencies)` facade, route table, and middleware exports;
 - `httpapi/middleware` — same-origin mutation guard and request observability (consuming a consumer-owned `PoolStats` snapshot);
 - `httpapi/transport` — JSON/binary body decoding, bounded body limits, `apperr` → HTTP status mapping, and `If-Match` / query parsing;
-- `httpapi/handler` — thin capability handlers (`workspace`, `note`, `asset`, `backup`, `search`, `icon`, `health`) delegating directly to `store.Store` or `domain.IconSource`.
+- `httpapi/handler` — thin capability handlers (`workspace`, `note`, `asset`, `backup`, `search`, `icon`, `tag`, `journal`, `transcript`, `knowledge`, `ai`, `learning`, `health`) delegating directly to `store.Store` or domain interfaces (`IconSource`, `TranscriptSource`, `AIProvider`).
 
-### Tier 3 — `internal/domain` (`+ domain/apperr`, `domain/archive`)
+### Tier 3 — `internal/domain` (`+ domain/apperr`, `domain/archive`, `domain/legacynote`)
 
-Owns pure product models, structured error taxonomy (`domain/apperr`), external icon contract (`icon.go`), validation rules, and format codecs with **zero** `database/sql` and **zero** `net/http` dependencies:
+Owns pure product models, structured error taxonomy (`domain/apperr`), external provider contracts (`IconSource`, `TranscriptSource`, `AIProvider`, `TextEmbedder`), validation rules, hybrid retrieval chunking/verification, and format codecs with **zero** `database/sql` and **zero** `net/http` dependencies.
 
-- `workspace.go`, `note.go`, `asset.go`, `search.go`, `backup.go`, `errors.go`, `icon.go` — canonical structs, invariants, and query normalization;
-- `document.go` — Markdown Note envelope validator, plain-text/label/excerpt summarizer, and text-based backlink extractor;
-- `scene.go` — single-pass Excalidraw scene validator, Note placement extractor, and retired-artifact scrubber;
-- `domain/archive` — SQL-free ZIP backup manifest/blob codec and compressed Trash envelope codec;
-- `domain/legacynote` — the only reader of the retired rich Note document, used by the 0033 migration hook and backup import.
-
-### Tier 4 — `internal/infra` (`sqlite`, `store`, `eraser`)
+### Tier 4 — `internal/infra` (`sqlite`, `store`, `eraser`, `transcript`, `aicli`, `localml`)
 
 - **`infra/sqlite` (`+ sqlite/migrations/sql/`):** pure SQLite infrastructure with **zero** domain imports — dual-pool connection lifecycle (serialized writer `MaxOpenConns=1`, WAL, `synchronous=FULL`, `foreign_keys=1`, `busy_timeout=5000`, `BEGIN IMMEDIATE` + concurrent `mode=ro` reader pool), `DBTX`/`WithTx`/`WithReadTx`, verified `VACUUM INTO` snapshots (`snapshot.go`), and append-only SQL migrations embedded via `sql/*.sql`.
-- **`infra/store` (`+ store/paging/`):** single transactional persistence coordinator (`Store`) composing `*sqlite.DB` and the SQL-free `store/paging` cache, executing atomic cross-entity transactions across `workspace.go`, `note.go`, `asset.go`, `search.go`, and `backup.go`.
+- **`infra/store` (`+ store/paging/`):** single transactional persistence coordinator (`Store`) composing `*sqlite.DB` and the SQL-free `store/paging` cache, executing atomic cross-entity transactions across workspaces, notes, tags, journal, knowledge chunks/embeddings, AI conversations, assets, search, and backups.
 - **`infra/eraser`:** external Eraser SVG retrieval, sanitization, bounded caching, and singleflight deduplication implementing `domain.IconSource`.
+- **`infra/transcript`:** YouTube/media transcript fetching implementing `domain.TranscriptSource`.
+- **`infra/aicli`:** sandboxed local multi-provider CLI runner (`codex`, `claude`, `agy`, `gemini`, `copilot`, `pi`, `qodercli`, `opencode`, `cursor`) implementing `domain.AIProvider`.
+- **`infra/localml`:** optional local text embedding provider implementing `domain.TextEmbedder`.
 
 ### `apps/server/tests`
 
@@ -274,10 +275,12 @@ The schema retains the historical `projects` table name for Workspaces. Migratio
 
 Current persistence covers:
 
-- Categories;
-- Workspaces;
+- Workspaces (hierarchical parent-child tree);
 - granular Canvas;
-- canonical Canvas Notes and note placements;
+- canonical Canvas Notes (Block Document JSON v2) and note placements;
+- Tags, Tag Database properties, and Highlights;
+- Journal entries and Transcripts;
+- Knowledge chunks/embeddings, AI conversations, and Learning state;
 - durable assets and asset lifecycle;
 - Workspace Trash snapshots and Note Trash;
 - FTS/search projection;
@@ -319,7 +322,7 @@ validate resulting database
 COMMIT or ROLLBACK
 ```
 
-The application ZIP backup is currently capped at 64 MiB because archive assembly is in-memory. Larger installations should use an SQLite-safe infrastructure backup until archive streaming exists.
+The application ZIP backup streams archives and is capped at **2 GiB** (`2 << 30`, `handler/backup.go`). Larger installations should use an SQLite-safe infrastructure backup.
 
 ## HTTP routes
 
@@ -330,7 +333,7 @@ Canonical client terminology:
 /api/workspaces/*
 ```
 
-Current Canvas Notes use `/api/notes/*` and workspace-scoped `/api/workspaces/{id}/note-instances`; note Trash has its own endpoints. See the [HTTP router](../apps/server/internal/httpapi/router.go) for the authoritative route inventory.
+Current Canvas Notes use `/api/notes/*` and workspace-scoped `/api/workspaces/{id}/note-instances` (with dedicated note Trash endpoints); AI and spaced-repetition/learning workflows use `/api/ai/*` and `/api/learning/*`. See the [HTTP router](../apps/server/internal/httpapi/router.go) for the authoritative route inventory.
 
 Legacy `/api/projects/*`, full-snapshot `PATCH /api/workspaces/{id}`, and retired `planning`, `capture`, and `activity` endpoints have been removed.
 

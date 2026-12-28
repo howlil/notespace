@@ -13,7 +13,7 @@ import { createNoteInstance, deleteNote, deleteNoteInstance, updateNote } from "
 import type { SaveStatus } from "../model/autosave";
 import type { WorkspaceShortcutTileDetail } from "../../canvas";
 import {
-  useCanvasNoteSnapshot,
+  useCanvasNoteSaveStatus,
   useSharedNoteStore,
   type SideCardOpenOptions,
 } from "../../note-editor";
@@ -95,7 +95,7 @@ export function useWorkspaceAuthoring({
   const { showToast, dismissToast } = useToast();
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const noteStore = useSharedNoteStore();
-  const noteSaveStatus = useCanvasNoteSnapshot(noteStore).save;
+  const noteSaveStatus = useCanvasNoteSaveStatus(noteStore);
   const normalized = useMemo(() => normalizeWorkspaceContent(workspaceContentOf(workspace)), [workspace]);
   const handleConflict = useCallback(() => {
     setRecoveryOpen(true);
@@ -157,13 +157,13 @@ export function useWorkspaceAuthoring({
       ...request,
       expectedCanvasVersion: Math.max(request.expectedCanvasVersion, getCanvasVersion()),
     });
-    acknowledgeCanvas(result.canvas);
+    acknowledgeCanvas(result.canvas, request.canvas);
     if (!request.existingNoteId) createdNoteIds.current.add(result.note.id);
     return result;
   }, [acknowledgeCanvas, getCanvasVersion, workspace.id]);
   const deleteCanvasNote = useCallback(async (workspaceId: string, instanceId: string, canvas: Parameters<typeof deleteNoteInstance>[2], expectedCanvasVersion: number) => {
     const result = await deleteNoteInstance(workspaceId, instanceId, canvas, Math.max(expectedCanvasVersion, getCanvasVersion()));
-    acknowledgeCanvas(result);
+    acknowledgeCanvas(result, canvas);
     return result;
   }, [acknowledgeCanvas, getCanvasVersion]);
 

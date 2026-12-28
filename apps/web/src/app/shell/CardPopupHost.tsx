@@ -10,10 +10,10 @@ import { useStore } from "../../shared/lib/use-store";
 import { IconButton } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
-import { activeWorkspaceStore, placeNotesOnActiveCanvas } from "./active-workspace-store";
-import { pruneDeletedCard } from "./browser-nav-store";
-import { cardPopupStore, closeCardPopup, openCardPopup } from "./card-popup-store";
-import { openNoteInSideCards, pruneDeletedCard as pruneDeletedDockCard } from "./right-dock-store";
+import { activeWorkspaceStore, placeNotesOnActiveCanvas } from "./stores/active-workspace-store";
+import { pruneDeletedCard } from "./stores/browser-nav-store";
+import { cardPopupStore, closeCardPopup, openCardPopup } from "./stores/card-popup-store";
+import { openNoteInSideCards, pruneDeletedCard as pruneDeletedDockCard } from "./stores/right-dock-store";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 

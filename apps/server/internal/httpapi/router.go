@@ -16,6 +16,7 @@ type Dependencies struct {
 	Library     *store.Store
 	Icons       domain.IconSource
 	Transcripts domain.TranscriptSource
+	AI          domain.AIProvider
 }
 
 type PoolStats = middleware.PoolStats
@@ -32,6 +33,7 @@ func New(deps Dependencies) http.Handler {
 		Library:     deps.Library,
 		Icons:       deps.Icons,
 		Transcripts: deps.Transcripts,
+		AI:          deps.AI,
 	})
 	mux := http.NewServeMux()
 
@@ -66,6 +68,7 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("DELETE /api/workspaces/{id}/note-instances/{instanceId}", h.DeleteNoteInstance)
 	mux.HandleFunc("GET /api/notes", h.ListNotes)
 	mux.HandleFunc("POST /api/notes", h.CreateNote)
+	mux.HandleFunc("POST /api/notes/batch", h.BatchGetNotes)
 	mux.HandleFunc("GET /api/notes/{id}", h.GetNote)
 	mux.HandleFunc("GET /api/notes/{id}/info", h.GetNoteInfo)
 	mux.HandleFunc("GET /api/notes/{id}/highlights", h.ListNoteHighlights)
@@ -74,6 +77,7 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("DELETE /api/notes/{id}/highlights/{highlightId}", h.DeleteNoteHighlight)
 	mux.HandleFunc("GET /api/highlights", h.ListHighlightsOverview)
 	mux.HandleFunc("GET /api/journal", h.GetJournalOverview)
+	mux.HandleFunc("POST /api/journal/batch", h.BatchEnsureJournalNotes)
 	mux.HandleFunc("POST /api/journal/{date}", h.EnsureJournalNote)
 	mux.HandleFunc("GET /api/media/metadata", h.GetMediaMetadata)
 	mux.HandleFunc("GET /api/notes/{id}/transcript", h.GetNoteTranscript)
@@ -118,8 +122,36 @@ func New(deps Dependencies) http.Handler {
 	mux.HandleFunc("GET /api/backup", h.ExportBackup)
 	mux.HandleFunc("POST /api/backup/restore", h.RestoreBackup)
 
-	// Global Search
+	// Global Search & Knowledge Retrieval
 	mux.HandleFunc("GET /api/search", h.Search)
+	mux.HandleFunc("POST /api/knowledge/retrieve", h.RetrieveKnowledge)
+
+	// Grounded AI Assistant (local multi-provider CLI)
+	mux.HandleFunc("GET /api/ai/providers", h.ListAIProviders)
+	mux.HandleFunc("POST /api/ai/providers/{id}/probe", h.ProbeAIProvider)
+	mux.HandleFunc("POST /api/ai/providers/{id}/warm", h.WarmAIProvider)
+	mux.HandleFunc("GET /api/ai/providers/{id}/limits", h.GetAIProviderLimits)
+	mux.HandleFunc("GET /api/ai/conversations", h.ListAIConversations)
+	mux.HandleFunc("POST /api/ai/conversations", h.CreateAIConversation)
+	mux.HandleFunc("GET /api/ai/conversations/{id}", h.GetAIConversation)
+	mux.HandleFunc("DELETE /api/ai/conversations/{id}", h.DeleteAIConversation)
+	mux.HandleFunc("POST /api/ai/conversations/{id}/fork", h.ForkAIConversation)
+	mux.HandleFunc("POST /api/ai/conversations/{id}/ask", h.AskAIConversation)
+	mux.HandleFunc("GET /api/ai/memories", h.ListAIMemories)
+	mux.HandleFunc("POST /api/ai/memories", h.CreateAIMemory)
+	mux.HandleFunc("PATCH /api/ai/memories/{id}", h.UpdateAIMemory)
+	mux.HandleFunc("DELETE /api/ai/memories/{id}", h.DeleteAIMemory)
+	mux.HandleFunc("POST /api/ai/memories/consolidate", h.ConsolidateAIMemories)
+	mux.HandleFunc("POST /api/ai/memories/proposals/approve", h.ApproveProceduralProposal)
+	mux.HandleFunc("GET /api/ai/diagnostics", h.GetAIDiagnostics)
+
+	// Stateful Agentic Learning System (FSRS-5/6 + graph-aware prerequisites)
+	mux.HandleFunc("GET /api/learning/items", h.ListLearningItems)
+	mux.HandleFunc("POST /api/learning/items", h.CreateLearningItem)
+	mux.HandleFunc("PATCH /api/learning/items/{id}", h.UpdateLearningItem)
+	mux.HandleFunc("DELETE /api/learning/items/{id}", h.DeleteLearningItem)
+	mux.HandleFunc("POST /api/learning/items/{id}/review", h.SubmitLearningReview)
+	mux.HandleFunc("GET /api/learning/items/{id}/logs", h.ListLearningReviewLogs)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		transport.SendJSON(w, http.StatusNotFound, map[string]string{"error": "Not found"})

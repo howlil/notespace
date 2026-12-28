@@ -17,11 +17,6 @@ func (s *Store) GetTagDatabase(ctx context.Context, tagID string) (domain.TagDat
 	return s.GetTagDatabaseWithQuery(ctx, tagID, domain.TagDatabaseQuery{Offset: 0, Limit: domain.MaxNoteLimit})
 }
 
-// GetTagDatabasePage returns a tag's schema, views, property values, and a paginated card slice.
-func (s *Store) GetTagDatabasePage(ctx context.Context, tagID string, offset, limit int) (domain.TagDatabase, error) {
-	return s.GetTagDatabaseWithQuery(ctx, tagID, domain.TagDatabaseQuery{Offset: offset, Limit: limit})
-}
-
 // GetTagDatabaseWithQuery returns a tag's schema, views, property values, and
 // filtered/sorted/paginated cards (optionally including descendant tags).
 func (s *Store) GetTagDatabaseWithQuery(ctx context.Context, tagID string, query domain.TagDatabaseQuery) (domain.TagDatabase, error) {

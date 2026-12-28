@@ -16,9 +16,9 @@ import {
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { isNoteAssetSrc, type NoteMediaBlockType } from "../../../entities/note";
 import { Button, IconButton, Input, cn } from "../../../shared/ui";
-import { parseYouTubeVideoId } from "../model/note-media";
-import { AudioPlayerBar } from "../MediaPlayerControls";
-import { CompactResourceRow, NoteMediaEmbed } from "../NoteMediaEmbed";
+import { parseYouTubeVideoId } from "../model/doc/note-media";
+import { AudioPlayerBar } from "../blocks/MediaPlayerControls";
+import { CompactResourceRow, NoteMediaEmbed } from "../blocks/NoteMediaEmbed";
 
 function isSafeHttpUrl(url: string): boolean {
   const trimmed = url.trim();

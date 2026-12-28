@@ -96,11 +96,9 @@ test("a Mind Map can be written from the keyboard", { timeout: 180_000 }, async 
     await reload();
     await expectEdges(workspace.id, ["B>B1", "B1>Deep", "Root>A", "Root>B"], "The tree survives reload");
 
-    // Enter on the selected root starts editing; Enter again writes a child, as the root has no sibling.
+    // Enter on the selected root writes a child directly, as the root has no sibling.
     const [map] = await mindmaps(workspace.id);
     await click(nodeSelector(map.rootId));
-    await press("Enter");
-    await editing();
     await press("Enter");
     await editing();
     await typeText("C");
@@ -111,16 +109,46 @@ test("a Mind Map can be written from the keyboard", { timeout: 180_000 }, async 
   }
 });
 
-test("Shift+Tab selects the parent without changing the tree", { timeout: 180_000 }, async () => {
-  const workspace = await seededWorkspace("Mindmap Parent");
+test("Shift+Tab inserts an intermediary parent in between, and Shift+Enter inserts a sibling above", { timeout: 180_000 }, async () => {
+  const workspace = await seededWorkspace("Mindmap Insert");
   try {
     await click(nodeSelector("b1"));
     await press("Shift+Tab");
-    // Enter edits the selected node, which shows what is selected now.
-    await press("Enter");
-    await visible(`${nodeSelector("b")} ${EDITOR}`);
+    await editing();
+    await typeText("Mid");
     await press("Escape");
-    await expectEdges(workspace.id, SEEDED, "Selecting a parent never edits the hierarchy");
+    await expectEdges(workspace.id, ["B>Mid", "B>B2", "Mid>B1", "Root>A", "Root>B"], "Shift+Tab inserts a parent between B and B1");
+
+    await click(nodeSelector("b2"));
+    await press("Shift+Enter");
+    await editing();
+    await typeText("BeforeB2");
+    await press("Escape");
+    await expectEdges(workspace.id, ["B>Mid", "B>BeforeB2", "B>B2", "Mid>B1", "Root>A", "Root>B"], "Shift+Enter inserts a sibling above");
+  } finally {
+    await cleanupWorkspace(workspace.id);
+  }
+});
+
+test("Alt+N opens a per-node hidden note that persists across reload without creating a Note Card", { timeout: 180_000 }, async () => {
+  const workspace = await seededWorkspace("Mindmap Hidden Note");
+  try {
+    await click(nodeSelector("b"));
+    await press("Alt+n");
+    const noteEditor = 'textarea[aria-label="Mindmap hidden note"]';
+    await expectFocused(noteEditor);
+    await typeText("Private outline context");
+    await press("Escape");
+    await expectCount(noteEditor, 0);
+    await visible(`${nodeSelector("b")} [data-mindmap-note-indicator="true"]`);
+    await waitSaved();
+
+    await reload();
+    await visible(`${nodeSelector("b")} [data-mindmap-note-indicator="true"]`);
+    const [map] = await mindmaps(workspace.id);
+    const nodeB = map.nodes.find((n) => n.id === "b");
+    assert.equal(nodeB.note, "Private outline context");
+    assert.equal(nodeB.noteId, undefined);
   } finally {
     await cleanupWorkspace(workspace.id);
   }
@@ -184,7 +212,7 @@ test("folding a branch that holds the selection selects the folded branch", { ti
     await click(`${nodeSelector("b")} button[aria-label="Collapse branch"]`);
     await expectCount(nodeSelector("b1"), 0);
     await expectSelected("b", "The selection never stays on a hidden node");
-    await press("Enter");
+    await press("F2");
     await visible(`${nodeSelector("b")} ${EDITOR}`);
   } finally {
     await cleanupWorkspace(workspace.id);

@@ -87,6 +87,10 @@ func syncAllJournalEntriesTx(ctx context.Context, tx sqlite.DBTX) error {
 }
 
 func (s *Store) GetJournalOverview(ctx context.Context) (domain.JournalOverview, error) {
+	return s.GetJournalOverviewWithOptions(ctx, true)
+}
+
+func (s *Store) GetJournalOverviewWithOptions(ctx context.Context, includeTodos bool) (domain.JournalOverview, error) {
 	overview := domain.JournalOverview{
 		Entries:  []domain.JournalDayEntry{},
 		DueTodos: []domain.JournalDueTodo{},
@@ -134,6 +138,10 @@ func (s *Store) GetJournalOverview(ctx context.Context) (domain.JournalOverview,
 			return overview.Entries[i].Date > overview.Entries[j].Date
 		})
 
+		if !includeTodos {
+			return nil
+		}
+
 		todoRows, err := tx.QueryContext(ctx, `
 			SELECT id, document_state
 			FROM canvas_notes
@@ -162,106 +170,153 @@ func (s *Store) GetJournalOverview(ctx context.Context) (domain.JournalOverview,
 	return overview, err
 }
 
+func loadJournalNotesByDatesTx(ctx context.Context, q sqlite.DBTX, dates []string) (map[string]domain.Note, error) {
+	found := make(map[string]domain.Note, len(dates))
+	if len(dates) == 0 {
+		return found, nil
+	}
+	placeholders := strings.Repeat("?,", len(dates)-1) + "?"
+	args := make([]any, len(dates))
+	for i, d := range dates {
+		args[i] = d
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT je.journal_date, n.id, n.schema_version, n.kind, n.document_state, n.revision, n.created_at, n.updated_at, n.deleted_at
+		FROM journal_entries je
+		INNER JOIN canvas_notes n ON n.id = je.note_id
+		WHERE je.journal_date IN (`+placeholders+`) AND n.deleted_at IS NULL
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var dateStr string
+		var value domain.Note
+		var docStr string
+		var deletedAt sql.NullString
+		if err := rows.Scan(&dateStr, &value.ID, &value.SchemaVersion, &value.Kind, &docStr, &value.Revision, &value.CreatedAt, &value.UpdatedAt, &deletedAt); err != nil {
+			return nil, err
+		}
+		value.Kind = domain.NormalizeNoteKind(value.Kind)
+		value.Document = json.RawMessage(docStr)
+		if deletedAt.Valid {
+			value.DeletedAt = deletedAt.String
+		}
+		found[dateStr] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return found, nil
+}
+
+func insertJournalNoteTx(ctx context.Context, tx sqlite.DBTX, dateStr, now string) (domain.Note, error) {
+	canonical := domain.Note{
+		ID:            rand.Text(),
+		SchemaVersion: domain.NoteSchemaVersion,
+		Kind:          domain.NoteKindJournal,
+		Revision:      1,
+		Document:      domain.JournalDocV2(dateStr),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
+		canonical.ID, canonical.SchemaVersion, canonical.Kind, string(canonical.Document), canonical.Revision, canonical.CreatedAt, canonical.UpdatedAt,
+	); err != nil {
+		return domain.Note{}, normalizeNoteWriteError(err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM journal_entries WHERE journal_date=?`, dateStr); err != nil {
+		return domain.Note{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO journal_entries(journal_date,note_id) VALUES (?,?)`, dateStr, canonical.ID); err != nil {
+		return domain.Note{}, err
+	}
+	return canonical, nil
+}
+
 func (s *Store) EnsureJournalNote(ctx context.Context, dateStr string) (domain.Note, error) {
-	dateStr = strings.TrimSpace(dateStr)
-	if !domain.ValidJournalDate(dateStr) {
+	notes, err := s.EnsureJournalNotesBatch(ctx, []string{dateStr})
+	if err != nil {
+		return domain.Note{}, err
+	}
+	if len(notes) == 0 {
 		return domain.Note{}, domain.ErrNoteInvalid
 	}
+	return notes[0], nil
+}
 
-	var out domain.Note
-	err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		var existingID string
-		err := tx.QueryRowContext(ctx, `
-			SELECT je.note_id
-			FROM journal_entries je
-			INNER JOIN canvas_notes cn ON cn.id = je.note_id
-			WHERE je.journal_date=? AND cn.deleted_at IS NULL
-		`, dateStr).Scan(&existingID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+// EnsureJournalNotesBatch ensures canonical journal notes exist for all requested dates
+// using a lock-free read-pool fast path when all exist and at most one serialized write
+// transaction for all missing dates combined.
+func (s *Store) EnsureJournalNotesBatch(ctx context.Context, rawDates []string) ([]domain.Note, error) {
+	if len(rawDates) == 0 || len(rawDates) > domain.MaxJournalBatchDates {
+		return nil, domain.ErrNoteInvalid
+	}
+	ordered := make([]string, 0, len(rawDates))
+	unique := make([]string, 0, len(rawDates))
+	seen := make(map[string]bool, len(rawDates))
+	for _, raw := range rawDates {
+		d := strings.TrimSpace(raw)
+		if !domain.ValidJournalDate(d) {
+			return nil, domain.ErrNoteInvalid
 		}
-		if err == nil {
-			note, getErr := getNoteTx(ctx, tx, existingID)
-			if getErr != nil {
-				return getErr
+		ordered = append(ordered, d)
+		if !seen[d] {
+			seen[d] = true
+			unique = append(unique, d)
+		}
+	}
+
+	// Fast path: check all dates on the concurrent read-only pool without acquiring the writer lock.
+	var byDate map[string]domain.Note
+	if err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+		var loadErr error
+		byDate, loadErr = loadJournalNotesByDatesTx(ctx, tx, unique)
+		return loadErr
+	}); err != nil {
+		return nil, err
+	}
+
+	missing := make([]string, 0, len(unique)-len(byDate))
+	for _, d := range unique {
+		if _, ok := byDate[d]; !ok {
+			missing = append(missing, d)
+		}
+	}
+
+	if len(missing) > 0 {
+		err := s.db.WithTx(ctx, func(tx *sql.Tx) error {
+			// Re-check inside the serialized write tx to stay race-safe against concurrent callers.
+			existingInTx, loadErr := loadJournalNotesByDatesTx(ctx, tx, missing)
+			if loadErr != nil {
+				return loadErr
 			}
-			out = note
+			for d, note := range existingInTx {
+				byDate[d] = note
+			}
+			now := sqlite.NowUTC()
+			for _, d := range missing {
+				if _, ok := byDate[d]; ok {
+					continue
+				}
+				created, createErr := insertJournalNoteTx(ctx, tx, d, now)
+				if createErr != nil {
+					return createErr
+				}
+				byDate[d] = created
+			}
 			return nil
-		}
-
-		// Fallback: check existing active journal notes that predate migration 0042.
-		rows, err := tx.QueryContext(ctx, `
-			SELECT id, document_state
-			FROM canvas_notes
-			WHERE kind=? AND deleted_at IS NULL
-			ORDER BY created_at ASC, id ASC
-		`, domain.NoteKindJournal)
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		var matchedID string
-		for rows.Next() {
-			var id, docStr string
-			if err := rows.Scan(&id, &docStr); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if parsedDate, ok := domain.ExtractJournalDateFromDocument(json.RawMessage(docStr)); ok && parsedDate == dateStr {
-				matchedID = id
-				break
-			}
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if matchedID != "" {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM journal_entries WHERE journal_date=? OR note_id=?`, dateStr, matchedID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO journal_entries(journal_date,note_id) VALUES (?,?)`, dateStr, matchedID); err != nil {
-				return err
-			}
-			note, getErr := getNoteTx(ctx, tx, matchedID)
-			if getErr != nil {
-				return getErr
-			}
-			out = note
-			return nil
-		}
+	}
 
-		// Create new canonical journal note for this date in Block Document JSON v2.
-		docBytes := domain.JournalDocV2(dateStr)
-		now := sqlite.NowUTC()
-		canonical := domain.Note{
-			ID:            rand.Text(),
-			SchemaVersion: domain.NoteSchemaVersion,
-			Kind:          domain.NoteKindJournal,
-			Revision:      1,
-			Document:      docBytes,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO canvas_notes(id,schema_version,kind,document_state,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`,
-			canonical.ID, canonical.SchemaVersion, canonical.Kind, string(canonical.Document), canonical.Revision, canonical.CreatedAt, canonical.UpdatedAt,
-		); err != nil {
-			return normalizeNoteWriteError(err)
-		}
-		if err := syncNoteReferencesTx(ctx, tx, canonical.ID, canonical.Document); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM journal_entries WHERE journal_date=?`, dateStr); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO journal_entries(journal_date,note_id) VALUES (?,?)`, dateStr, canonical.ID); err != nil {
-			return err
-		}
-		out = canonical
-		return nil
-	})
-	return out, err
+	out := make([]domain.Note, len(ordered))
+	for i, d := range ordered {
+		out[i] = byDate[d]
+	}
+	return out, nil
 }

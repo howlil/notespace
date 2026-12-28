@@ -1,4 +1,4 @@
-# Notespace Desktop — free beta and optional signed stable releases
+# Notespace Desktop — signed updates and optional Authenticode stable releases
 
 ## Distribution contract
 
@@ -12,71 +12,13 @@
   authored Note persistence, SQLite protection, signing and provenance.
 - GitHub-hosted web and Docker deployments are independent of the Windows MSI.
 
-## Free Windows desktop beta: signed updates, unsigned Windows publisher
+## Historical note on early betas (`v0.1.0-beta.*`)
 
-The first two published betas (`v0.1.0-beta.1`, `beta.2`) were manual-install
-only. Beginning with `v0.1.0-beta.3`, the free beta channel enables **Tauri
-signature-verified in-app updates** without requiring paid Azure Artifact
-Signing or a Windows publisher certificate.
+The initial prerelease series (`v0.1.0-beta.1`, `beta.2`) was manual-install only; starting with `v0.1.0-beta.3`, installers enabled **Tauri signature-verified in-app updates** without requiring paid Windows publisher signing. Users still on `beta.1` or `beta.2` must install a newer MSI manually once because those builds have no embedded Tauri updater trust root.
 
-### Key configuration (one-time, repository owner)
+Current release automation in [Release](https://github.com/howlil/notespace/actions/workflows/release.yml) only exposes `preflight` (read-only), `desktop-stable`, `desktop-stable-resume`, and `image` — beta publication is retired. Pushes and tags never automatically publish desktop installers.
 
-Generate a Tauri v2 keypair locally (never in CI). In
-**Settings → Secrets and variables → Actions** configure:
-
-- **Secret** `TAURI_SIGNING_PRIVATE_KEY`: full text of the generated private key
-- **Secret** `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: only when password-protected
-- **Variable** `NOTESPACE_UPDATER_PUBLIC_KEY`: complete Tauri-generated base64 public key
-
-Do not paste private keys into chat, commits, issues or logs. Keep a secure
-backup: losing or replacing the signing private key prevents previously
-installed builds from trusting the next update. The public key is pinned
-inside each signed beta installer at build time.
-
-### Publishing a manually authorized beta
-
-1. Merge to `master` and wait for **ci / gate** green on that exact master
-   push SHA. PR success and manual/scheduled regression are not release authority.
-2. After publication is authorized, run
-   [Release](https://github.com/howlil/notespace/actions/workflows/release.yml)
-   on `master` with mode **desktop-beta**. Default **preflight** is read-only.
-   The old Publish Desktop Beta entry remains a manual fallback until acceptance. Pushes, tags and `[desktop-beta]`
-   commit markers never publish or dispatch a beta. The former auto-beta workflow
-   is now read-only manual preflight, not a publisher.
-3. The beta publisher selects the next immutable `v0.1.0-beta.N`, syncs app
-   SemVer and monotonically increasing numeric MSI/WiX version `0.1.N`.
-4. GitHub Actions requires updater signing credentials, builds the Authenticode-
-   unsigned MSI **and detached updater signature**, then performs real Windows
-   WebView2 / SQLite persistence acceptance and provenance verification.
-5. It publishes MSI, `.msi.sig`, `notespace-beta-latest.json` and
-   `SHA256SUMS.txt` in an immutable GitHub prerelease.
-6. Only **after** release assets are verifiably present, the publisher advances
-   `latest.json` on the separate `desktop-beta-feed` branch. This is the
-   HTTPS endpoint pinned into signed beta builds:
-   `https://raw.githubusercontent.com/howlil/notespace/desktop-beta-feed/latest.json`
-
-The Tauri updater validates the signature of the actual MSI bytes, not merely
-the feed JSON. Missing/incorrect signatures abort installation. The app checks
-for updates silently at startup and shows a prompt only when a signed update
-is available. The user may also select **Settings → General → Check for updates**.
-Installation is gated by the existing editor flush and graceful Go sidecar
-shutdown. This is **not** background unattended installation.
-
-Users of `beta.1` and `beta.2` must install `beta.3` manually once because
-those versions have no embedded Tauri updater trust root. Subsequent signed
-betas update in-app.
-
-**No Windows Authenticode publisher identity** means SmartScreen may still
-warn. Download only from official GitHub Releases and verify SHA256SUMS.
-Tauri signatures authenticate updater downloads but do not replace a Windows
-publisher certificate. A green CI build without a published release and feed
-does not constitute complete beta update availability.
-
-**Release safety:** no CI failures, missing signatures, stale master SHA,
-or failed native acceptance may be bypassed for publication. Never overwrite
-a published beta tag, MSI asset, detached signature, or release.
-
-## Route B — Production stable releases with automatic updates
+## Production stable releases with automatic updates
 
 Production stable releases (`v1.0.0+` via `mode: desktop-stable`) always require
 **Tauri updater signing** (`TAURI_SIGNING_PRIVATE_KEY` +
@@ -170,16 +112,15 @@ The normal release route **does not require a local Git tag or terminal**.
    - calculate the next stable version from already-published GitHub Releases;
    - reject a tag collision, or a version older than the latest stable;
    - re-check the exact master HEAD, create an annotated tag, and push it;
-   - pass the immutable tag to the existing `release-desktop.yml` artifact owner
-     in the same run, whose native/signing/MSI gates determine overall success.
-     Canonical orchestration suppresses the old separate dispatch; the legacy
-     Publish Desktop fallback retains explicit dispatch for GITHUB_TOKEN tags.
+   - pass the immutable tag to the reusable `release-desktop.yml` artifact owner
+     via `workflow_call` in the same run, whose native/signing/MSI gates
+     determine overall success.
 
 Why explicit handoff? Tags pushed with the Actions `GITHUB_TOKEN` do **not**
-fire another workflow's `push` trigger. An authenticated
-Canonical `workflow_call` (or legacy `workflow_dispatch`) is explicit, so neither needs a PAT
-or custom GitHub App token. The launcher requires `actions: write` and
-`contents: write` permissions.
+fire another workflow's `push` trigger. Calling `release-desktop.yml` directly
+via `workflow_call` from `release.yml` is explicit and requires no PAT or custom
+GitHub App token. The launcher requires `actions: write` and `contents: write`
+permissions.
 
 **Important:** Launcher success means the signed release workflow was
 *started*, not that GitHub Release was published. Check its run: all Windows

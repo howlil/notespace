@@ -48,6 +48,16 @@ func JournalDocV2(dateStr string) json.RawMessage {
 	return raw
 }
 
+const MaxJournalBatchDates = 100
+
+type BatchEnsureJournalNotesRequest struct {
+	Dates []string `json:"dates"`
+}
+
+type BatchEnsureJournalNotesResult struct {
+	Notes []Note `json:"notes"`
+}
+
 type JournalOverview struct {
 	Entries  []JournalDayEntry `json:"entries"`
 	DueTodos []JournalDueTodo  `json:"dueTodos"`

@@ -5,7 +5,7 @@ import {
   noteFirstLine,
   type NoteDocument,
 } from "../../../entities/note.ts";
-import { ensureNoteDocument } from "./note-markdown-codec.ts";
+import { ensureNoteDocument } from "./doc/note-markdown-codec.ts";
 
 export { areNoteDocumentsEqual };
 
@@ -60,6 +60,7 @@ export type CanvasNoteStoreSnapshot = {
 
 export type CanvasNoteStoreDeps = {
   getNote: (noteId: string) => Promise<Note>;
+  getNotesBatch?: (noteIds: readonly string[]) => Promise<{ notes: Note[]; missingIds: string[] }>;
   updateNote: (noteId: string, document: NoteDocument, expectedRevision: number) => Promise<Note>;
   trashNote?: (noteId: string) => Promise<void>;
   restoreNote?: (noteId: string) => Promise<void>;
@@ -284,11 +285,11 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
     }
   };
 
-  const load = (noteId: string) => {
+  const load = (noteId: string, options?: { deferPublish?: boolean }) => {
     const token = ++nextLoadToken;
     loadTokens.set(noteId, token);
     setEntry(noteId, { status: "loading" });
-    publish();
+    if (!options?.deferPublish) publish();
     const request = deps.getNote(noteId).then((note) => {
       if (loadTokens.get(noteId) !== token) return;
       setEntry(noteId, entryForNote(note));
@@ -304,6 +305,84 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       }
     });
     loads.set(noteId, request);
+  };
+
+  const loadBatch = (noteIds: readonly string[]) => {
+    if (noteIds.length === 0) return;
+    const nextEntries = { ...entries };
+    const tokens = new Map<string, number>();
+    for (const noteId of noteIds) {
+      const token = ++nextLoadToken;
+      loadTokens.set(noteId, token);
+      tokens.set(noteId, token);
+      nextEntries[noteId] = { status: "loading" };
+    }
+    entries = nextEntries;
+    publish();
+
+    if (!deps.getNotesBatch || noteIds.length === 1) {
+      for (const noteId of noteIds) {
+        const token = tokens.get(noteId)!;
+        const request = deps.getNote(noteId).then((note) => {
+          if (loadTokens.get(noteId) !== token) return;
+          setEntry(noteId, entryForNote(note));
+        }, (error: unknown) => {
+          if (loadTokens.get(noteId) !== token) return;
+          setEntry(noteId, errorStatus(error) === 404
+            ? { status: "missing" }
+            : { status: "failed", message: errorMessage(error, "Could not load this Note.") });
+        }).finally(() => {
+          if (loadTokens.get(noteId) === token) {
+            loads.delete(noteId);
+            publish();
+          }
+        });
+        loads.set(noteId, request);
+      }
+      return;
+    }
+
+    const batchSize = 100;
+    for (let start = 0; start < noteIds.length; start += batchSize) {
+      const chunk = noteIds.slice(start, start + batchSize);
+      const request = deps.getNotesBatch(chunk).then((result) => {
+        const byId = new Map(result.notes.map((note) => [note.id, note]));
+        const missingSet = new Set(result.missingIds);
+        let updatedEntries: Record<string, CanvasNoteEntry> | null = null;
+        for (const noteId of chunk) {
+          if (loadTokens.get(noteId) !== tokens.get(noteId)) continue;
+          const note = byId.get(noteId);
+          if (!updatedEntries) updatedEntries = { ...entries };
+          if (note) {
+            updatedEntries[noteId] = entryForNote(note);
+          } else if (missingSet.has(noteId) || !byId.has(noteId)) {
+            updatedEntries[noteId] = { status: "missing" };
+          }
+        }
+        if (updatedEntries) entries = updatedEntries;
+      }, (error: unknown) => {
+        const message = errorMessage(error, "Could not load this Note.");
+        let updatedEntries: Record<string, CanvasNoteEntry> | null = null;
+        for (const noteId of chunk) {
+          if (loadTokens.get(noteId) !== tokens.get(noteId)) continue;
+          if (!updatedEntries) updatedEntries = { ...entries };
+          updatedEntries[noteId] = { status: "failed", message };
+        }
+        if (updatedEntries) entries = updatedEntries;
+      }).finally(() => {
+        let shouldPublish = false;
+        for (const noteId of chunk) {
+          if (loadTokens.get(noteId) === tokens.get(noteId)) {
+            loads.delete(noteId);
+            shouldPublish = true;
+          }
+        }
+        if (shouldPublish) publish();
+      });
+      for (const noteId of chunk) {
+        loads.set(noteId, request);
+      }
+    }
   };
 
   const flush = (noteId: string): Promise<void> => {
@@ -500,9 +579,11 @@ export function createCanvasNoteStore(deps: CanvasNoteStoreDeps): CanvasNoteStor
       return entry?.status === "ready" ? entry.note.document : undefined;
     },
     ensure(noteIds) {
+      const toLoad: string[] = [];
       for (const noteId of new Set(noteIds)) {
-        if (noteId && !entries[noteId] && !loads.has(noteId)) load(noteId);
+        if (noteId && !entries[noteId] && !loads.has(noteId)) toLoad.push(noteId);
       }
+      if (toLoad.length > 0) loadBatch(toLoad);
     },
     seed(note) {
       const normalized = normalizeStoreNote(note);

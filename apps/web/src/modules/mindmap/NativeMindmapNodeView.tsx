@@ -6,11 +6,13 @@ import {
   ChevronRight,
   Copy,
   FileText,
+  HelpCircle,
   Highlighter,
   LocateFixed,
   Network,
   PanelRightOpen,
   Plus,
+  StickyNote,
 } from "lucide-react";
 import {
   useEffect,
@@ -23,7 +25,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { cn } from "../../shared/ui";
+import { cn, type FloatingAnchorRect } from "../../shared/ui";
 import type { MindmapNodeLayout } from "./model/mindmap-layout";
 import { looksLikeMarkdownOutline } from "./model/mindmap-ops";
 import {
@@ -34,7 +36,7 @@ import {
 } from "./model/mindmap-types";
 
 /** What the keyboard asked for next when a node edit was committed. */
-export type MindmapEditFollowUp = "sibling" | "child" | "parent";
+export type MindmapEditFollowUp = "sibling" | "child" | "parent" | "note";
 
 export type NativeMindmapNodeViewProps = {
   mindmapId: string;
@@ -62,6 +64,9 @@ export type NativeMindmapNodeViewProps = {
   onToggleCollapse: () => void;
   onCycleLayout?: () => void;
   onCopyMarkdown?: () => void;
+  onShowShortcuts?: (anchor: FloatingAnchorRect) => void;
+  isNoteOpen?: boolean;
+  onOpenHiddenNote?: (anchor: FloatingAnchorRect) => void;
   onOpenCard?: (noteId: string) => void;
   onLocateCardInPdf?: (noteId: string) => void;
 };
@@ -106,6 +111,9 @@ export function NativeMindmapNodeView({
   onToggleCollapse,
   onCycleLayout,
   onCopyMarkdown,
+  onShowShortcuts,
+  isNoteOpen = false,
+  onOpenHiddenNote,
   onOpenCard,
   onLocateCardInPdf,
 }: NativeMindmapNodeViewProps) {
@@ -119,6 +127,7 @@ export function NativeMindmapNodeView({
   const isRoot = depth === 0;
   const isMainBranch = depth === 1;
   const isLinkedCard = Boolean(node.noteId);
+  const hasHiddenNote = !isLinkedCard && Boolean(node.note && node.note.trim().length > 0);
   const highlightTone = node.highlightColor ?? cardPreview?.highlightColor;
   const isHighlightCard = cardPreview?.kind === "highlight" || Boolean(node.highlightColor);
   const resolvedHighlightTone = isHighlightCard ? (highlightTone ?? "yellow") : undefined;
@@ -178,6 +187,17 @@ export function NativeMindmapNodeView({
     event.stopPropagation();
     // While an input method is composing, Enter, Tab and Escape belong to it.
     if (event.nativeEvent.isComposing) return;
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.key.toLowerCase() === "n" || event.code === "KeyN")
+    ) {
+      event.preventDefault();
+      finishCommit("note");
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       finishCommit(draft.trim() ? "sibling" : undefined);
@@ -277,7 +297,9 @@ export function NativeMindmapNodeView({
       onPointerDown={onPointerDown}
       onPointerMove={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
       onPointerUp={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
-      onMouseDown={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
+      onMouseDown={(event) => {
+        if (isEditingLinkedCard || !isEditing) event.stopPropagation();
+      }}
       onDoubleClick={isEditingLinkedCard ? (event) => event.stopPropagation() : onDoubleClick}
       onDragStart={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
       onDragOver={isEditingLinkedCard ? (event) => event.stopPropagation() : undefined}
@@ -335,6 +357,21 @@ export function NativeMindmapNodeView({
               }}
             >
               <Copy className="size-3.5" />
+            </button>
+          )}
+          {onShowShortcuts && (
+            <button
+              type="button"
+              title="Keyboard shortcuts"
+              aria-label="Mindmap keyboard shortcuts"
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                onShowShortcuts({ top: rect.top, bottom: rect.bottom, left: rect.left });
+              }}
+            >
+              <HelpCircle className="size-3.5" />
             </button>
           )}
         </div>
@@ -468,7 +505,33 @@ export function NativeMindmapNodeView({
           </div>
         );
       })() : (
-        <div className="whitespace-pre-wrap break-words leading-snug">{displayTitle}</div>
+        <div className="flex items-start gap-1.5">
+          <div className={cn("min-w-0 flex-1 whitespace-pre-wrap break-words leading-snug", isRoot && "text-center")}>
+            {displayTitle}
+          </div>
+          {hasHiddenNote && (
+            <button
+              type="button"
+              title="Open hidden note (Alt+N)"
+              aria-label="Open hidden note"
+              aria-expanded={isNoteOpen}
+              data-mindmap-note-indicator="true"
+              className={cn(
+                "mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded text-muted transition-colors hover:bg-tint hover:text-accent",
+                isNoteOpen && "bg-tint text-accent",
+              )}
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                onOpenHiddenNote?.({ top: rect.top, bottom: rect.bottom, left: rect.left });
+              }}
+            >
+              <StickyNote className="size-3" />
+            </button>
+          )}
+        </div>
       )}
 
       {/* Collapse count pill badge (always visible when collapsed) OR hover quick controls (+ / collapse) */}
@@ -519,6 +582,21 @@ export function NativeMindmapNodeView({
                   ) : (
                     <ChevronLeft className="size-3" />
                   )}
+                </button>
+              )}
+              {!isLinkedCard && !hasHiddenNote && onOpenHiddenNote && (
+                <button
+                  type="button"
+                  title="Add hidden note (Alt+N)"
+                  aria-label="Add hidden note"
+                  className="inline-flex size-5 items-center justify-center rounded-full border border-line bg-surface text-muted transition-colors hover:border-accent hover:bg-tint hover:text-accent"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    onOpenHiddenNote({ top: rect.top, bottom: rect.bottom, left: rect.left });
+                  }}
+                >
+                  <StickyNote className="size-2.5" />
                 </button>
               )}
               <button

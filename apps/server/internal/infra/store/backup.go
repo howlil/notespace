@@ -205,6 +205,20 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 			`DELETE FROM workspace_search`,
 			`DELETE FROM workspace_search_meta`,
 			`DELETE FROM canvas_note_search_meta`,
+			`DELETE FROM knowledge_chunks_fts`,
+			`DELETE FROM chunk_embeddings`,
+			`DELETE FROM knowledge_chunks`,
+			`DELETE FROM knowledge_note_sync_meta`,
+			`DELETE FROM knowledge_workspace_sync_meta`,
+			`DELETE FROM learning_review_logs`,
+			`DELETE FROM learning_items`,
+			`DELETE FROM ai_memory_embeddings`,
+			`DELETE FROM ai_memories_fts`,
+			`DELETE FROM ai_memories`,
+			`DELETE FROM ai_conversation_summaries`,
+			`DELETE FROM ai_citations`,
+			`DELETE FROM ai_messages`,
+			`DELETE FROM ai_conversations`,
 			`DELETE FROM note_references`,
 			`DELETE FROM tag_views`,
 			`DELETE FROM card_property_values`,
@@ -301,6 +315,7 @@ func (s *Store) restoreLibrary(ctx context.Context, value domain.LibraryBackup) 
 		return err
 	}
 	s.pagination.Invalidate()
+	s.resetKnowledgeCaches()
 	_ = s.GCUnreferencedAssetBlobs(ctx)
 	return nil
 }
@@ -711,7 +726,7 @@ func collectTrashSubtreeTx(ctx context.Context, tx sqlite.DBTX, root domain.Tras
 	return ordered, nil
 }
 
-// --- Migration hook: retired-artifact scrubs (0026, 0031), rich Note conversion (0033), and hierarchy upgrade (0035) ---
+// --- Migration hook: retired-artifact scrubs (0026, 0031), legacy Note conversion (0033), hierarchy upgrade (0035), note references (0036), and Block Doc v2 upgrade (0045) ---
 
 func scrubRetiredNoteArtifactsTx(ctx context.Context, tx *sql.Tx, name string) error {
 	switch name {

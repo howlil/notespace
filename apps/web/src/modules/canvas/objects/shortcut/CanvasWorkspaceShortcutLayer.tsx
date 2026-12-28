@@ -1,12 +1,19 @@
 import { ArrowUpRight, CornerUpRight, ExternalLink, MoreHorizontal, Trash2 } from "lucide-react";
-import { useMemo, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "@tanstack/react-router";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { classifyWorkspaceTileKind, readCanvasWorkspaceShortcut } from "../../../../entities/workspace-shortcut";
+import type { ExternalStore } from "../../../../shared/lib/store";
 import { Input, WorkspaceEntityIcon, cn } from "../../../../shared/ui";
 import { MenuActionRow, MenuDivider, MenuSectionHeader } from "../../selection/ContextMenuPrimitives";
+import {
+  elementIntersectsViewport,
+  shouldRecomputeViewportCull,
+  worldLayerTransform,
+} from "../note-card/model/note-card-layout";
 
 type ShortcutViewport = { scrollX: number; scrollY: number; zoom: number };
+const DEFAULT_SHORTCUT_VIEWPORT: ShortcutViewport = { scrollX: 0, scrollY: 0, zoom: 1 };
 
 export type WorkspaceShortcutTileDetail = {
   workspace: {
@@ -26,8 +33,7 @@ export type WorkspaceShortcutTileDetail = {
   onCancelTitle?: () => void;
 };
 
-function shortcutFrameStyle(element: OrderedExcalidrawElement, viewport: ShortcutViewport): CSSProperties {
-  const zoom = viewport.zoom > 0 && Number.isFinite(viewport.zoom) ? viewport.zoom : 1;
+function shortcutWorldFrameStyle(element: OrderedExcalidrawElement): CSSProperties {
   const angle = element.angle ?? 0;
   const halfWidth = element.width / 2;
   const halfHeight = element.height / 2;
@@ -35,18 +41,20 @@ function shortcutFrameStyle(element: OrderedExcalidrawElement, viewport: Shortcu
     ? ` translate(${halfWidth}px, ${halfHeight}px) rotate(${angle}rad) translate(${-halfWidth}px, ${-halfHeight}px)`
     : "";
   return {
-    left: (element.x + viewport.scrollX) * zoom,
-    top: (element.y + viewport.scrollY) * zoom,
+    left: 0,
+    top: 0,
     width: element.width,
     height: element.height,
-    transform: `scale(${zoom})${rotation}`,
+    transform: `translate3d(${element.x}px, ${element.y}px, 0)${rotation}`,
     transformOrigin: "0 0",
+    contain: "layout style",
   };
 }
 
-export function CanvasWorkspaceShortcutLayer({
+export const CanvasWorkspaceShortcutLayer = memo(function CanvasWorkspaceShortcutLayer({
   elements,
   viewport,
+  viewportStore,
   workspaceTitles,
   workspaceParents,
   currentWorkspaceId,
@@ -59,7 +67,8 @@ export function CanvasWorkspaceShortcutLayer({
   onRemoveMissing,
 }: {
   elements: readonly OrderedExcalidrawElement[];
-  viewport: ShortcutViewport;
+  viewport?: ShortcutViewport;
+  viewportStore?: ExternalStore<ShortcutViewport>;
   workspaceTitles: ReadonlyMap<string, string>;
   workspaceParents?: ReadonlyMap<string, string | null>;
   currentWorkspaceId?: string;
@@ -71,25 +80,109 @@ export function CanvasWorkspaceShortcutLayer({
   onOpenShortcutMenu?: (elementId: string, point: { x: number; y: number }) => void;
   onRemoveMissing?: (elementId: string) => void;
 }) {
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const [layerSize, setLayerSize] = useState({ width: 0, height: 0 });
+  const liveViewport = viewportStore ? viewportStore.getSnapshot() : (viewport ?? DEFAULT_SHORTCUT_VIEWPORT);
+  const [cullViewport, setCullViewport] = useState<ShortcutViewport>(liveViewport);
+  const cullViewportRef = useRef<ShortcutViewport>(cullViewport);
+  cullViewportRef.current = cullViewport;
+
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const nextWidth = layer.clientWidth;
+      const nextHeight = layer.clientHeight;
+      setLayerSize((prev) => (prev.width === nextWidth && prev.height === nextHeight ? prev : { width: nextWidth, height: nextHeight }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(layer);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!viewportStore) return undefined;
+    const syncViewport = () => {
+      const next = viewportStore.getSnapshot();
+      if (worldRef.current) {
+        worldRef.current.style.transform = worldLayerTransform(next);
+      }
+      if (shouldRecomputeViewportCull(cullViewportRef.current, next)) {
+        cullViewportRef.current = next;
+        setCullViewport(next);
+      }
+    };
+    syncViewport();
+    return viewportStore.subscribe(syncViewport);
+  }, [viewportStore]);
+
+  useEffect(() => {
+    if (viewportStore || !viewport) return;
+    if (worldRef.current) {
+      worldRef.current.style.transform = worldLayerTransform(viewport);
+    }
+    if (shouldRecomputeViewportCull(cullViewportRef.current, viewport)) {
+      cullViewportRef.current = viewport;
+      setCullViewport(viewport);
+    }
+  }, [viewport, viewportStore]);
+
   const shortcuts = useMemo(() => elements.flatMap((element) => {
     const reference = readCanvasWorkspaceShortcut(element);
     return reference ? [{ element, reference }] : [];
   }), [elements]);
 
+  const visibleShortcuts = useMemo(() => {
+    if (layerSize.width <= 0 || layerSize.height <= 0) return shortcuts;
+    return shortcuts.filter(({ element, reference }) => {
+      if (selectedElementId === element.id || workspaceTileDetails?.get(reference.targetWorkspaceId)?.editing) {
+        return true;
+      }
+      return elementIntersectsViewport({
+        x: element.x,
+        y: element.y,
+        width: element.width,
+        height: element.height,
+        angle: element.angle,
+        zoom: cullViewport.zoom,
+        scrollX: cullViewport.scrollX,
+        scrollY: cullViewport.scrollY,
+        viewportWidth: layerSize.width,
+        viewportHeight: layerSize.height,
+      });
+    });
+  }, [
+    cullViewport.scrollX,
+    cullViewport.scrollY,
+    cullViewport.zoom,
+    layerSize.height,
+    layerSize.width,
+    selectedElementId,
+    shortcuts,
+    workspaceTileDetails,
+  ]);
+
   if (shortcuts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-[var(--z-canvas-shortcut)] overflow-visible" aria-label="Workspace shortcuts">
-      {shortcuts.map(({ element, reference }) => {
-        const detail = workspaceTileDetails?.get(reference.targetWorkspaceId);
-        const title = detail?.workspace.title ?? workspaceTitles.get(reference.targetWorkspaceId);
-        const isAvailable = typeof title === "string";
-        const isSelected = selectedElementId === element.id;
-        const style = shortcutFrameStyle(element, viewport);
-        const tileKind = classifyWorkspaceTileKind(reference.targetWorkspaceId, currentWorkspaceId, workspaceParents);
-        const isSubBoard = tileKind === "subboard";
-        // The Map has no current whiteboard; on a whiteboard the detailed tile is a sub-board.
-        const onWhiteboard = currentWorkspaceId !== undefined;
+    <div ref={layerRef} className="pointer-events-none absolute inset-0 z-[var(--z-canvas-shortcut)] overflow-visible" aria-label="Workspace shortcuts">
+      <div
+        ref={worldRef}
+        className="pointer-events-none absolute inset-0 origin-top-left will-change-transform"
+        style={{ transform: worldLayerTransform(liveViewport) }}
+      >
+        {visibleShortcuts.map(({ element, reference }) => {
+          const detail = workspaceTileDetails?.get(reference.targetWorkspaceId);
+          const title = detail?.workspace.title ?? workspaceTitles.get(reference.targetWorkspaceId);
+          const isAvailable = typeof title === "string";
+          const isSelected = selectedElementId === element.id;
+          const style = shortcutWorldFrameStyle(element);
+          const tileKind = classifyWorkspaceTileKind(reference.targetWorkspaceId, currentWorkspaceId, workspaceParents);
+          const isSubBoard = tileKind === "subboard";
+          // The Map has no current whiteboard; on a whiteboard the detailed tile is a sub-board.
+          const onWhiteboard = currentWorkspaceId !== undefined;
 
         if (detail) {
           // Default sub-board tiles are 112px tall: header plus one row of items still fits.
@@ -133,8 +226,8 @@ export function CanvasWorkspaceShortcutLayer({
                     <strong
                       className="truncate text-nav font-semibold leading-tight text-ink"
                       style={
-                        largeTextAtSmallZoom && viewport.zoom < 0.65
-                          ? { fontSize: `${Math.min(24, Math.round(13 / Math.max(0.25, viewport.zoom)))}px` }
+                        largeTextAtSmallZoom && cullViewport.zoom < 0.65
+                          ? { fontSize: `${Math.min(24, Math.round(13 / Math.max(0.25, cullViewport.zoom)))}px` }
                           : undefined
                       }
                     >
@@ -326,9 +419,10 @@ export function CanvasWorkspaceShortcutLayer({
           </div>
         );
       })}
+      </div>
     </div>
   );
-}
+});
 
 export function WorkspaceShortcutContextMenu({
   title,

@@ -6,6 +6,7 @@ import type { WorkspaceSummary } from "../../entities/workspace";
 import {
   CardFilterMenu,
   NoteCardPreview,
+  enqueuePdfBackgroundIndex,
   ensureNoteDocument,
   formatSourceMediaMarkdown,
   markdownToNoteDocument,
@@ -41,10 +42,10 @@ import {
 } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
-import { openAppSettings } from "../shell/app-shell-store";
-import { openCardPopup } from "../shell/card-popup-store";
-import { openBackgroundTab, pruneDeletedCard } from "../shell/browser-nav-store";
-import { openNoteInSideCards, pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
+import { openAppSettings } from "../shell/stores/app-shell-store";
+import { openCardPopup } from "../shell/stores/card-popup-store";
+import { openBackgroundTab, pruneDeletedCard } from "../shell/stores/browser-nav-store";
+import { openNoteInSideCards, pruneDeletedCard as pruneDeletedDockCard } from "../shell/stores/right-dock-store";
 import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
@@ -539,6 +540,13 @@ export function CardsPage({
         const uploaded = await uploadMediaAsset(created.id, mediaFile);
         const markdown = formatSourceMediaMarkdown({ title, mediaType, src: uploaded.src, includeHeading: false });
         await updateCard(created.id, markdownToNoteDocument(markdown), created.revision);
+        if (mediaType === "pdf") {
+          enqueuePdfBackgroundIndex({
+            sourceNoteId: created.id,
+            assetId: uploaded.assetId,
+            assetUrl: uploaded.src,
+          });
+        }
         resetMediaDialog();
         void navigate({ to: "/cards/$noteId", params: { noteId: created.id } });
       } catch (error) {

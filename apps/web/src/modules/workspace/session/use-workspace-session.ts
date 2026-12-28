@@ -53,8 +53,12 @@ export function useWorkspaceSession({
     for (const flush of authoringFlushers.current.values()) await flush();
   }, []);
 
-  const onCanvasSaved = useCallback((saved: CanvasState) => {
+  const onCanvasSaved = useCallback((saved: CanvasState & { reconciled?: boolean }, sentCanvas?: Snapshot) => {
     identity.current.canvasVersion = advanceCanvasVersion(identity.current.canvasVersion, saved.version);
+    // Clean round-trip with no concurrent local edits: avoid O(N log N) merge, deep JSON diff, and React re-render.
+    if (!saved.reconciled && sentCanvas && sentCanvas === current.current.canvas) {
+      return current.current.canvas;
+    }
     const next = acknowledgeCanvasSnapshot(current.current, saved.canvas);
     if (!sameCanvasSnapshot(next.canvas, current.current.canvas)) {
       current.current = next;
@@ -81,9 +85,14 @@ export function useWorkspaceSession({
     onConflict,
   });
 
-  const acknowledgeCanvas = useCallback((saved: CanvasState) => {
+  const acknowledgeCanvas = useCallback((saved: CanvasState, sentCanvas?: Snapshot) => {
     const nextVersion = advanceCanvasVersion(identity.current.canvasVersion, saved.version);
     identity.current.canvasVersion = nextVersion;
+    // Fast path: minimalAck round-trip with no concurrent pending canvas edits skips O(N log N) merge & deep diff.
+    if (sentCanvas && saved.canvas === sentCanvas && rebaseVersion(nextVersion)) {
+      current.current = applyCanvasSnapshot(current.current, sentCanvas);
+      return current.current.canvas;
+    }
     const next = acknowledgeCanvasSnapshot(current.current, saved.canvas);
     current.current = next;
     if (!rebaseVersion(nextVersion)) {

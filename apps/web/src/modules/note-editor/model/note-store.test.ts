@@ -752,3 +752,40 @@ test("BroadcastChannel sync surfaces conflict instead of overwriting local unsav
     mock.restore();
   }
 });
+
+test("ensure batches multi-note loads into a single getNotesBatch call and coalesces publish notifications", async () => {
+  const batchCalls: Array<readonly string[]> = [];
+  let singleCalls = 0;
+  let publishCount = 0;
+
+  const { store } = setup({
+    getNote: async (id) => {
+      singleCalls += 1;
+      return note(id, 1, doc(`single-${id}`));
+    },
+    getNotesBatch: async (ids) => {
+      batchCalls.push([...ids]);
+      return {
+        notes: ids.filter((id) => id !== "missing-1").map((id) => note(id, 1, doc(`batch-${id}`))),
+        missingIds: ids.includes("missing-1") ? ["missing-1"] : [],
+      };
+    },
+  });
+
+  store.subscribe(() => {
+    publishCount += 1;
+  });
+
+  store.ensure(["n1", "n2", "n3", "missing-1", "n1"]);
+  assert.equal(singleCalls, 0);
+  assert.equal(batchCalls.length, 1);
+  assert.deepEqual(batchCalls[0], ["n1", "n2", "n3", "missing-1"]);
+  assert.equal(publishCount, 1, "initial loading state publishes once for the entire batch");
+
+  await settle();
+  assert.equal(publishCount, 2, "batch completion publishes once for the entire batch");
+  assert.equal(source(store.readDocument("n1")!), "batch-n1");
+  assert.equal(source(store.readDocument("n2")!), "batch-n2");
+  assert.equal(source(store.readDocument("n3")!), "batch-n3");
+  assert.deepEqual(store.getSnapshot().entries["missing-1"], { status: "missing" });
+});

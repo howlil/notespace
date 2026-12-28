@@ -40,21 +40,6 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
-func ReadBoundedBody(w http.ResponseWriter, r *http.Request, maxBytes int64, tooLargeMessage string) ([]byte, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			SendJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": tooLargeMessage})
-			return nil, false
-		}
-		Fail(w, err)
-		return nil, false
-	}
-	return data, true
-}
-
 func SendJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

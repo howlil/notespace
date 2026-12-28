@@ -56,6 +56,7 @@ export class Autosave<T> {
   private persist: (value: T, version: number) => Promise<{ version: number }>;
   private delay: number;
   private maxWait: number;
+  private resolveTiming?: (value: T) => { delay: number; maxWait: number };
   private blockedByConflict = false;
   private conflictError: Error | undefined;
 
@@ -64,11 +65,13 @@ export class Autosave<T> {
     persist: (value: T, version: number) => Promise<{ version: number }>,
     delay = 300,
     maxWait = 1_000,
+    resolveTiming?: (value: T) => { delay: number; maxWait: number },
   ) {
     this.version = version;
     this.persist = persist;
     this.delay = delay;
     this.maxWait = Math.max(delay, maxWait);
+    this.resolveTiming = resolveTiming;
   }
 
   get dirty() {
@@ -114,17 +117,23 @@ export class Autosave<T> {
   }
 
   private scheduleTimers() {
+    const resolved = this.pending !== undefined && this.resolveTiming
+      ? this.resolveTiming(this.pending)
+      : null;
+    const delay = resolved ? Math.max(50, resolved.delay) : this.delay;
+    const maxWait = resolved ? Math.max(delay, resolved.maxWait) : this.maxWait;
+
     clearTimeout(this.quietTimer);
     this.quietTimer = setTimeout(() => {
       this.quietTimer = undefined;
       void this.checkpoint().catch(() => {});
-    }, this.delay);
+    }, delay);
 
     if (!this.maxTimer) {
       this.maxTimer = setTimeout(() => {
         this.maxTimer = undefined;
         void this.checkpoint().catch(() => {});
-      }, this.maxWait);
+      }, maxWait);
     }
   }
 

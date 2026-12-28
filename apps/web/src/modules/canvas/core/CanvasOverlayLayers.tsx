@@ -24,12 +24,37 @@ import { CanvasCodeBlockLayer, type CodeBlockViewOptions } from "../objects/code
 import type { CanvasCodeBlockData } from "../objects/code-block/model/canvas-code-block";
 import type { CodeRunView } from "../objects/code-block/execution/use-code-runner";
 import { CanvasNoteCardLayer } from "../objects/note-card/CanvasNoteCardLayer";
-import { useCanvasController } from "./CanvasControllerContext";
+import { useCanvasController } from "./state/CanvasControllerContext";
+
+function CanvasSelectedArrowToolbar({
+  api,
+  arrow,
+  onEditLabel,
+  onCommitSnapshot,
+}: {
+  api: ExcalidrawImperativeAPI;
+  arrow: OrderedExcalidrawElement;
+  onEditLabel: (arrowId: string) => void;
+  onCommitSnapshot?: (elements: readonly OrderedExcalidrawElement[], state: AppState) => void;
+}) {
+  const controller = useCanvasController();
+  const viewport = useStore(controller.viewport);
+  return (
+    <ConnectionFloatingToolbar
+      api={api}
+      arrow={arrow}
+      viewport={viewport}
+      onEditLabel={onEditLabel}
+      onCommitSnapshot={onCommitSnapshot}
+    />
+  );
+}
 
 /**
- * Isolated viewport-subscribed overlay leaf.
- * Subscribes to `controller.viewport` locally so high-frequency camera pan/zoom
- * updates ONLY re-render positioned canvas overlays, never the parent CanvasEditor chrome/menus.
+ * Isolated overlay coordinator.
+ * Keeps all GPU-transformed world layers (`CanvasFrameStyleLayer`, `CanvasConnectionLabelLayer`,
+ * `NativeMindmapCanvas`, `CanvasCodeBlockLayer`, `CanvasNoteCardLayer`, `CanvasWorkspaceShortcutLayer`)
+ * decoupled from React viewport state ticks so pan/zoom runs at 60–120fps on the GPU.
  */
 export function CanvasOverlayLayers({
   api = null,
@@ -52,6 +77,7 @@ export function CanvasOverlayLayers({
   editingMindmapNodeId = null,
   externalMindmapDropTarget = null,
   dropTargetNoteElementId = null,
+  dropTargetNoteIndicatorTop = null,
   resolveMindmapCardPreview,
   renderMindmapCardBody,
   onChangeMindmaps,
@@ -89,6 +115,7 @@ export function CanvasOverlayLayers({
   onAutoResizeNote,
   onMoveNote,
   onRemoveMissingNote,
+  onRemoveNotesByIds,
   onSuccess,
   onError,
 }: {
@@ -112,6 +139,7 @@ export function CanvasOverlayLayers({
   editingMindmapNodeId?: string | null;
   externalMindmapDropTarget?: NativeMindmapSelection | null;
   dropTargetNoteElementId?: string | null;
+  dropTargetNoteIndicatorTop?: number | null;
   resolveMindmapCardPreview?: (noteId: string) => MindmapCardPreview | null | undefined;
   renderMindmapCardBody?: (noteId: string, options: MindmapCardRenderOptions) => ReactNode;
   onChangeMindmaps?: (next: NativeMindmap[], meta?: { recordHistory?: boolean }) => void;
@@ -154,11 +182,11 @@ export function CanvasOverlayLayers({
   onAutoResizeNote: (elementId: string, height: number) => void;
   onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
   onRemoveMissingNote: (elementId: string) => void;
+  onRemoveNotesByIds?: (noteIds: readonly string[]) => void;
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
 }) {
   const controller = useCanvasController();
-  const viewport = useStore(controller.viewport);
   const scene = useStore(controller.scene);
   const selection = useStore(controller.selection);
   const overlay = useStore(controller.overlay);
@@ -172,33 +200,31 @@ export function CanvasOverlayLayers({
 
   const selectedArrow = (() => {
     if (
-      mode === "map" ||
-      !api ||
-      scene.viewModeEnabled ||
-      selection.isManipulating ||
-      selection.selectedElementCount !== 1 ||
-      !selection.selectedElementId
+      mode === "map"
+      || !api
+      || scene.viewModeEnabled
+      || selection.isManipulating
+      || selection.selectedElementCount !== 1
+      || !selection.selectedElementId
     ) {
       return null;
     }
-    const el = scene.elements.find(
+    return scene.elements.find(
       (item) => item.id === selection.selectedElementId && !item.isDeleted && item.type === "arrow",
-    );
-    if (!el) return null;
-    return el;
+    ) ?? null;
   })();
 
   return (
     <>
       <CanvasFrameStyleLayer
         elements={scene.elements}
-        viewport={viewport}
+        viewportStore={controller.viewport}
         appDark={dark}
       />
       {onStartEditArrow && onCommitArrowLabel && onCancelEditArrow && (
         <CanvasConnectionLabelLayer
           elements={scene.elements}
-          viewport={viewport}
+          viewportStore={controller.viewport}
           editingArrowId={editingArrowId}
           onStartEdit={onStartEditArrow}
           onCommitLabel={onCommitArrowLabel}
@@ -206,10 +232,9 @@ export function CanvasOverlayLayers({
         />
       )}
       {api && selectedArrow && onStartEditArrow && (
-        <ConnectionFloatingToolbar
+        <CanvasSelectedArrowToolbar
           api={api}
           arrow={selectedArrow}
-          viewport={viewport}
           onEditLabel={onStartEditArrow}
           onCommitSnapshot={onCommitSnapshot}
         />
@@ -219,7 +244,7 @@ export function CanvasOverlayLayers({
           mode="embedded"
           mindmaps={mindmaps}
           onChangeMindmaps={onChangeMindmaps}
-          viewport={viewport}
+          viewportStore={controller.viewport}
           selection={selectedMindmap}
           selectedMindmapIds={selectedMindmapIds}
           onSelectNode={onSelectMindmapNode}
@@ -239,10 +264,23 @@ export function CanvasOverlayLayers({
           readOnly={scene.viewModeEnabled}
         />
       )}
+      <CanvasCodeBlockLayer
+        elements={scene.overlayElements}
+        viewportStore={controller.viewport}
+        appDark={dark}
+        selectedElementId={selection.selectedElementId}
+        editingElementId={editingCodeBlockId}
+        runs={codeRuns}
+        views={codeBlockViews}
+        onUpdate={onUpdateCodeBlock}
+        onEditingChange={handleEditingCodeChange}
+        onRun={onRunCodeBlock}
+        onAutoFit={onAutoFitCodeBlock}
+      />
       {workspaceTitles && onOpenWorkspaceShortcut && (
         <CanvasWorkspaceShortcutLayer
           elements={scene.elements}
-          viewport={viewport}
+          viewportStore={controller.viewport}
           workspaceTitles={workspaceTitles}
           workspaceParents={workspaceParents}
           currentWorkspaceId={currentWorkspaceId}
@@ -255,27 +293,15 @@ export function CanvasOverlayLayers({
           onRemoveMissing={onRemoveMissingShortcut}
         />
       )}
-      <CanvasCodeBlockLayer
-        elements={scene.overlayElements}
-        viewport={viewport}
-        appDark={dark}
-        selectedElementId={selection.selectedElementId}
-        editingElementId={editingCodeBlockId}
-        runs={codeRuns}
-        views={codeBlockViews}
-        onUpdate={onUpdateCodeBlock}
-        onEditingChange={handleEditingCodeChange}
-        onRun={onRunCodeBlock}
-        onAutoFit={onAutoFitCodeBlock}
-      />
       <CanvasNoteCardLayer
         workspaceId={workspaceId}
         noteStore={noteStore}
         elements={scene.elements}
-        viewport={viewport}
+        viewportStore={controller.viewport}
         selectedElementId={selection.selectedElementId}
         editingElementId={editingNoteElementId}
         dropTargetElementId={dropTargetNoteElementId}
+        dropTargetIndicatorTop={dropTargetNoteIndicatorTop}
         fullFoldedTitles={fullFoldedTitles}
         historyNoteId={historyNoteId}
         trashNoteId={trashNoteId}
@@ -291,6 +317,7 @@ export function CanvasOverlayLayers({
         onAutoResize={onAutoResizeNote}
         onMoveNote={onMoveNote}
         onRemoveMissing={onRemoveMissingNote}
+        onRemoveNotesByIds={onRemoveNotesByIds}
         onSuccess={onSuccess}
         onError={onError}
       />

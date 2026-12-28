@@ -153,6 +153,11 @@ pub(crate) async fn start_runtime(app: &tauri::AppHandle, generation: u64) -> Re
             .store(true, Ordering::Release);
         return Err(format!("open Notespace runtime: {error}"));
     }
+    #[cfg(debug_assertions)]
+    let _ = window.set_title("Notespace (Dev)");
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
     // Startup is complete; the task continues monitoring sidecar events.
     // Backups are allowed during normal operation, not during migration.
     app.state::<RuntimeProcess>()

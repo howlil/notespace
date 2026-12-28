@@ -251,6 +251,153 @@ export function updateNodeText(
   };
 }
 
+/** Updates or clears the lightweight hidden note stored directly on a mindmap node. */
+export function updateNodeNote(
+  mindmap: NativeMindmap,
+  nodeId: string,
+  note: string,
+  now = Date.now(),
+): NativeMindmap {
+  const existing = mindmap.nodes.find((n) => n.id === nodeId);
+  if (!existing) return mindmap;
+  const normalized = note.trim().length > 0 ? note : undefined;
+  if (existing.note === normalized) return mindmap;
+  return {
+    ...mindmap,
+    nodes: mindmap.nodes.map((n) => {
+      if (n.id !== nodeId) return n;
+      if (normalized !== undefined) return { ...n, note: normalized };
+      const next = { ...n };
+      delete next.note;
+      return next;
+    }),
+    updatedAt: now,
+  };
+}
+
+/** Inserts a new intermediary parent node between a non-root node and its current parent (Parent -> [New] -> Node). */
+export function insertParentNode(
+  mindmap: NativeMindmap,
+  nodeId: string,
+  options?: {
+    text?: string;
+    id?: string;
+    now?: number;
+  },
+): { mindmap: NativeMindmap; nodeId: string | null } {
+  const target = mindmap.nodes.find((n) => n.id === nodeId);
+  if (!target || target.id === mindmap.rootId || !target.parentId) {
+    return { mindmap, nodeId: null };
+  }
+
+  const parentId = target.parentId;
+  const newNodeId = options?.id ?? generateMindmapId("mn");
+  const inheritedSide = parentId === mindmap.rootId ? target.side : undefined;
+  const promotedColor = target.branchColor;
+
+  const newNode: NativeMindmapNode = {
+    id: newNodeId,
+    parentId,
+    text: options?.text ?? "Topic",
+    order: target.order,
+    ...(inheritedSide ? { side: inheritedSide } : {}),
+    ...(promotedColor ? { branchColor: promotedColor } : {}),
+  };
+
+  const nextNodes = mindmap.nodes.map((n) => {
+    if (n.id === parentId && n.collapsed) {
+      const next = { ...n };
+      delete next.collapsed;
+      return next;
+    }
+    if (n.id === nodeId) {
+      const next: NativeMindmapNode = {
+        ...n,
+        parentId: newNodeId,
+        order: 0,
+      };
+      delete next.side;
+      if (promotedColor && next.branchColor === promotedColor) {
+        delete next.branchColor;
+      }
+      return next;
+    }
+    return n;
+  });
+  nextNodes.push(newNode);
+
+  return {
+    mindmap: {
+      ...mindmap,
+      nodes: normalizeOrdersForParents(nextNodes, new Set([parentId])),
+      updatedAt: options?.now ?? Date.now(),
+    },
+    nodeId: newNodeId,
+  };
+}
+
+/** Inserts a new intermediary node between a parent and all of its direct children (Parent -> [New] -> Children). */
+export function insertBetweenParentAndChildren(
+  mindmap: NativeMindmap,
+  parentId: string,
+  options?: {
+    text?: string;
+    side?: MindmapNodeSide;
+    id?: string;
+    now?: number;
+  },
+): { mindmap: NativeMindmap; nodeId: string | null } {
+  const parent = mindmap.nodes.find((n) => n.id === parentId);
+  if (!parent) return { mindmap, nodeId: null };
+
+  const directChildren = sortedChildren(mindmap.nodes, parentId);
+  if (directChildren.length === 0) return { mindmap, nodeId: null };
+
+  const newNodeId = options?.id ?? generateMindmapId("mn");
+  const childOrderById = new Map(directChildren.map((child, idx) => [child.id, idx]));
+  const resolvedSide: MindmapNodeSide | undefined =
+    parentId === mindmap.rootId && mindmap.layout === "balanced"
+      ? options?.side ?? directChildren[0]?.side ?? "right"
+      : undefined;
+
+  const newNode: NativeMindmapNode = {
+    id: newNodeId,
+    parentId,
+    text: options?.text ?? "Topic",
+    order: 0,
+    ...(resolvedSide ? { side: resolvedSide } : {}),
+  };
+
+  const nextNodes = mindmap.nodes.map((n) => {
+    if (n.id === parentId && n.collapsed) {
+      const next = { ...n };
+      delete next.collapsed;
+      return next;
+    }
+    const nextOrder = childOrderById.get(n.id);
+    if (nextOrder !== undefined) {
+      const next: NativeMindmapNode = {
+        ...n,
+        parentId: newNodeId,
+        order: nextOrder,
+      };
+      delete next.side;
+      return next;
+    }
+    return n;
+  });
+  nextNodes.push(newNode);
+
+  return {
+    mindmap: {
+      ...mindmap,
+      nodes: normalizeOrdersForParents(nextNodes, new Set([parentId, newNodeId])),
+      updatedAt: options?.now ?? Date.now(),
+    },
+    nodeId: newNodeId,
+  };
+}
+
 export function deleteNodeSubtree(
   mindmap: NativeMindmap,
   nodeId: string,
@@ -714,6 +861,12 @@ export function serializeNativeMindmapMarkdown(
     const rawLabel = (resolveLabel ? resolveLabel(node) : node.text).trim() || "Untitled";
     const singleLine = rawLabel.replace(/\r?\n+/g, " ");
     lines.push(`${"  ".repeat(depth)}- ${singleLine}`);
+    if (!node.noteId && node.note && node.note.trim().length > 0) {
+      const noteIndent = "  ".repeat(depth + 1);
+      for (const noteLine of node.note.trimEnd().split(/\r?\n/)) {
+        lines.push(noteLine.trim().length > 0 ? `${noteIndent}> ${noteLine}` : `${noteIndent}>`);
+      }
+    }
     for (const child of sortedChildren(mindmap.nodes, id)) {
       walk(child.id, depth + 1);
     }

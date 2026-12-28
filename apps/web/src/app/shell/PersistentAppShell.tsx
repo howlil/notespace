@@ -23,8 +23,8 @@ import {
 } from "../../modules/note-editor";
 import { LibraryPageShell } from "./LibraryPageShell";
 import { RightDockPanel } from "./RightDockPanel";
-import { activeWorkspaceStore, requestPlaceNoteOnActiveCanvas } from "./active-workspace-store";
-import { openQuickOpen } from "./app-shell-store";
+import { activeWorkspaceStore, requestPlaceNoteOnActiveCanvas } from "./stores/active-workspace-store";
+import { openQuickOpen } from "./stores/app-shell-store";
 import {
   browserNavStore,
   clearUnpinnedTabsInGroup,
@@ -63,7 +63,7 @@ import {
   unpinTab,
   type NavDestination,
   type TabTarget,
-} from "./browser-nav-store";
+} from "./stores/browser-nav-store";
 import {
   hydrateRightDockStoreFromStorage,
   openNoteInSideCards,
@@ -72,9 +72,9 @@ import {
   selectDockNote,
   toggleRecentRightDockPanel,
   toggleRightDockMode,
-} from "./right-dock-store";
+} from "./stores/right-dock-store";
 import { CardPopupHost } from "./CardPopupHost";
-import { openCardPopup, pruneCardPopup } from "./card-popup-store";
+import { openCardPopup, pruneCardPopup } from "./stores/card-popup-store";
 
 type Props = {
   children: ReactNode;

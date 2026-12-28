@@ -1,5 +1,5 @@
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import type { CanvasObjectPlugin, CanvasObjectResizeAdapter } from "../../core/canvas-object-plugin.ts";
+import type { CanvasObjectPlugin, CanvasObjectResizeAdapter } from "../../core/state/canvas-object-plugin.ts";
 import {
   defaultCanvasCodeBlock,
   readCanvasCodeBlock,

@@ -4,7 +4,7 @@ import {
   MARKDOWN_EXPORT_POLICY,
   noteDocumentToMarkdown,
   type MarkdownExportOptions,
-} from "./model/note-markdown-codec.ts";
+} from "./model/doc/note-markdown-codec.ts";
 
 export {
   noteCardSurfaceColors,

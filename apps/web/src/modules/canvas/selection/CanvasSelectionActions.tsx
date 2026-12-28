@@ -17,7 +17,7 @@ import {
 import type { CanvasActionName } from "../core/excalidraw-bridge/canvas-action-names";
 import { canvasToolName } from "../chrome/canvas-tool-catalog";
 import { Choice, Section, OptionGrid, OpacityControl, CompactButton, ColorTrigger, ColorSwatches } from "./CanvasSelectionControls";
-import { selectionPanelPosition, type PanelLayout } from "./canvas-selection-position";
+import { selectionPanelPosition, type PanelLayout } from "./model/canvas-selection-position";
 import {
   applyCanvasStylePatch,
   bucketFillColorOptions,

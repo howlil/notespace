@@ -1,4 +1,4 @@
-import { Minus, Plus, Scan } from "lucide-react";
+import { HelpCircle, Minus, Plus, Scan } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -11,9 +11,12 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { hasActiveOverlay, isTextInputTarget } from "../../shared/browser/keyboard-guards";
+import type { ExternalStore } from "../../shared/lib/store";
 import { cn, type FloatingAnchorRect } from "../../shared/ui";
 import { NativeMindmapContextMenu } from "./NativeMindmapContextMenu";
 import { NativeMindmapNodeView, type MindmapEditFollowUp } from "./NativeMindmapNodeView";
+import { NativeMindmapNotePopover } from "./NativeMindmapNotePopover";
+import { NativeMindmapShortcutsPopover } from "./NativeMindmapShortcutsPopover";
 import { renderSingleMindmapSvg } from "./mindmap-svg-export";
 import {
   computeDropTarget,
@@ -27,7 +30,9 @@ import {
   deleteNodeSubtree,
   removeNodeKeepChildren,
   findNextNodeByArrow,
+  insertBetweenParentAndChildren,
   insertMarkdownBranches,
+  insertParentNode,
   moveMindmapRoot,
   reorderSiblingNode,
   reparentNode,
@@ -37,6 +42,7 @@ import {
   setNodeBranchColor,
   toggleCollapseNode,
   unlinkCardFromNode,
+  updateNodeNote,
   updateNodeText,
 } from "./model/mindmap-ops";
 import {
@@ -62,6 +68,8 @@ export type NativeMindmapCanvasProps = {
   onChangeMindmaps: (next: NativeMindmap[], meta?: { recordHistory?: boolean }) => void;
   /** External viewport for embedded mode (Whiteboard scrollX, scrollY, zoom). */
   viewport?: MindmapViewport;
+  /** Direct subscription to camera store in embedded mode so pan/zoom runs on GPU with zero React re-renders. */
+  viewportStore?: ExternalStore<MindmapViewport>;
   /** Controlled standalone viewport (optional). */
   standaloneViewport?: MindmapViewport;
   onStandaloneViewportChange?: (viewport: MindmapViewport) => void;
@@ -139,10 +147,63 @@ type ContextMenuState = {
   anchor: FloatingAnchorRect;
 };
 
+type NotePopoverState = {
+  mindmapId: string;
+  nodeId: string;
+  anchor: FloatingAnchorRect;
+};
+
+type HoveredEdgeState = {
+  mindmapId: string;
+  edgeId: string;
+  toId: string;
+  midX: number;
+  midY: number;
+};
+
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.5;
 const DRAG_THRESHOLD_PX = 4;
 const DEFAULT_VIEWPORT: MindmapViewport = { scrollX: 0, scrollY: 0, zoom: 1 };
+const MINDMAP_VIEWPORT_OVERSCAN = 420;
+const MINDMAP_CULL_DELTA_PX = 180;
+
+function mindmapWorldTransform(vp: MindmapViewport): string {
+  const zoom = vp.zoom > 0 && Number.isFinite(vp.zoom) ? vp.zoom : 1;
+  const scrollX = Number.isFinite(vp.scrollX) ? vp.scrollX : 0;
+  const scrollY = Number.isFinite(vp.scrollY) ? vp.scrollY : 0;
+  return `translate3d(${scrollX * zoom}px, ${scrollY * zoom}px, 0) scale(${zoom})`;
+}
+
+function shouldRecomputeMindmapCull(prev: MindmapViewport, next: MindmapViewport): boolean {
+  const prevZoom = prev.zoom > 0 && Number.isFinite(prev.zoom) ? prev.zoom : 1;
+  const nextZoom = next.zoom > 0 && Number.isFinite(next.zoom) ? next.zoom : 1;
+  if (Math.abs(nextZoom - prevZoom) / Math.max(0.05, prevZoom) >= 0.12) return true;
+  const dx = next.scrollX * nextZoom - prev.scrollX * prevZoom;
+  const dy = next.scrollY * nextZoom - prev.scrollY * prevZoom;
+  return Math.hypot(dx, dy) >= MINDMAP_CULL_DELTA_PX;
+}
+
+function rectIntersectsMindmapViewport(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  vp: MindmapViewport,
+  viewportWidth: number,
+  viewportHeight: number,
+): boolean {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return true;
+  const zoom = vp.zoom > 0 && Number.isFinite(vp.zoom) ? vp.zoom : 1;
+  const left = (minX + vp.scrollX) * zoom;
+  const right = (maxX + vp.scrollX) * zoom;
+  const top = (minY + vp.scrollY) * zoom;
+  const bottom = (maxY + vp.scrollY) * zoom;
+  return right >= -MINDMAP_VIEWPORT_OVERSCAN
+    && left <= viewportWidth + MINDMAP_VIEWPORT_OVERSCAN
+    && bottom >= -MINDMAP_VIEWPORT_OVERSCAN
+    && top <= viewportHeight + MINDMAP_VIEWPORT_OVERSCAN;
+}
 
 function clampZoom(zoom: number): number {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
@@ -187,6 +248,7 @@ export function NativeMindmapCanvas({
   mindmaps,
   onChangeMindmaps,
   viewport: externalViewport,
+  viewportStore,
   standaloneViewport: controlledStandaloneViewport,
   onStandaloneViewportChange,
   showViewportControls = true,
@@ -211,6 +273,8 @@ export function NativeMindmapCanvas({
   className,
 }: NativeMindmapCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [internalSelection, setInternalSelection] = useState<NativeMindmapSelection | null>(null);
   const [internalEditingNodeId, setInternalEditingNodeId] = useState<string | null>(null);
   const [initialEditText, setInitialEditText] = useState<string | null>(null);
@@ -225,6 +289,36 @@ export function NativeMindmapCanvas({
   >({});
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [notePopover, setNotePopover] = useState<NotePopoverState | null>(null);
+  const [shortcutsAnchor, setShortcutsAnchor] = useState<FloatingAnchorRect | null>(null);
+  const [hoveredEdge, setHoveredEdge] = useState<HoveredEdgeState | null>(null);
+  const edgeLeaveTimerRef = useRef<number | null>(null);
+
+  const cancelEdgeLeaveTimer = useCallback(() => {
+    if (edgeLeaveTimerRef.current !== null) {
+      window.clearTimeout(edgeLeaveTimerRef.current);
+      edgeLeaveTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleEdgeLeave = useCallback(() => {
+    cancelEdgeLeaveTimer();
+    edgeLeaveTimerRef.current = window.setTimeout(() => {
+      edgeLeaveTimerRef.current = null;
+      setHoveredEdge(null);
+    }, 90);
+  }, [cancelEdgeLeaveTimer]);
+
+  useEffect(() => () => cancelEdgeLeaveTimer(), [cancelEdgeLeaveTimer]);
+
+  const isDraggingActive = Boolean(dragState && (dragState.kind === "pan" || dragState.active));
+
+  useEffect(() => {
+    if (isDraggingActive || readOnly) {
+      cancelEdgeLeaveTimer();
+      setHoveredEdge(null);
+    }
+  }, [cancelEdgeLeaveTimer, isDraggingActive, readOnly]);
 
   const selection = controlledSelection !== undefined ? controlledSelection : internalSelection;
   const editingNodeId =
@@ -284,9 +378,61 @@ export function NativeMindmapCanvas({
   );
 
   const activeViewport = useMemo<MindmapViewport>(
-    () => (mode === "embedded" ? externalViewport ?? DEFAULT_VIEWPORT : standaloneViewport),
-    [externalViewport, mode, standaloneViewport],
+    () => (
+      mode === "embedded"
+        ? (viewportStore ? viewportStore.getSnapshot() : (externalViewport ?? DEFAULT_VIEWPORT))
+        : standaloneViewport
+    ),
+    [externalViewport, mode, standaloneViewport, viewportStore],
   );
+  const [cullViewport, setCullViewport] = useState<MindmapViewport>(activeViewport);
+  const cullViewportRef = useRef<MindmapViewport>(cullViewport);
+  cullViewportRef.current = cullViewport;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const nextWidth = container.clientWidth;
+      const nextHeight = container.clientHeight;
+      setContainerSize((prev) => (prev.width === nextWidth && prev.height === nextHeight ? prev : { width: nextWidth, height: nextHeight }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (mode !== "embedded" || !viewportStore) return undefined;
+    const syncViewport = () => {
+      const next = viewportStore.getSnapshot();
+      if (worldRef.current) {
+        worldRef.current.style.transform = mindmapWorldTransform(next);
+      }
+      if (shouldRecomputeMindmapCull(cullViewportRef.current, next)) {
+        cullViewportRef.current = next;
+        setCullViewport(next);
+      }
+    };
+    syncViewport();
+    return viewportStore.subscribe(syncViewport);
+  }, [mode, viewportStore]);
+
+  useEffect(() => {
+    if (mode === "embedded" && viewportStore) return;
+    if (worldRef.current) {
+      worldRef.current.style.transform = mindmapWorldTransform(activeViewport);
+    }
+    if (shouldRecomputeMindmapCull(cullViewportRef.current, activeViewport)) {
+      cullViewportRef.current = activeViewport;
+      setCullViewport(activeViewport);
+    }
+  }, [activeViewport, mode, viewportStore]);
+
+  const getLiveViewport = useCallback((): MindmapViewport => (
+    mode === "embedded" && viewportStore ? viewportStore.getSnapshot() : activeViewport
+  ), [activeViewport, mode, viewportStore]);
 
   const handleMeasureNode = useCallback(
     (mindmapId: string, nodeId: string, size: MindmapNodeSize) => {
@@ -355,16 +501,17 @@ export function NativeMindmapCanvas({
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number): { x: number; y: number } => {
+      const vp = getLiveViewport();
       const rect = containerRef.current?.getBoundingClientRect();
       const localX = clientX - (rect?.left ?? 0);
       const localY = clientY - (rect?.top ?? 0);
-      const zoom = Math.max(0.05, activeViewport.zoom);
+      const zoom = Math.max(0.05, vp.zoom);
       return {
-        x: localX / zoom - activeViewport.scrollX,
-        y: localY / zoom - activeViewport.scrollY,
+        x: localX / zoom - vp.scrollX,
+        y: localY / zoom - vp.scrollY,
       };
     },
-    [activeViewport],
+    [getLiveViewport],
   );
 
   const focusNodeElement = useCallback((nodeId: string) => {
@@ -394,11 +541,16 @@ export function NativeMindmapCanvas({
   );
 
   const handleAddSibling = useCallback(
-    (mindmapId: string, nodeId: string, startEditing = true) => {
+    (
+      mindmapId: string,
+      nodeId: string,
+      startEditing = true,
+      position: "after" | "before" = "after",
+    ) => {
       if (readOnly) return;
       const mm = mindmapById.get(mindmapId);
       if (!mm) return;
-      const res = addSiblingNode(mm, nodeId);
+      const res = addSiblingNode(mm, nodeId, { position });
       updateMindmap(mindmapId, () => res.mindmap);
       setSelection({ mindmapId, nodeId: res.nodeId });
       if (startEditing) {
@@ -408,6 +560,77 @@ export function NativeMindmapCanvas({
       }
     },
     [focusNodeElement, mindmapById, readOnly, setEditingNode, setSelection, updateMindmap],
+  );
+
+  const handleInsertParent = useCallback(
+    (mindmapId: string, nodeId: string, startEditing = true) => {
+      if (readOnly) return;
+      const mm = mindmapById.get(mindmapId);
+      if (!mm) return;
+      const res = insertParentNode(mm, nodeId);
+      if (!res.nodeId) return;
+      updateMindmap(mindmapId, () => res.mindmap);
+      setSelection({ mindmapId, nodeId: res.nodeId });
+      if (startEditing) {
+        setEditingNode(res.nodeId, "");
+      } else {
+        focusNodeElement(res.nodeId);
+      }
+    },
+    [focusNodeElement, mindmapById, readOnly, setEditingNode, setSelection, updateMindmap],
+  );
+
+  const handleInsertBeforeChildren = useCallback(
+    (mindmapId: string, parentId: string, startEditing = true) => {
+      if (readOnly) return;
+      const mm = mindmapById.get(mindmapId);
+      if (!mm) return;
+      const res = insertBetweenParentAndChildren(mm, parentId);
+      if (!res.nodeId) return;
+      updateMindmap(mindmapId, () => res.mindmap);
+      setSelection({ mindmapId, nodeId: res.nodeId });
+      if (startEditing) {
+        setEditingNode(res.nodeId, "");
+      } else {
+        focusNodeElement(res.nodeId);
+      }
+    },
+    [focusNodeElement, mindmapById, readOnly, setEditingNode, setSelection, updateMindmap],
+  );
+
+  const openNotePopoverForNode = useCallback(
+    (mindmapId: string, nodeId: string, explicitAnchor?: FloatingAnchorRect) => {
+      const mm = mindmapById.get(mindmapId);
+      const node = mm?.nodes.find((n) => n.id === nodeId);
+      if (!mm || !node || node.noteId) return;
+      if (readOnly && !node.note?.trim()) return;
+      let anchor = explicitAnchor;
+      if (!anchor) {
+        const el = containerRef.current?.querySelector<HTMLElement>(
+          `[data-mindmap-node-id="${CSS.escape(nodeId)}"]`,
+        );
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          anchor = { top: rect.top, bottom: rect.bottom, left: rect.left };
+        } else {
+          anchor = { top: 120, bottom: 144, left: 120 };
+        }
+      }
+      setContextMenu(null);
+      setShortcutsAnchor(null);
+      setEditingNode(null);
+      setSelection({ mindmapId, nodeId });
+      setNotePopover({ mindmapId, nodeId, anchor });
+    },
+    [mindmapById, readOnly, setEditingNode, setSelection],
+  );
+
+  const handleSaveNodeNote = useCallback(
+    (mindmapId: string, nodeId: string, note: string) => {
+      if (readOnly) return;
+      updateMindmap(mindmapId, (m) => updateNodeNote(m, nodeId, note));
+    },
+    [readOnly, updateMindmap],
   );
 
   const handleDeleteNode = useCallback(
@@ -482,12 +705,20 @@ export function NativeMindmapCanvas({
         setEditingNode(res.nodeId, "");
         return;
       }
+      if (then === "note") {
+        setEditingNode(null);
+        setSelection({ mindmapId, nodeId });
+        if (!node.noteId) {
+          openNotePopoverForNode(mindmapId, nodeId);
+        }
+        return;
+      }
       const nextId = then === "parent" ? node.parentId ?? nodeId : nodeId;
       setEditingNode(null);
       setSelection({ mindmapId, nodeId: nextId });
       focusNodeElement(nextId);
     },
-    [focusNodeElement, mindmapById, setEditingNode, setSelection, updateMindmap],
+    [focusNodeElement, mindmapById, openNotePopoverForNode, setEditingNode, setSelection, updateMindmap],
   );
 
   const handleCopyMindmapMarkdown = useCallback(
@@ -575,7 +806,7 @@ export function NativeMindmapCanvas({
       if (!active) return;
 
       if (dragState.kind === "root") {
-        const zoom = Math.max(0.05, activeViewport.zoom);
+        const zoom = Math.max(0.05, getLiveViewport().zoom);
         setDragState({
           ...dragState,
           active: true,
@@ -655,6 +886,7 @@ export function NativeMindmapCanvas({
   }, [
     activeViewport,
     dragState,
+    getLiveViewport,
     layoutByMindmapId,
     mindmapById,
     mode,
@@ -685,7 +917,18 @@ export function NativeMindmapCanvas({
     const isFocusedInsideMindmap = () => {
       if (mode === "standalone") return true;
       const active = document.activeElement;
-      return Boolean(active && containerRef.current?.contains(active));
+      if (!active || active === document.body || active === document.documentElement) {
+        return true;
+      }
+      if (containerRef.current?.contains(active)) return true;
+      if (
+        active.closest(
+          "#notespace-home-sidebar, [data-notespace-library-explorer], [data-notespace-right-drawer], [data-notespace-right-rail], header",
+        )
+      ) {
+        return false;
+      }
+      return Boolean(active.closest(".notespace-canvas-surface, [data-notespace-canvas-surface]"));
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -702,10 +945,12 @@ export function NativeMindmapCanvas({
         if (event.shiftKey) {
           if (onRedo) {
             event.preventDefault();
+            event.stopPropagation();
             onRedo();
           }
         } else if (onUndo) {
           event.preventDefault();
+          event.stopPropagation();
           onUndo();
         }
         return;
@@ -713,12 +958,14 @@ export function NativeMindmapCanvas({
 
       if (mod && event.key.toLowerCase() === "y" && onRedo) {
         event.preventDefault();
+        event.stopPropagation();
         onRedo();
         return;
       }
 
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         setSelection(null);
         return;
       }
@@ -729,7 +976,9 @@ export function NativeMindmapCanvas({
         event.key === "ArrowLeft" ||
         event.key === "ArrowRight"
       ) {
+        if (mod || event.altKey) return;
         event.preventDefault();
+        event.stopPropagation();
         const nextId = findNextNodeByArrow(layout, selection.nodeId, event.key);
         if (nextId) {
           setSelection({ mindmapId: selection.mindmapId, nodeId: nextId });
@@ -738,50 +987,72 @@ export function NativeMindmapCanvas({
         return;
       }
 
-      // Selecting the parent is navigation: it never changes the hierarchy.
-      if (event.key === "Tab" && event.shiftKey) {
-        event.preventDefault();
-        const parentId = mm.nodes.find((n) => n.id === selection.nodeId)?.parentId;
-        if (parentId) {
-          setSelection({ mindmapId: selection.mindmapId, nodeId: parentId });
-          focusNodeElement(parentId);
+      if (event.altKey && !mod && !event.shiftKey && (event.key.toLowerCase() === "n" || event.code === "KeyN")) {
+        const node = mm.nodes.find((n) => n.id === selection.nodeId);
+        if (node && !node.noteId && (!readOnly || Boolean(node.note?.trim()))) {
+          event.preventDefault();
+          event.stopPropagation();
+          openNotePopoverForNode(selection.mindmapId, selection.nodeId);
         }
         return;
       }
 
       if (readOnly) return;
 
-      if (event.key === "Tab") {
+      if (event.key === "Tab" && event.shiftKey && event.altKey && !mod) {
         event.preventDefault();
+        event.stopPropagation();
+        handleInsertBeforeChildren(selection.mindmapId, selection.nodeId, true);
+        return;
+      }
+
+      if (event.key === "Tab" && event.shiftKey && !event.altKey && !mod) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (selection.nodeId === mm.rootId) {
+          handleInsertBeforeChildren(selection.mindmapId, selection.nodeId, true);
+        } else {
+          handleInsertParent(selection.mindmapId, selection.nodeId, true);
+        }
+        return;
+      }
+
+      if (event.key === "Tab" && !event.altKey && !mod) {
+        event.preventDefault();
+        event.stopPropagation();
         handleAddChild(selection.mindmapId, selection.nodeId, true);
         return;
       }
 
       if (event.key === "Enter" && event.altKey && event.shiftKey) {
         event.preventDefault();
+        event.stopPropagation();
         updateMindmap(selection.mindmapId, (m) => toggleCollapseNode(m, selection.nodeId));
         return;
       }
 
       if (event.key === "Enter" && !mod && !event.altKey) {
         event.preventDefault();
-        // A text node opens for writing first; a Card node has no inline text, so it gets a sibling.
-        if (mm.nodes.find((n) => n.id === selection.nodeId)?.noteId) {
-          handleAddSibling(selection.mindmapId, selection.nodeId, true);
-        } else {
-          setEditingNode(selection.nodeId);
-        }
+        event.stopPropagation();
+        handleAddSibling(
+          selection.mindmapId,
+          selection.nodeId,
+          true,
+          event.shiftKey ? "before" : "after",
+        );
         return;
       }
 
       if (event.key === " " && !mod && !event.altKey) {
         event.preventDefault();
+        event.stopPropagation();
         updateMindmap(selection.mindmapId, (m) => toggleCollapseNode(m, selection.nodeId));
         return;
       }
 
       if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
+        event.stopPropagation();
         if (event.altKey) handleRemoveNodeOnly(selection.mindmapId, selection.nodeId);
         else handleDeleteNode(selection.mindmapId, selection.nodeId);
         return;
@@ -791,6 +1062,7 @@ export function NativeMindmapCanvas({
         const node = mm.nodes.find((n) => n.id === selection.nodeId);
         if (node && (!node.noteId || Boolean(renderCardBody))) {
           event.preventDefault();
+          event.stopPropagation();
           setEditingNode(selection.nodeId);
         }
         return;
@@ -806,6 +1078,7 @@ export function NativeMindmapCanvas({
         const node = mm.nodes.find((n) => n.id === selection.nodeId);
         if (node && !node.noteId) {
           event.preventDefault();
+          event.stopPropagation();
           setEditingNode(selection.nodeId, event.key);
         }
       }
@@ -820,10 +1093,10 @@ export function NativeMindmapCanvas({
       handlePasteMarkdown(selection.mindmapId, selection.nodeId, text);
     };
 
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("paste", handlePaste);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("paste", handlePaste);
     };
   }, [
@@ -832,6 +1105,8 @@ export function NativeMindmapCanvas({
     handleAddChild,
     handleAddSibling,
     handleDeleteNode,
+    handleInsertBeforeChildren,
+    handleInsertParent,
     handlePasteMarkdown,
     handleRemoveNodeOnly,
     layoutByMindmapId,
@@ -839,6 +1114,7 @@ export function NativeMindmapCanvas({
     mode,
     onRedo,
     onUndo,
+    openNotePopoverForNode,
     readOnly,
     renderCardBody,
     selection,
@@ -883,6 +1159,8 @@ export function NativeMindmapCanvas({
       if (mode !== "standalone") return;
       if (event.button !== 0 && event.button !== 1) return;
       setContextMenu(null);
+      setNotePopover(null);
+      setShortcutsAnchor(null);
       setSelection(null);
       setEditingNode(null);
       setDragState({
@@ -932,6 +1210,14 @@ export function NativeMindmapCanvas({
     });
   }, [activeViewport, updateStandaloneViewport]);
 
+  const notePopoverData = useMemo(() => {
+    if (!notePopover) return null;
+    const mm = mindmapById.get(notePopover.mindmapId);
+    const node = mm?.nodes.find((n) => n.id === notePopover.nodeId);
+    if (!mm || !node || node.noteId) return null;
+    return { mm, node };
+  }, [mindmapById, notePopover]);
+
   const contextMenuData = useMemo(() => {
     if (!contextMenu) return null;
     const mm = mindmapById.get(contextMenu.mindmapId);
@@ -943,7 +1229,70 @@ export function NativeMindmapCanvas({
     return { mm, node, preview, hasChildren };
   }, [contextMenu, layoutByMindmapId, mindmapById, resolveCardPreview]);
 
-  const worldTransform = `translate(${activeViewport.scrollX * activeViewport.zoom}px, ${activeViewport.scrollY * activeViewport.zoom}px) scale(${activeViewport.zoom})`;
+  const visibleLayouts = useMemo(() => {
+    if (containerSize.width <= 0 || containerSize.height <= 0) return layouts;
+    const out: ComputedMindmapLayout[] = [];
+    for (const layout of layouts) {
+      const pinnedMindmap = selection?.mindmapId === layout.mindmapId
+        || Boolean(selectedMindmapIds?.has(layout.mindmapId))
+        || externalDropTarget?.mindmapId === layout.mindmapId
+        || (dragState && dragState.kind !== "pan" && dragState.mindmapId === layout.mindmapId)
+        || (editingNodeId !== null && layout.nodeById.has(editingNodeId));
+      if (
+        !pinnedMindmap
+        && !rectIntersectsMindmapViewport(
+          layout.bounds.minX,
+          layout.bounds.minY,
+          layout.bounds.maxX,
+          layout.bounds.maxY,
+          cullViewport,
+          containerSize.width,
+          containerSize.height,
+        )
+      ) {
+        continue;
+      }
+      if (layout.nodes.length <= 32) {
+        out.push(layout);
+        continue;
+      }
+      const visibleNodes = layout.nodes.filter((nl) => (
+        nl.node.id === editingNodeId
+        || (selection?.mindmapId === layout.mindmapId && selection.nodeId === nl.node.id)
+        || (externalDropTarget?.mindmapId === layout.mindmapId && externalDropTarget.nodeId === nl.node.id)
+        || (dragState?.kind === "node" && dragState.mindmapId === layout.mindmapId && dragState.nodeId === nl.node.id)
+        || rectIntersectsMindmapViewport(
+          nl.x,
+          nl.y,
+          nl.x + nl.width,
+          nl.y + nl.height,
+          cullViewport,
+          containerSize.width,
+          containerSize.height,
+        )
+      ));
+      const visibleIds = new Set(visibleNodes.map((nl) => nl.node.id));
+      const visibleEdges = layout.edges.filter((edge) => visibleIds.has(edge.fromId) || visibleIds.has(edge.toId));
+      out.push({
+        ...layout,
+        nodes: visibleNodes,
+        edges: visibleEdges,
+      });
+    }
+    return out;
+  }, [
+    containerSize.height,
+    containerSize.width,
+    cullViewport,
+    dragState,
+    editingNodeId,
+    externalDropTarget,
+    layouts,
+    selectedMindmapIds,
+    selection,
+  ]);
+
+  const worldTransform = mindmapWorldTransform(getLiveViewport());
 
   return (
     <div
@@ -972,11 +1321,12 @@ export function NativeMindmapCanvas({
     >
       {/* World-space transformed stage */}
       <div
-        className="pointer-events-none absolute top-0 left-0 origin-top-left"
+        ref={worldRef}
+        className="pointer-events-none absolute top-0 left-0 origin-top-left will-change-transform"
         style={{ transform: worldTransform }}
       >
         {/* Whole-mindmap marquee / Select-All bounding boxes */}
-        {selectedMindmapIds && selectedMindmapIds.size > 0 && layouts.map((layout) => (
+        {selectedMindmapIds && selectedMindmapIds.size > 0 && visibleLayouts.map((layout) => (
           selectedMindmapIds.has(layout.mindmapId) ? (
             <div
               key={`sel-${layout.mindmapId}`}
@@ -1000,19 +1350,48 @@ export function NativeMindmapCanvas({
           width="1"
           height="1"
         >
-          {layouts.map((layout) => (
+          {visibleLayouts.map((layout) => (
             <g key={layout.mindmapId} data-mindmap-edges={layout.mindmapId}>
-              {layout.edges.map((edge) => (
-                <path
-                  key={edge.id}
-                  d={edge.path}
-                  fill="none"
-                  stroke={edge.color}
-                  strokeWidth={2}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ))}
+              {layout.edges.map((edge) => {
+                const isEdgeHovered =
+                  hoveredEdge?.mindmapId === layout.mindmapId && hoveredEdge.edgeId === edge.id;
+                const midX = (edge.fromPoint.x + edge.toPoint.x) / 2;
+                const midY = (edge.fromPoint.y + edge.toPoint.y) / 2;
+                return (
+                  <g key={edge.id}>
+                    <path
+                      d={edge.path}
+                      fill="none"
+                      stroke={edge.color}
+                      strokeWidth={isEdgeHovered ? 2.5 : 2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {!readOnly && !isDraggingActive && (
+                      <path
+                        d={edge.path}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={16}
+                        strokeLinecap="round"
+                        className="pointer-events-auto cursor-pointer"
+                        onPointerEnter={() => {
+                          cancelEdgeLeaveTimer();
+                          setHoveredEdge({
+                            mindmapId: layout.mindmapId,
+                            edgeId: edge.id,
+                            toId: edge.toId,
+                            midX,
+                            midY,
+                          });
+                        }}
+                        onPointerLeave={scheduleEdgeLeave}
+                        onPointerDown={(e) => e.stopPropagation()}
+                      />
+                    )}
+                  </g>
+                );
+              })}
             </g>
           ))}
 
@@ -1046,8 +1425,37 @@ export function NativeMindmapCanvas({
             )}
         </svg>
 
+        {/* Hover "+" button on connector midpoint to insert an intermediary node */}
+        {!readOnly && !isDraggingActive && hoveredEdge && (
+          <button
+            type="button"
+            title="Insert node in between"
+            aria-label="Insert node in between"
+            data-mindmap-edge-insert="true"
+            style={{
+              position: "absolute",
+              left: hoveredEdge.midX,
+              top: hoveredEdge.midY,
+            }}
+            className="pointer-events-auto z-10 inline-flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-accent bg-surface text-accent transition-transform hover:scale-110 hover:bg-tint"
+            onPointerEnter={cancelEdgeLeaveTimer}
+            onPointerLeave={scheduleEdgeLeave}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              cancelEdgeLeaveTimer();
+              const target = hoveredEdge;
+              setHoveredEdge(null);
+              handleInsertParent(target.mindmapId, target.toId, true);
+            }}
+          >
+            <Plus className="size-3" />
+          </button>
+        )}
+
         {/* Interactive mindmap nodes */}
-        {layouts.map((layout) => {
+        {visibleLayouts.map((layout) => {
           const mm = mindmapById.get(layout.mindmapId);
           if (!mm) return null;
 
@@ -1079,6 +1487,10 @@ export function NativeMindmapCanvas({
               event.stopPropagation();
               if (event.button !== 0) return;
               setContextMenu(null);
+              setShortcutsAnchor(null);
+              if (notePopover && (notePopover.mindmapId !== layout.mindmapId || notePopover.nodeId !== node.id)) {
+                setNotePopover(null);
+              }
               if (isEditing) return;
               if (editingNodeId && editingNodeId !== node.id) {
                 setEditingNode(null);
@@ -1141,6 +1553,8 @@ export function NativeMindmapCanvas({
               event.preventDefault();
               event.stopPropagation();
               setSelection({ mindmapId: layout.mindmapId, nodeId: node.id });
+              setNotePopover(null);
+              setShortcutsAnchor(null);
               setContextMenu({
                 mindmapId: layout.mindmapId,
                 nodeId: node.id,
@@ -1185,6 +1599,17 @@ export function NativeMindmapCanvas({
                 }
                 onCycleLayout={() => handleCycleLayout(layout.mindmapId)}
                 onCopyMarkdown={() => handleCopyMindmapMarkdown(layout.mindmapId)}
+                onShowShortcuts={(anchor) => {
+                  setContextMenu(null);
+                  setNotePopover(null);
+                  setShortcutsAnchor((prev) => (prev ? null : anchor));
+                }}
+                isNoteOpen={
+                  notePopover?.mindmapId === layout.mindmapId && notePopover.nodeId === node.id
+                }
+                onOpenHiddenNote={(anchor) =>
+                  openNotePopoverForNode(layout.mindmapId, node.id, anchor)
+                }
                 onOpenCard={onOpenCard}
                 onLocateCardInPdf={onLocateCardInPdf}
               />
@@ -1256,6 +1681,22 @@ export function NativeMindmapCanvas({
           >
             <Scan className="size-3.5" />
           </button>
+          <button
+            type="button"
+            title="Keyboard shortcuts"
+            aria-label="Mindmap keyboard shortcuts"
+            className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-tint hover:text-ink"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setContextMenu(null);
+              setNotePopover(null);
+              setShortcutsAnchor((prev) =>
+                prev ? null : { top: rect.top, bottom: rect.bottom, left: rect.left },
+              );
+            }}
+          >
+            <HelpCircle className="size-3.5" />
+          </button>
         </div>
       )}
 
@@ -1270,11 +1711,20 @@ export function NativeMindmapCanvas({
           layout={contextMenuData.mm.layout}
           edgeStyle={contextMenuData.mm.edgeStyle}
           isLinkedCard={Boolean(contextMenuData.node.noteId)}
+          hasHiddenNote={Boolean(contextMenuData.node.note?.trim())}
           hasSourceLocation={Boolean(contextMenuData.preview?.sourceLocationLabel)}
           onClose={() => setContextMenu(null)}
           onEditText={() => setEditingNode(contextMenuData.node.id)}
           onAddChild={() => handleAddChild(contextMenuData.mm.id, contextMenuData.node.id, true)}
-          onAddSibling={() => handleAddSibling(contextMenuData.mm.id, contextMenuData.node.id, true)}
+          onAddSibling={() => handleAddSibling(contextMenuData.mm.id, contextMenuData.node.id, true, "after")}
+          onAddSiblingBefore={() => handleAddSibling(contextMenuData.mm.id, contextMenuData.node.id, true, "before")}
+          onInsertParent={() => handleInsertParent(contextMenuData.mm.id, contextMenuData.node.id, true)}
+          onInsertBeforeChildren={() =>
+            handleInsertBeforeChildren(contextMenuData.mm.id, contextMenuData.node.id, true)
+          }
+          onOpenHiddenNote={() =>
+            openNotePopoverForNode(contextMenuData.mm.id, contextMenuData.node.id)
+          }
           onToggleCollapse={() =>
             updateMindmap(contextMenuData.mm.id, (m) =>
               toggleCollapseNode(m, contextMenuData.node.id),
@@ -1350,6 +1800,37 @@ export function NativeMindmapCanvas({
               ? () => handleRemoveNodeOnly(contextMenuData.mm.id, contextMenuData.node.id)
               : undefined
           }
+        />
+      )}
+
+      {/* Floating per-node Hidden Note popover */}
+      {notePopover && notePopoverData && (
+        <NativeMindmapNotePopover
+          key={`${notePopover.mindmapId}:${notePopover.nodeId}`}
+          anchor={notePopover.anchor}
+          nodeTitle={
+            notePopoverData.node.text.trim()
+            || (notePopoverData.node.id === notePopoverData.mm.rootId ? "Central Topic" : "Topic")
+          }
+          initialNote={notePopoverData.node.note ?? ""}
+          readOnly={readOnly}
+          onSave={(nextNote) => handleSaveNodeNote(notePopover.mindmapId, notePopover.nodeId, nextNote)}
+          onClose={() => {
+            const returnNodeId = notePopover.nodeId;
+            setNotePopover(null);
+            focusNodeElement(returnNodeId);
+          }}
+        />
+      )}
+
+      {/* Compact Mindmap keyboard shortcuts cheat-sheet */}
+      {shortcutsAnchor && (
+        <NativeMindmapShortcutsPopover
+          anchor={shortcutsAnchor}
+          onClose={() => {
+            setShortcutsAnchor(null);
+            if (selection) focusNodeElement(selection.nodeId);
+          }}
         />
       )}
     </div>

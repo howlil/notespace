@@ -3,7 +3,7 @@ import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/element/t
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
-import { getNote, type CreateNoteInstanceRequest, type CreateNoteInstanceResult } from "../../../../platform/api/note-api";
+import { getNote, type CreateNoteInstanceRequest, type CreateNoteInstanceResult, type Note } from "../../../../platform/api/note-api";
 import { DIAGRAM_DATA_KEY, type StructuredDiagram } from "../diagram/model/diagram";
 import {
   collectKnownNoteInstanceIds,
@@ -21,9 +21,9 @@ import {
 import type { Snapshot } from "../../../../entities/workspace";
 import { isFocusedInCanvasSurface } from "../../../../shared/browser/keyboard-guards";
 import type { ToastInput } from "../../../../shared/ui/feedback/toast-provider";
-import { codeOverlayElements, persistedAppState, sceneSignature } from "../../core/canvas-scene-state";
+import { codeOverlayElements, persistedAppState, sceneSignature } from "../../core/state/canvas-scene-state";
 import { isFrameElement } from "../frame/canvas-frame-style";
-import { computeAutoGrownSectionUpdates, findDeepestContainingFrame } from "../frame/section-model";
+import { computeAutoGrownSectionUpdates, findDeepestContainingFrame } from "../frame/model/section-model";
 import type { NoteActivationPoint } from "./CanvasNoteCardLayer";
 import { clampNoteAutoHeight, NOTE_CARD_FOLDED_HEIGHT, NOTE_CARD_MIN_HEIGHT, noteHeightChanged } from "./model/note-card-layout";
 import { collectBoundArrowsToRemove, pruneBoundElements, releaseArrowBindings } from "./model/note-connectors";
@@ -56,6 +56,7 @@ type UseCanvasNotesParams = {
   canvasOverlayInteractionActive: boolean;
   viewModeEnabled: boolean;
   onCreateNote?: (request: CreateNoteInstanceRequest) => Promise<CreateNoteInstanceResult>;
+  onSeedNote?: (note: Note) => void;
   onDeleteNoteInstance?: (
     workspaceId: string,
     instanceId: string,
@@ -106,11 +107,11 @@ function foldedTargetPatch(
   };
 }
 
-function isMissingNoteInstanceError(error: unknown): boolean {
+function isNoteRemovalFallbackError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const status = (error as { status?: unknown }).status;
   const code = (error as { code?: unknown }).code;
-  return status === 404 || code === "not_found" || code === "note_instance_not_found";
+  return status === 404 || status === 409 || code === "not_found" || code === "note_instance_not_found" || code === "conflict";
 }
 
 function applyElementRemovals(
@@ -172,6 +173,7 @@ export function useCanvasNotes({
   canvasOverlayInteractionActive,
   viewModeEnabled,
   onCreateNote,
+  onSeedNote,
   onDeleteNoteInstance,
   onFocusNote,
   onNoteRemoved,
@@ -207,6 +209,8 @@ export function useCanvasNotes({
   onPublishPeerSnapshotRef.current = onPublishPeerSnapshot;
   const onCreateNoteRef = useRef(onCreateNote);
   onCreateNoteRef.current = onCreateNote;
+  const onSeedNoteRef = useRef(onSeedNote);
+  onSeedNoteRef.current = onSeedNote;
   const onDeleteNoteInstanceRef = useRef(onDeleteNoteInstance);
   onDeleteNoteInstanceRef.current = onDeleteNoteInstance;
 
@@ -273,9 +277,11 @@ export function useCanvasNotes({
     for (const id of collectKnownNoteInstanceIds(elements)) {
       knownNoteInstanceIdsRef.current.add(id);
     }
-    lastExternalSceneRef.current = sceneSignature(canvas.data);
     value.updateScene({
       elements,
+      ...(selectElementId !== undefined
+        ? { appState: { selectedElementIds: selectElementId ? { [selectElementId]: true } : {} } }
+        : {}),
       captureUpdate: options?.captureUpdate ?? CaptureUpdateAction.NEVER,
     });
     const syncedElements = value.getSceneElementsIncludingDeleted();
@@ -285,15 +291,13 @@ export function useCanvasNotes({
       files: {},
       [DIAGRAM_DATA_KEY]: diagramsRef.current,
     };
-    lastRef.current = JSON.stringify(syncedData);
+    const nextSignature = sceneSignature(syncedData);
+    lastExternalSceneRef.current = nextSignature;
+    lastRef.current = nextSignature;
     setSceneElements(syncedElements);
     setOverlayElements(codeOverlayElements(syncedElements));
     setHasElements(syncedElements.some((element) => !element.isDeleted));
     if (selectElementId !== undefined) {
-      value.updateScene({
-        appState: { selectedElementIds: selectElementId ? { [selectElementId]: true } : {} },
-        captureUpdate: CaptureUpdateAction.NEVER,
-      });
       setSelectedElementCount(selectElementId ? 1 : 0);
       setSelectedElementId(selectElementId);
     }
@@ -599,35 +603,101 @@ export function useCanvasNotes({
     return removeNotesByElementIds(selectedIds, { pushHistory: true, showUndoToast: true });
   }, [apiRef, removeNotesByElementIds, selectedElementCount, selectedElementId]);
 
+  const removeElementsLocally = useCallback((idsToRemove: ReadonlySet<string>): boolean => {
+    const value = apiRef.current;
+    if (!value || idsToRemove.size === 0) return false;
+    const elementsSource = value.getSceneElementsIncludingDeleted();
+    const liveMatches = elementsSource.filter((element) => idsToRemove.has(element.id) && !element.isDeleted);
+    if (liveMatches.length === 0) return false;
+
+    const { elements } = applyElementRemovals(elementsSource, idsToRemove);
+    const deletedIds = new Set(elements.filter((element) => element.isDeleted).map((element) => element.id));
+    for (const element of liveMatches) {
+      const reference = readCanvasNoteReference(element);
+      if (reference) knownNoteInstanceIdsRef.current.delete(reference.instanceId);
+    }
+
+    const currentState = value.getAppState();
+    const nextSelectedElementIds: Record<string, true> = {};
+    let selectionChanged = false;
+    for (const [id, selected] of Object.entries(currentState.selectedElementIds)) {
+      if (!selected) continue;
+      if (deletedIds.has(id)) {
+        selectionChanged = true;
+      } else {
+        nextSelectedElementIds[id] = true;
+      }
+    }
+    const remainingSelectedIds = Object.keys(nextSelectedElementIds);
+    const nextAppState = selectionChanged
+      ? { ...currentState, selectedElementIds: nextSelectedElementIds }
+      : currentState;
+
+    value.updateScene({
+      elements,
+      ...(selectionChanged ? { appState: { selectedElementIds: nextSelectedElementIds } } : {}),
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+    setSceneElements(elements);
+    setOverlayElements(codeOverlayElements(elements));
+    setHasElements(elements.some((element) => !element.isDeleted));
+    if (selectionChanged) {
+      setSelectedElementCount(remainingSelectedIds.length);
+      setSelectedElementId(remainingSelectedIds.length === 1 ? remainingSelectedIds[0]! : null);
+    }
+    if (editingNoteElementId && deletedIds.has(editingNoteElementId)) {
+      finishNoteEditing(null);
+    }
+    emitSnapshot(elements, nextAppState, diagramsRef.current);
+    return true;
+  }, [
+    apiRef,
+    diagramsRef,
+    editingNoteElementId,
+    emitSnapshot,
+    finishNoteEditing,
+    knownNoteInstanceIdsRef,
+    setHasElements,
+    setOverlayElements,
+    setSceneElements,
+    setSelectedElementCount,
+    setSelectedElementId,
+  ]);
+
+  const removeNoteElementsByNoteIds = useCallback((noteIds: readonly string[]): boolean => {
+    const value = apiRef.current;
+    if (!value || noteIds.length === 0) return false;
+    const noteIdSet = new Set(noteIds);
+    const elementIds = new Set<string>();
+    for (const element of value.getSceneElementsIncludingDeleted()) {
+      if (element.isDeleted) continue;
+      const reference = readCanvasNoteReference(element);
+      if (reference && noteIdSet.has(reference.noteId)) {
+        elementIds.add(element.id);
+      }
+    }
+    return removeElementsLocally(elementIds);
+  }, [apiRef, removeElementsLocally]);
+
   const removeMissingNote = useCallback((elementId: string) => {
     const value = apiRef.current;
     if (!value) return;
-    const removeLocally = (elementsSource: readonly OrderedExcalidrawElement[]) => {
-      const { elements } = applyElementRemovals(elementsSource, new Set([elementId]));
-      value.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
-      setSceneElements(elements);
-      setOverlayElements(codeOverlayElements(elements));
-      setHasElements(elements.some((element) => !element.isDeleted));
-      finishNoteEditing(null);
-      emitSnapshot(elements, value.getAppState(), diagramsRef.current);
-    };
 
     const allElements = value.getSceneElementsIncludingDeleted();
     const target = allElements.find((element) => element.id === elementId && !element.isDeleted);
     const reference = readCanvasNoteReference(target);
     const deleteInstance = onDeleteNoteInstanceRef.current;
-    if (!reference || !deleteInstance) {
-      removeLocally(allElements);
+    if (!reference || !deleteInstance || pendingNoteDelete.current) {
+      removeElementsLocally(new Set([elementId]));
       return;
     }
-    if (pendingNoteDelete.current) return;
     pendingNoteDelete.current = true;
     void (async () => {
       try {
         if (onFlushCanvasRef.current) {
           const flushed = await onFlushCanvasRef.current();
           if (!flushed) {
-            showToast({ kind: "error", message: "Could not save pending Canvas changes before removing this Note." });
+            removeElementsLocally(new Set([elementId]));
             return;
           }
         }
@@ -651,8 +721,8 @@ export function useCanvasNotes({
         syncNoteCanvas(result.canvas, nextElements, null);
         finishNoteEditing(null);
       } catch (error) {
-        if (isMissingNoteInstanceError(error)) {
-          removeLocally(value.getSceneElementsIncludingDeleted());
+        if (isNoteRemovalFallbackError(error)) {
+          removeElementsLocally(new Set([elementId]));
           return;
         }
         showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not remove this Note." });
@@ -660,7 +730,17 @@ export function useCanvasNotes({
         pendingNoteDelete.current = false;
       }
     })();
-  }, [apiRef, diagramsRef, emitSnapshot, finishNoteEditing, knownNoteInstanceIdsRef, readFreshCanvasVersion, setHasElements, setOverlayElements, setSceneElements, showToast, syncNoteCanvas, workspaceId]);
+  }, [
+    apiRef,
+    diagramsRef,
+    finishNoteEditing,
+    knownNoteInstanceIdsRef,
+    readFreshCanvasVersion,
+    removeElementsLocally,
+    showToast,
+    syncNoteCanvas,
+    workspaceId,
+  ]);
 
   const duplicateSelectedNote = useCallback(() => {
     const value = apiRef.current;
@@ -729,6 +809,7 @@ export function useCanvasNotes({
         height: duplicateWithReference.height,
         compact: reference.compact === true,
       });
+      onSeedNoteRef.current?.(result.note);
       canvasVersionRef.current = Math.max(canvasVersionRef.current, result.canvas.version, getCanvasVersionRef.current?.() ?? 0);
       syncNoteCanvas(result.canvas.canvas, nextElements, duplicateWithReference.id);
     })().catch((error: unknown) => showToast({ kind: "error", message: error instanceof Error ? error.message : "Could not duplicate this Note." }));
@@ -770,6 +851,7 @@ export function useCanvasNotes({
         width: noteElement.width,
         height: noteElement.height,
       });
+      onSeedNoteRef.current?.(created.note);
       canvasVersionRef.current = Math.max(canvasVersionRef.current, created.canvas.version, getCanvasVersionRef.current?.() ?? 0);
       syncNoteCanvas(created.canvas.canvas, elements, noteElement.id);
       startNoteEditing(noteElement.id, null);
@@ -881,6 +963,7 @@ export function useCanvasNotes({
         width,
         height,
       });
+      onSeedNoteRef.current?.(created.note);
       canvasVersionRef.current = Math.max(canvasVersionRef.current, created.canvas.version, getCanvasVersionRef.current?.() ?? 0);
       syncNoteCanvas(created.canvas.canvas, elements, noteElement.id, {
         captureUpdate: CaptureUpdateAction.IMMEDIATELY,
@@ -921,9 +1004,65 @@ export function useCanvasNotes({
     await insertNote(noteId);
   }, [apiRef, insertNote, onFocusNote, surfaceRef]);
 
+  const pendingAutoResizesRef = useRef(new Map<string, number>());
+  const autoResizeRafRef = useRef<number | null>(null);
+
+  const flushPendingAutoResizes = useCallback(() => {
+    autoResizeRafRef.current = null;
+    const pending = pendingAutoResizesRef.current;
+    if (pending.size === 0) return;
+    const updates = new Map(pending);
+    pending.clear();
+
+    const value = apiRef.current;
+    if (!value) return;
+    const allElements = value.getSceneElementsIncludingDeleted();
+    const resizedIds: string[] = [];
+    const targetHeights = new Map<string, number>();
+
+    for (const element of allElements) {
+      if (element.isDeleted) continue;
+      const requestedHeight = updates.get(element.id);
+      if (requestedHeight === undefined || !Number.isFinite(requestedHeight)) continue;
+      const reference = readCanvasNoteReference(element);
+      if (!reference || reference.compact || reference.heightMode === "fixed") continue;
+      const nextHeight = clampNoteAutoHeight(requestedHeight);
+      if (!noteHeightChanged(element.height, nextHeight)) continue;
+      expectedAutoFitHeightRef.current.set(element.id, nextHeight);
+      targetHeights.set(element.id, nextHeight);
+      resizedIds.push(element.id);
+    }
+
+    if (resizedIds.length === 0) return;
+
+    let elements = allElements.map((element) => {
+      const nextHeight = targetHeights.get(element.id);
+      return nextHeight !== undefined ? newElementWith(element, { height: nextHeight }) : element;
+    }) as OrderedExcalidrawElement[];
+    const growthUpdates = computeAutoGrownSectionUpdates(elements, resizedIds, 28);
+    if (growthUpdates.size > 0) {
+      elements = elements.map((element) => {
+        const nextBounds = growthUpdates.get(element.id);
+        return nextBounds ? newElementWith(element, nextBounds) : element;
+      }) as OrderedExcalidrawElement[];
+    }
+    // Automatic height fitting (and section auto-grow) never adds an Undo step (B9b).
+    value.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
+    setSceneElements(elements);
+  }, [apiRef, expectedAutoFitHeightRef, setSceneElements]);
+
+  useEffect(() => () => {
+    if (autoResizeRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(autoResizeRafRef.current);
+      autoResizeRafRef.current = null;
+    }
+    pendingAutoResizesRef.current.clear();
+  }, []);
+
   const applyNoteHeight = useCallback((elementId: string, height: number, forceAuto: boolean) => {
     const value = apiRef.current;
     if (!value || !Number.isFinite(height)) return;
+    pendingAutoResizesRef.current.delete(elementId);
     const current = value.getSceneElementsIncludingDeleted().find((element) => element.id === elementId && !element.isDeleted);
     const reference = readCanvasNoteReference(current);
     if (!current || !reference || reference.compact) return;
@@ -977,14 +1116,22 @@ export function useCanvasNotes({
   }, [apiRef, diagramsRef, emitSnapshot, onNoteMoved, setSceneElements]);
 
   const resizeNote = useCallback((elementId: string, height: number) => {
-    applyNoteHeight(elementId, height, false);
-  }, [applyNoteHeight]);
+    if (!Number.isFinite(height)) return;
+    if (typeof requestAnimationFrame !== "function") {
+      applyNoteHeight(elementId, height, false);
+      return;
+    }
+    pendingAutoResizesRef.current.set(elementId, height);
+    if (autoResizeRafRef.current === null) {
+      autoResizeRafRef.current = requestAnimationFrame(flushPendingAutoResizes);
+    }
+  }, [applyNoteHeight, flushPendingAutoResizes]);
 
   const fitNoteContent = useCallback((elementId: string) => {
     const contentNode = surfaceRef.current?.querySelector<HTMLElement>(
       `[data-note-element="${CSS.escape(elementId)}"] .notespace-note-content`,
     );
-    const measured = contentNode ? Math.max(NOTE_CARD_MIN_HEIGHT, Math.ceil(contentNode.scrollHeight + 24)) : NOTE_CARD_MIN_HEIGHT;
+    const measured = contentNode ? Math.max(NOTE_CARD_MIN_HEIGHT, Math.ceil(contentNode.scrollHeight + 6)) : NOTE_CARD_MIN_HEIGHT;
     applyNoteHeight(elementId, measured, true);
   }, [applyNoteHeight, surfaceRef]);
 
@@ -1333,6 +1480,7 @@ export function useCanvasNotes({
     placeLinkedNote,
     deleteSelectedNote,
     removeNotesByElementIds,
+    removeNoteElementsByNoteIds,
     restoreRemovedNotes,
     removeMissingNote,
     duplicateSelectedNote,

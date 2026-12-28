@@ -11,11 +11,11 @@ A visitor should understand the product from the page alone, then download the W
 | Section | Shows | Source of truth |
 | --- | --- | --- |
 | Hero | Canvas with four service boxes, arrows and two code blocks (`canvas.webp`) | app capture |
-| 01 Code | JavaScript output and an HTML preview (`code.webp`) | `code-runner.ts` (Worker), `HtmlPreviewFrame.tsx` (sandbox), `CanvasCodeBlockActions.tsx` |
+| 01 Code | JavaScript output and an HTML preview (`code.webp`) | `code-runner.ts` (Worker), `HtmlPreviewFrame.tsx` (sandbox), `CodeBlockContextMenu.tsx` |
 | 02 Diagrams | Palette and placed components (`diagram.webp`) | `DiagramPalette.tsx` |
-| 03 Canvas notes | A note on the canvas and its info panel (`note.webp`, `note-placements.webp`) | `CanvasNoteCardLayer.tsx`, `CanvasToolRail.tsx`, `NoteInfoPopover.tsx` |
+| 03 Canvas notes | A note on the canvas and its info panel (`note.webp`, `note-placements.webp`) | `CanvasNoteCardLayer.tsx`, `CanvasToolRail.tsx`, `NoteInfoContent.tsx` |
 | 04 Saving | Conflict dialog with four choices (`conflict.webp`) | `CanvasConflictRecovery.tsx`, `granular-save-core.ts` |
-| 05 Library | Workspace grid and Quick Open (`library.webp`, `quick-open.webp`) | `WorkspaceLibrary.tsx`, `LibrarySidebar.tsx`, `QuickOpen.tsx` |
+| 05 Library | Workspace grid and Quick Open (`library.webp`, `quick-open.webp`) | `HomePage.tsx`, `LibrarySidebar.tsx`, `QuickOpen.tsx` |
 | 06 Backup and Trash | Data and backup tab with a Trash item (`data-trash.webp`) | `LibraryTools.tsx` |
 | 07 Themes | Settings, General, in dark mode (`appearance-dark.webp`) | `AppSettings.tsx`, `theme-model.ts` |
 | Feature list | Every shipped feature, grouped by the app's own labels | labels checked by `hero.test.mjs` |

@@ -52,7 +52,7 @@ For ownership and focused commands, read [testing and CI](TESTING.md).
 - Excalidraw is an adapter behind Notespace-owned Canvas snapshots; legacy DTO fields stay at the compatibility boundary.
 - Same-browser Canvas tab synchronization uses `BroadcastChannel`; durable persistence remains server-owned.
 - Go `net/http`, `database/sql`, pure-Go `modernc.org/sqlite`, explicit SQL and embedded transactional migrations.
-- SQLite uses WAL + FULL synchronous with one pooled connection.
+- SQLite uses WAL + FULL synchronous with dual-pool handles (serialized writer `MaxOpenConns=1` plus concurrent read-only reader pool).
 - Search, durable assets, Trash, Canvas Notes and Workspace authored state remain in the same self-hosted SQLite ownership boundary.
 - No hosted service is required for core editing.
 
@@ -62,9 +62,9 @@ For a current implementation map, read [`ARCHITECTURE.md`](ARCHITECTURE.md). For
 
 Windows desktop downloads are distributed through [GitHub Releases](https://github.com/howlil/notespace/releases). A green PR or CI debug executable is **not** a published installer.
 
-Maintainers use [Release](https://github.com/howlil/notespace/actions/workflows/release.yml) on `master`: the default **preflight** is read-only; explicitly selecting **desktop-beta** or **desktop-stable** requests the corresponding publication after exact-master CI and native persistence verification. Existing per-lane workflows remain manual fallbacks until publication acceptance. Beta publication is manual only; ordinary pushes, tags, and `[desktop-beta]` commit markers never dispatch releases. The former auto-beta entry is now a read-only manual release preflight. Unsigned MSI assets may display **Unknown Publisher**; check the release-specific signing status.
+Maintainers use [Release](https://github.com/howlil/notespace/actions/workflows/release.yml) on `master`: the default **preflight** is read-only; explicitly selecting **desktop-stable**, **desktop-stable-resume**, or **image** requests the corresponding publication after exact-master CI and native persistence verification. Publication is manual only; ordinary pushes and tags never dispatch releases. Unsigned MSI assets may display **Unknown Publisher**; check the release-specific signing status.
 
-Starting with `v0.1.0-beta.3`, the beta channel supports **Tauri-signature-verified in-app updates**. This requires the existing Tauri updater signing configuration; it does not require paid Windows publisher signing. Earlier betas require a one-time manual upgrade. Stable publisher-signed releases have a separate workflow and credential requirements.
+Published desktop releases support **Tauri-signature-verified in-app updates** (historical betas before `v0.1.0-beta.3` require a one-time manual upgrade). This requires the existing Tauri updater signing configuration; Azure Artifact Signing / Windows publisher signing is optional and fail-closed.
 
 See [desktop distribution and signing](DESKTOP_FIRST_RELEASE.md) for the exact publication and upgrade contract. Never assume a local debug build proves installed MSI behavior.
 See [Contributing](../CONTRIBUTING.md) for the review workflow.

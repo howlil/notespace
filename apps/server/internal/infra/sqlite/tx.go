@@ -21,6 +21,17 @@ type Scanner interface {
 }
 
 func (d *DB) WithTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	if err := d.WithTxQuiet(ctx, fn); err != nil {
+		return err
+	}
+	d.writeSeq.Add(1)
+	return nil
+}
+
+// WithTxQuiet executes a serialized write transaction without advancing WriteSeq.
+// Use strictly for derived index projections and AI chat/memory/learning tables
+// that do not alter authored notes or workspaces.
+func (d *DB) WithTxQuiet(ctx context.Context, fn func(*sql.Tx) error) error {
 	tx, err := d.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return err

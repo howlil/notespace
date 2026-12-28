@@ -12,7 +12,7 @@ import {
   renameWorkspace,
 } from "../../../platform/api/workspace-api";
 import { notifyEntityEvent, notifyLibraryChanged } from "../../../platform/api/library-invalidation";
-import { useLibraryRevision } from "../use-library-revision";
+import { useLibraryRevision } from "./use-library-revision";
 import { workspaceRenameTitle } from "../model/naming";
 import { errorMessage } from "../../../shared/lib/error-message";
 import { useToast } from "../../../shared/ui/feedback/toast-provider";

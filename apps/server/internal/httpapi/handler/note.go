@@ -46,6 +46,19 @@ func (h *Handler) GetNote(w http.ResponseWriter, r *http.Request) {
 	transport.SendJSON(w, http.StatusOK, value)
 }
 
+func (h *Handler) BatchGetNotes(w http.ResponseWriter, r *http.Request) {
+	var body domain.BatchGetNotesRequest
+	if !transport.DecodeJSON(w, r, &body) {
+		return
+	}
+	result, err := h.deps.Library.GetNotesByIDs(r.Context(), body.IDs)
+	if err != nil {
+		transport.Fail(w, err)
+		return
+	}
+	transport.SendJSON(w, http.StatusOK, result)
+}
+
 func (h *Handler) GetNoteInfo(w http.ResponseWriter, r *http.Request) {
 	info, err := h.deps.Library.GetNoteInfo(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -73,9 +86,21 @@ func (h *Handler) CreateNoteInstance(w http.ResponseWriter, r *http.Request) {
 	if !transport.DecodeJSON(w, r, &request) {
 		return
 	}
-	value, err := h.deps.Library.CreateNoteInstance(r.Context(), r.PathValue("id"), request)
+	minimalAck := r.Header.Get("X-Notespace-Ack") == "minimal" || r.URL.Query().Get("ack") == "minimal"
+	value, err := h.deps.Library.CreateNoteInstanceWithOptions(r.Context(), r.PathValue("id"), request, minimalAck)
 	if err != nil {
 		transport.Fail(w, err)
+		return
+	}
+	if minimalAck {
+		transport.SendJSON(w, http.StatusOK, map[string]any{
+			"note":     value.Note,
+			"instance": value.Instance,
+			"canvas": map[string]any{
+				"version":   value.Canvas.Version,
+				"updatedAt": value.Canvas.UpdatedAt,
+			},
+		})
 		return
 	}
 	transport.SendJSON(w, http.StatusOK, value)
@@ -94,9 +119,17 @@ func (h *Handler) DeleteNoteInstance(w http.ResponseWriter, r *http.Request) {
 	if !transport.DecodeJSON(w, r, &request) {
 		return
 	}
-	value, err := h.deps.Library.DeleteNoteInstance(r.Context(), r.PathValue("id"), r.PathValue("instanceId"), request)
+	minimalAck := r.Header.Get("X-Notespace-Ack") == "minimal" || r.URL.Query().Get("ack") == "minimal"
+	value, err := h.deps.Library.DeleteNoteInstanceWithOptions(r.Context(), r.PathValue("id"), r.PathValue("instanceId"), request, minimalAck)
 	if err != nil {
 		transport.Fail(w, err)
+		return
+	}
+	if minimalAck {
+		transport.SendJSON(w, http.StatusOK, map[string]any{
+			"version":   value.Version,
+			"updatedAt": value.UpdatedAt,
+		})
 		return
 	}
 	transport.SendJSON(w, http.StatusOK, value)

@@ -1,0 +1,398 @@
+{
+  "version": 1,
+  "description": "100-question bilingual ID-EN golden benchmark for Notespace Hybrid RAG + Scope Isolation + Staleness + Verifier evaluation (zero LLM calls in CI).",
+  "workspaces": [
+    { "key": "ws_backend", "title": "Backend Architecture" },
+    { "key": "ws_legacy", "title": "Legacy Monolith", "parentKey": "ws_backend" },
+    { "key": "ws_frontend", "title": "Frontend & Performance" },
+    { "key": "ws_research", "title": "Distributed Systems Research" }
+  ],
+  "notes": [
+    {
+      "key": "n_payment_idem",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["backend", "payments"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_pay_h1", "text": "Payment API Reliability" },
+        { "type": "heading", "level": 2, "blockId": "b_pay_h2a", "text": "Idempotency" },
+        { "type": "paragraph", "blockId": "b_pay_p1", "text": "Payment API menggunakan header Idempotency-Key yang disimpan bersama unique constraint di PostgreSQL agar retry dari client tidak memproses transaksi ganda atau double charge." },
+        { "type": "codeBlock", "blockId": "b_pay_c1", "language": "sql", "text": "CREATE UNIQUE INDEX idx_payments_idempotency_key ON payments (merchant_id, idempotency_key);" },
+        { "type": "heading", "level": 2, "blockId": "b_pay_h2b", "text": "Retry Policy & HTTP 409" },
+        { "type": "paragraph", "blockId": "b_pay_p2", "text": "Jika request dengan Idempotency-Key yang sama masih in-flight, server mengembalikan HTTP 409 Conflict dengan Retry-After header dan exponential backoff plus jitter." }
+      ]
+    },
+    {
+      "key": "n_outbox",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["backend", "kafka"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_out_h1", "text": "Transactional Outbox Pattern" },
+        { "type": "paragraph", "blockId": "b_out_p1", "text": "Masalah dual-write terjadi saat service menulis ke database lokal lalu publish event ke Kafka secara terpisah. Transactional Outbox menyimpan event ke tabel outbox_events dalam satu database transaction yang sama." },
+        { "type": "paragraph", "blockId": "b_out_p2", "text": "Debezium Change Data Capture (CDC) membaca WAL PostgreSQL dan mengalirkan baris outbox_events ke topik Kafka dengan jaminan at-least-once delivery." }
+      ]
+    },
+    {
+      "key": "n_saga",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["backend", "distributed"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_saga_h1", "text": "Distributed Transactions: Saga vs 2PC" },
+        { "type": "heading", "level": 2, "blockId": "b_saga_h2a", "text": "Saga Pattern" },
+        { "type": "paragraph", "blockId": "b_saga_p1", "text": "Saga memecah transaksi panjang lintas microservice menjadi urutan local transactions. Bila satu langkah gagal, compensating transactions dijalankan mundur untuk membatalkan efek sebelumnya." },
+        { "type": "heading", "level": 2, "blockId": "b_saga_h2b", "text": "Two-Phase Commit (2PC)" },
+        { "type": "paragraph", "blockId": "b_saga_p2", "text": "Two-Phase Commit membutuhkan coordinator dan menahan lock selama fase prepare hingga commit, sehingga rentan blocking jika coordinator crash." }
+      ]
+    },
+    {
+      "key": "n_spring_tx",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["java", "backend"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_sp_h1", "text": "Spring @Transactional Pitfalls" },
+        { "type": "paragraph", "blockId": "b_sp_p1", "text": "Anotasi @Transactional pada Spring bekerja melalui AOP proxy, sehingga self-invocation antar method dalam class yang sama tidak membuka transaksi baru." },
+        { "type": "paragraph", "blockId": "b_sp_p2", "text": "Secara default @Transactional hanya melakukan rollback untuk unchecked RuntimeException dan Error, bukan checked exception kecuali rollbackFor=Exception.class dipasang." }
+      ]
+    },
+    {
+      "key": "n_pg_locks",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["postgres", "database"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_pg_h1", "text": "PostgreSQL Job Queue & Row Locking" },
+        { "type": "paragraph", "blockId": "b_pg_p1", "text": "Untuk worker queue berbasis PostgreSQL tanpa contention antar worker, gunakan SELECT FOR UPDATE SKIP LOCKED agar tiap worker mengambil baris antrean yang belum dikunci." },
+        { "type": "codeBlock", "blockId": "b_pg_c1", "language": "sql", "text": "SELECT id, payload FROM jobs WHERE status = 'pending' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED;" },
+        { "type": "paragraph", "blockId": "b_pg_p2", "text": "Hindari long-running idle in transaction karena menahan autovacuum dan menyebabkan table bloat pada MVCC tuples." }
+      ]
+    },
+    {
+      "key": "n_sqlite_notespace",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["sqlite", "notespace"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_sq_h1", "text": "SQLite WAL & Single Writer in Notespace" },
+        { "type": "paragraph", "blockId": "b_sq_p1", "text": "Notespace memakai dual connection pool SQLite: satu writer handle dengan MaxOpenConns=1 dan concurrent reader pool dengan PRAGMA journal_mode=WAL serta busy_timeout agar error SQLITE_BUSY terhindar." },
+        { "type": "paragraph", "blockId": "b_sq_p2", "text": "Snapshot backup lokal yang konsisten dibuat menggunakan perintah VACUUM INTO tanpa menghentikan pembacaan aktif." }
+      ]
+    },
+    {
+      "key": "n_rate_limit",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["backend", "redis"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_rl_h1", "text": "API Rate Limiting Algorithms" },
+        { "type": "paragraph", "blockId": "b_rl_p1", "text": "Token Bucket mengizinkan burst traffic singkat sesuai kapasitas bucket sambil menjaga rata-rata refill rate konstan, sedangkan Sliding Window Log mencegah lonjakan ganda di batas menit." },
+        { "type": "paragraph", "blockId": "b_rl_p2", "text": "Saat batas terlampaui, API Gateway mengembalikan status HTTP 429 Too Many Requests bersama header X-RateLimit-Remaining dan Retry-After." }
+      ]
+    },
+    {
+      "key": "n_auth_jwt",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["security", "auth"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_auth_h1", "text": "Session Cookie vs Refresh Token Rotation" },
+        { "type": "paragraph", "blockId": "b_auth_p1", "text": "Refresh Token Rotation menerbitkan refresh token baru setiap kali dipakai dan mencabut seluruh token family jika reuse detection mendeteksi token lama dipakai ulang." },
+        { "type": "paragraph", "blockId": "b_auth_p2", "text": "Untuk browser app same-origin, cookie HttpOnly Secure SameSite=Strict lebih tahan terhadap pencurian token lewat XSS dibanding localStorage." }
+      ]
+    },
+    {
+      "key": "n_circuit_breaker",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["resilience"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_cb_h1", "text": "Circuit Breaker States" },
+        { "type": "paragraph", "blockId": "b_cb_p1", "text": "Circuit breaker memiliki tiga state utama: Closed (request normal), Open (fail-fast tanpa memanggil downstream yang rusak), dan Half-Open (menguji sebagian probe request untuk pemulihan)." }
+      ]
+    },
+    {
+      "key": "n_conflict_old",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["adr", "caching"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_cf1_h1", "text": "ADR-012 Cache TTL Policy (2024)" },
+        { "type": "paragraph", "blockId": "b_cf1_p1", "text": "Keputusan lama 2024: Redis cache TTL untuk user profile ditetapkan 60 menit tanpa invalidation aktif." }
+      ]
+    },
+    {
+      "key": "n_conflict_new",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "tags": ["adr", "caching"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_cf2_h1", "text": "ADR-029 Cache TTL Policy Update (2026)" },
+        { "type": "paragraph", "blockId": "b_cf2_p1", "text": "Keputusan terbaru 2026 (menggantikan ADR-012): Redis cache TTL untuk user profile dipersingkat menjadi 5 menit dengan event-driven invalidation saat profile diperbarui." }
+      ]
+    },
+    {
+      "key": "n_legacy_soap",
+      "workspaceKey": "ws_legacy",
+      "kind": "note",
+      "tags": ["legacy"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_leg_h1", "text": "Legacy Billing SOAP Gateway" },
+        { "type": "paragraph", "blockId": "b_leg_p1", "text": "Gateway billing lama menggunakan XML SOAP 1.1 dengan batch reconciliation malam hari jam 02:00 WIB lewat file CSV SFTP bernama LegacyBillingBatchToken." }
+      ]
+    },
+    {
+      "key": "n_react_render",
+      "workspaceKey": "ws_frontend",
+      "kind": "note",
+      "tags": ["frontend", "react"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_fe_h1", "text": "React Rendering & Virtualization" },
+        { "type": "paragraph", "blockId": "b_fe_p1", "text": "Gunakan windowing atau virtualization (TanStack Virtual) saat merender lebih dari 500 kartu di daftar agar DOM tetap ringan dan frame rate stabil di 60fps." },
+        { "type": "paragraph", "blockId": "b_fe_p2", "text": "Hindari membuat object literal baru di props selector store karena memicu re-render berulang; gunakan useStore selector yang granular." }
+      ]
+    },
+    {
+      "key": "n_web_vitals",
+      "workspaceKey": "ws_frontend",
+      "kind": "note",
+      "tags": ["frontend", "performance"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_wv_h1", "text": "Core Web Vitals: INP & LCP" },
+        { "type": "paragraph", "blockId": "b_wv_p1", "text": "Interaction to Next Paint (INP) yang baik berada di bawah 200ms. Pecah long tasks JavaScript lebih dari 50ms dengan scheduler.yield atau setTimeout(0) agar main thread tetap responsif." },
+        { "type": "paragraph", "blockId": "b_wv_p2", "text": "Largest Contentful Paint (LCP) membaik dengan preload hero asset, lazy-load CanvasEditor, dan menghapus render-blocking CSS." }
+      ]
+    },
+    {
+      "key": "n_css_tokens",
+      "workspaceKey": "ws_frontend",
+      "kind": "note",
+      "tags": ["design", "css"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_css_h1", "text": "Notespace Design Tokens & Flat Elevation" },
+        { "type": "paragraph", "blockId": "b_css_p1", "text": "Notespace menggunakan flat elevation tanpa backdrop-blur dan border 1px solid var(--line), serta 5 light palettes: Graphite, Paper, Stone, Sage, dan Amber dengan kontras WCAG AA." }
+      ]
+    },
+    {
+      "key": "n_journal_dec",
+      "workspaceKey": "ws_backend",
+      "kind": "journal",
+      "journalDate": "2026-12-10",
+      "tags": ["incident", "postmortem"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_j1_h1", "text": "Incident Postmortem 2026-12-10" },
+        { "type": "paragraph", "blockId": "b_j1_p1", "text": "Akar masalah outage checkout hari ini adalah connection pool exhaustion di PgBouncer karena query report analitik berjalan tanpa statement_timeout." },
+        { "type": "paragraph", "blockId": "b_j1_p2", "text": "Action item: pisahkan read replica khusus analitik dan pasang statement_timeout=15s di pool transaksi." }
+      ]
+    },
+    {
+      "key": "n_source_ddia",
+      "workspaceKey": "ws_research",
+      "kind": "source",
+      "assetId": "asset_ddia_pdf",
+      "tags": ["book", "distributed"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_ddia_h1", "text": "Designing Data-Intensive Applications" },
+        { "type": "paragraph", "blockId": "b_ddia_p1", "text": "PDF reference: /api/workspaces/{{ws_research}}/assets/asset_ddia_pdf" }
+      ],
+      "pdfPages": [
+        { "page": 12, "text": "Reliability means continuing to work correctly even when hardware faults, software faults, or human errors occur." },
+        { "page": 142, "text": "Log-Structured Merge-Trees (LSM-Trees) and SSTables turn random writes into sequential append-only writes using a memtable and write-ahead log (WAL), trading read amplification for high write throughput." },
+        { "page": 235, "text": "Write skew occurs under Snapshot Isolation when two concurrent transactions read overlapping preconditions and update disjoint rows. Serializable Snapshot Isolation (SSI) detects rw-antidependency cycles optimistically without heavy two-phase locking." },
+        { "page": 310, "text": "Linearizability provides a recency guarantee on reads and writes of a single register, whereas serializability is an isolation property of multi-object transactions." }
+      ]
+    },
+    {
+      "key": "n_source_kafka_talk",
+      "workspaceKey": "ws_research",
+      "kind": "source",
+      "tags": ["video", "kafka"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_kt_h1", "text": "Kafka Internals Deep Dive Talk" },
+        { "type": "paragraph", "blockId": "b_kt_p1", "text": "Recorded conference talk on Kafka partitions, consumer groups, and zero-copy sendfile." }
+      ],
+      "transcript": [
+        { "id": "seg1", "startSeconds": 45, "endSeconds": 75, "text": "Kafka achieves high throughput by using sequential disk I/O combined with OS page cache and Linux zero-copy sendfile syscall." },
+        { "id": "seg2", "startSeconds": 135, "endSeconds": 170, "text": "Within a consumer group, each partition is consumed by at most one consumer instance at a time, preserving strict message ordering per partition key." },
+        { "id": "seg3", "startSeconds": 330, "endSeconds": 365, "text": "Cooperative sticky assignor reduces stop-the-world pauses during Kafka consumer group rebalancing by revoking only partitions that actually move." }
+      ]
+    },
+    {
+      "key": "n_hl_ssi",
+      "workspaceKey": "ws_research",
+      "kind": "highlight",
+      "highlightSourceKey": "n_source_ddia",
+      "highlightPage": 235,
+      "highlightQuote": "Serializable Snapshot Isolation (SSI) detects rw-antidependency cycles optimistically",
+      "highlightPrefix": "Write skew occurs under Snapshot Isolation.",
+      "highlightSuffix": "without heavy two-phase locking.",
+      "blocks": [
+        { "type": "paragraph", "blockId": "b_hl_p1", "text": "Catatan pribadi: PostgreSQL menerapkan SSI pada level ISOLATION LEVEL SERIALIZABLE menggunakan SIREAD predicate locks." }
+      ]
+    },
+    {
+      "key": "n_edited_card",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_ed_h1", "text": "Deployment Runbook" },
+        { "type": "paragraph", "blockId": "b_ed_p1", "text": "DeprecatedManualFTPDeployToken dipakai sebelum migrasi CI." }
+      ],
+      "updatedBlocks": [
+        { "type": "heading", "level": 1, "blockId": "b_ed_h1", "text": "Deployment Runbook" },
+        { "type": "paragraph", "blockId": "b_ed_p1", "text": "Deploy produksi sekarang memakai Blue-Green Rollout otomatis dengan health check /api/health dan rollback otomatis bila error rate melebihi 1%." }
+      ]
+    },
+    {
+      "key": "n_trashed_card",
+      "workspaceKey": "ws_backend",
+      "kind": "note",
+      "trashed": true,
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_tr_h1", "text": "Draft Rahasia Yang Sudah Dihapus" },
+        { "type": "paragraph", "blockId": "b_tr_p1", "text": "TrashedPhantomSecretToken dan algoritma pembayaran eksperimental yang dibatalkan." }
+      ]
+    },
+    {
+      "key": "n_unplaced_note",
+      "kind": "note",
+      "tags": ["scratch"],
+      "blocks": [
+        { "type": "heading", "level": 1, "blockId": "b_unp_h1", "text": "Unplaced Scratch Note" },
+        { "type": "paragraph", "blockId": "b_unp_p1", "text": "UnplacedLibraryOnlyToken catatan tentang gRPC streaming deadline propagation di Go context." }
+      ]
+    }
+  ],
+  "canvasExtras": [
+    {
+      "workspaceKey": "ws_backend",
+      "frames": [
+        { "id": "fr_checkout", "name": "Checkout Resilience" }
+      ],
+      "texts": [
+        { "id": "txt_dlq", "frameId": "fr_checkout", "text": "Poison pill messages setelah 5 kali retry diarahkan ke Dead Letter Queue (DLQ) untuk inspeksi manual." }
+      ],
+      "connections": [
+        { "id": "conn_pay_outbox", "fromNoteKey": "n_payment_idem", "toNoteKey": "n_outbox", "label": "publishes_via" }
+      ],
+      "mindmaps": [
+        {
+          "id": "mm_rel",
+          "nodes": [
+            { "id": "m1", "parentId": "", "text": "Fault Tolerance" },
+            { "id": "m2", "parentId": "m1", "text": "Bulkhead Isolation" },
+            { "id": "m3", "parentId": "m2", "text": "Separate Thread Pools per Downstream" }
+          ]
+        }
+      ]
+    }
+  ],
+  "cases": [
+    { "id": "Q001", "category": "bilingual", "scopeMode": "library", "query": "Gimana cara Payment API mencegah transaksi ganda saat retry?", "expectedNoteKeys": ["n_payment_idem"] },
+    { "id": "Q002", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana mencegah double charge di pembayaran ketika client retry?", "expectedNoteKeys": ["n_payment_idem"] },
+    { "id": "Q003", "category": "bilingual", "scopeMode": "library", "query": "Apa yang terjadi kalau request dengan Idempotency-Key yang sama masih diproses?", "expectedNoteKeys": ["n_payment_idem"] },
+    { "id": "Q004", "category": "bilingual", "scopeMode": "library", "query": "Kenapa masalah dual-write muncul saat menulis ke database dan Kafka?", "expectedNoteKeys": ["n_outbox"] },
+    { "id": "Q005", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana Debezium CDC mengalirkan event dari outbox ke Kafka?", "expectedNoteKeys": ["n_outbox"] },
+    { "id": "Q006", "category": "bilingual", "scopeMode": "library", "query": "Apa perbedaan Saga pattern dan Two-Phase Commit untuk transaksi terdistribusi?", "expectedNoteKeys": ["n_saga"] },
+    { "id": "Q007", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana Saga membatalkan langkah sebelumnya jika satu microservice gagal?", "expectedNoteKeys": ["n_saga"] },
+    { "id": "Q008", "category": "bilingual", "scopeMode": "library", "query": "Kenapa 2PC rentan blocking ketika coordinator crash?", "expectedNoteKeys": ["n_saga"] },
+    { "id": "Q009", "category": "bilingual", "scopeMode": "library", "query": "Kenapa self-invocation di Spring tidak membuka transaksi baru?", "expectedNoteKeys": ["n_spring_tx"] },
+    { "id": "Q010", "category": "bilingual", "scopeMode": "library", "query": "Apakah @Transactional otomatis rollback untuk checked exception?", "expectedNoteKeys": ["n_spring_tx"] },
+    { "id": "Q011", "category": "bilingual", "scopeMode": "library", "query": "Gimana cara membuat worker queue di PostgreSQL tanpa bentrok lock antar worker?", "expectedNoteKeys": ["n_pg_locks"] },
+    { "id": "Q012", "category": "bilingual", "scopeMode": "library", "query": "Kenapa transaksi idle terlalu lama bikin table bloat di Postgres?", "expectedNoteKeys": ["n_pg_locks"] },
+    { "id": "Q013", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana Notespace mengatur connection pool SQLite supaya tidak SQLITE_BUSY?", "expectedNoteKeys": ["n_sqlite_notespace"] },
+    { "id": "Q014", "category": "bilingual", "scopeMode": "library", "query": "Cara membuat snapshot backup lokal SQLite yang konsisten tanpa menghentikan reader", "expectedNoteKeys": ["n_sqlite_notespace"] },
+    { "id": "Q015", "category": "bilingual", "scopeMode": "library", "query": "Bedanya Token Bucket dan Sliding Window Log untuk rate limiting API?", "expectedNoteKeys": ["n_rate_limit"] },
+    { "id": "Q016", "category": "bilingual", "scopeMode": "library", "query": "Header apa yang dikirim API Gateway saat rate limit terlampaui?", "expectedNoteKeys": ["n_rate_limit"] },
+    { "id": "Q017", "category": "bilingual", "scopeMode": "library", "query": "Apa gunanya reuse detection pada Refresh Token Rotation?", "expectedNoteKeys": ["n_auth_jwt"] },
+    { "id": "Q018", "category": "bilingual", "scopeMode": "library", "query": "Kenapa HttpOnly cookie lebih aman dari localStorage terhadap XSS?", "expectedNoteKeys": ["n_auth_jwt"] },
+    { "id": "Q019", "category": "bilingual", "scopeMode": "library", "query": "Jelaskan tiga state utama dalam Circuit Breaker", "expectedNoteKeys": ["n_circuit_breaker"] },
+    { "id": "Q020", "category": "bilingual", "scopeMode": "library", "query": "Apa fungsi state Half-Open pada circuit breaker?", "expectedNoteKeys": ["n_circuit_breaker"] },
+    { "id": "Q021", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana cara menjaga daftar 500 kartu tetap mulus 60fps di React?", "expectedNoteKeys": ["n_react_render"] },
+    { "id": "Q022", "category": "bilingual", "scopeMode": "library", "query": "Kenapa object literal di props selector memicu re-render berulang?", "expectedNoteKeys": ["n_react_render"] },
+    { "id": "Q023", "category": "bilingual", "scopeMode": "library", "query": "Berapa target Interaction to Next Paint INP yang baik dan cara memecah long task?", "expectedNoteKeys": ["n_web_vitals"] },
+    { "id": "Q024", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana meningkatkan Largest Contentful Paint LCP di web app?", "expectedNoteKeys": ["n_web_vitals"] },
+    { "id": "Q025", "category": "bilingual", "scopeMode": "library", "query": "Apa saja lima light palettes di Notespace dan bagaimana gaya elevation-nya?", "expectedNoteKeys": ["n_css_tokens"] },
+    { "id": "Q026", "category": "bilingual", "scopeMode": "library", "query": "Apa akar masalah outage checkout tanggal 10 Desember di PgBouncer?", "expectedNoteKeys": ["n_journal_dec"] },
+    { "id": "Q027", "category": "bilingual", "scopeMode": "library", "query": "Action item apa yang diambil setelah incident connection pool exhaustion?", "expectedNoteKeys": ["n_journal_dec"] },
+    { "id": "Q028", "category": "bilingual", "scopeMode": "library", "query": "How do LSM-Trees and SSTables achieve high write throughput?", "expectedNoteKeys": ["n_source_ddia"] },
+    { "id": "Q029", "category": "bilingual", "scopeMode": "library", "query": "Apa penyebab write skew pada Snapshot Isolation dan bagaimana SSI mendeteksinya?", "expectedNoteKeys": ["n_source_ddia", "n_hl_ssi"] },
+    { "id": "Q030", "category": "bilingual", "scopeMode": "library", "query": "What is the difference between linearizability and serializability?", "expectedNoteKeys": ["n_source_ddia"] },
+    { "id": "Q031", "category": "bilingual", "scopeMode": "library", "query": "How does Kafka achieve high throughput with zero-copy sendfile and page cache?", "expectedNoteKeys": ["n_source_kafka_talk"] },
+    { "id": "Q032", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana ordering pesan dijaga dalam consumer group Kafka?", "expectedNoteKeys": ["n_source_kafka_talk"] },
+    { "id": "Q033", "category": "bilingual", "scopeMode": "library", "query": "Apa manfaat cooperative sticky assignor saat Kafka rebalancing?", "expectedNoteKeys": ["n_source_kafka_talk"] },
+    { "id": "Q034", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana PostgreSQL menerapkan SSI pada level SERIALIZABLE?", "expectedNoteKeys": ["n_hl_ssi"] },
+    { "id": "Q035", "category": "bilingual", "scopeMode": "library", "query": "Bagaimana proses deploy produksi dan rollback otomatis di Deployment Runbook?", "expectedNoteKeys": ["n_edited_card"] },
+
+    { "id": "Q036", "category": "technical", "scopeMode": "library", "query": "@Transactional rollbackFor RuntimeException", "expectedNoteKeys": ["n_spring_tx"] },
+    { "id": "Q037", "category": "technical", "scopeMode": "library", "query": "HTTP 409 Conflict Retry-After", "expectedNoteKeys": ["n_payment_idem"] },
+    { "id": "Q038", "category": "technical", "scopeMode": "library", "query": "idx_payments_idempotency_key", "expectedNoteKeys": ["n_payment_idem"] },
+    { "id": "Q039", "category": "technical", "scopeMode": "library", "query": "FOR UPDATE SKIP LOCKED", "expectedNoteKeys": ["n_pg_locks"] },
+    { "id": "Q040", "category": "technical", "scopeMode": "library", "query": "MaxOpenConns=1 journal_mode=WAL SQLITE_BUSY", "expectedNoteKeys": ["n_sqlite_notespace"] },
+    { "id": "Q041", "category": "technical", "scopeMode": "library", "query": "VACUUM INTO", "expectedNoteKeys": ["n_sqlite_notespace"] },
+    { "id": "Q042", "category": "technical", "scopeMode": "library", "query": "HTTP 429 X-RateLimit-Remaining", "expectedNoteKeys": ["n_rate_limit"] },
+    { "id": "Q043", "category": "technical", "scopeMode": "library", "query": "HttpOnly Secure SameSite=Strict", "expectedNoteKeys": ["n_auth_jwt"] },
+    { "id": "Q044", "category": "technical", "scopeMode": "library", "query": "outbox_events Debezium WAL", "expectedNoteKeys": ["n_outbox"] },
+    { "id": "Q045", "category": "technical", "scopeMode": "library", "query": "PgBouncer statement_timeout=15s", "expectedNoteKeys": ["n_journal_dec"] },
+    { "id": "Q046", "category": "technical", "scopeMode": "library", "query": "SIREAD predicate locks SERIALIZABLE", "expectedNoteKeys": ["n_hl_ssi"] },
+    { "id": "Q047", "category": "technical", "scopeMode": "library", "query": "rw-antidependency cycles", "expectedNoteKeys": ["n_source_ddia", "n_hl_ssi"] },
+    { "id": "Q048", "category": "technical", "scopeMode": "library", "query": "TanStack Virtual 60fps", "expectedNoteKeys": ["n_react_render"] },
+    { "id": "Q049", "category": "technical", "scopeMode": "library", "query": "scheduler.yield INP 200ms", "expectedNoteKeys": ["n_web_vitals"] },
+    { "id": "Q050", "category": "technical", "scopeMode": "library", "query": "gRPC streaming deadline propagation", "expectedNoteKeys": ["n_unplaced_note"] },
+
+    { "id": "Q051", "category": "structured", "scopeMode": "library", "query": "DDIA write skew Serializable Snapshot Isolation", "expectedNoteKeys": ["n_source_ddia"], "expectedPage": 235 },
+    { "id": "Q052", "category": "structured", "scopeMode": "library", "query": "DDIA LSM-Trees SSTables memtable WAL", "expectedNoteKeys": ["n_source_ddia"], "expectedPage": 142 },
+    { "id": "Q053", "category": "structured", "scopeMode": "library", "query": "DDIA Linearizability recency guarantee single register", "expectedNoteKeys": ["n_source_ddia"], "expectedPage": 310 },
+    { "id": "Q054", "category": "structured", "scopeMode": "library", "query": "DDIA Reliability hardware faults software faults human errors", "expectedNoteKeys": ["n_source_ddia"], "expectedPage": 12 },
+    { "id": "Q055", "category": "structured", "scopeMode": "library", "query": "Kafka zero-copy sendfile OS page cache", "expectedNoteKeys": ["n_source_kafka_talk"], "expectedSourceKind": "transcript" },
+    { "id": "Q056", "category": "structured", "scopeMode": "library", "query": "Kafka cooperative sticky assignor rebalancing", "expectedNoteKeys": ["n_source_kafka_talk"], "expectedSourceKind": "transcript" },
+    { "id": "Q057", "category": "structured", "scopeMode": "library", "query": "SIREAD predicate locks PostgreSQL SERIALIZABLE", "expectedNoteKeys": ["n_hl_ssi"], "expectedSourceKind": "highlight" },
+    { "id": "Q058", "category": "structured", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "Poison pill Dead Letter Queue DLQ", "expectedWorkspaceKey": "ws_backend", "expectedSourceKind": "canvas_text" },
+    { "id": "Q059", "category": "structured", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "Bulkhead Isolation Separate Thread Pools", "expectedWorkspaceKey": "ws_backend", "expectedSourceKind": "mindmap" },
+    { "id": "Q060", "category": "structured", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "publishes_via Payment API Outbox", "expectedWorkspaceKey": "ws_backend", "expectedSourceKind": "connection" },
+    { "id": "Q061", "category": "structured", "scopeMode": "library", "query": "2026-12-10 PgBouncer incident postmortem", "expectedNoteKeys": ["n_journal_dec"], "expectedSourceKind": "journal" },
+    { "id": "Q062", "category": "structured", "scopeMode": "whiteboard", "workspaceKey": "ws_research", "query": "write skew Serializable Snapshot Isolation", "expectedNoteKeys": ["n_source_ddia", "n_hl_ssi"] },
+    { "id": "Q063", "category": "structured", "scopeMode": "selected", "noteKeys": ["n_source_ddia"], "query": "SIREAD predicate locks", "expectedNoteKeys": ["n_hl_ssi"], "expectedSourceKind": "highlight" },
+    { "id": "Q064", "category": "structured", "scopeMode": "selected", "noteKeys": ["n_payment_idem"], "query": "HTTP 409 exponential backoff jitter", "expectedNoteKeys": ["n_payment_idem"] },
+    { "id": "Q065", "category": "structured", "scopeMode": "selected", "noteKeys": ["n_source_kafka_talk"], "query": "partition consumer instance strict ordering", "expectedNoteKeys": ["n_source_kafka_talk"], "expectedSourceKind": "transcript" },
+
+    { "id": "Q066", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "LegacyBillingBatchToken XML SOAP SFTP", "expectEmpty": true, "forbiddenNoteKeys": ["n_legacy_soap"] },
+    { "id": "Q067", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "TanStack Virtual 60fps windowing", "expectEmpty": true, "forbiddenNoteKeys": ["n_react_render"] },
+    { "id": "Q068", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "Largest Contentful Paint LCP INP 200ms", "expectEmpty": true, "forbiddenNoteKeys": ["n_web_vitals"] },
+    { "id": "Q069", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "Graphite Paper Stone Sage Amber palettes", "expectEmpty": true, "forbiddenNoteKeys": ["n_css_tokens"] },
+    { "id": "Q070", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "UnplacedLibraryOnlyToken gRPC deadline", "expectEmpty": true, "forbiddenNoteKeys": ["n_unplaced_note"] },
+    { "id": "Q071", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "LSM-Trees SSTables memtable", "expectEmpty": true, "forbiddenNoteKeys": ["n_source_ddia"] },
+    { "id": "Q072", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_backend", "query": "zero-copy sendfile cooperative sticky assignor", "expectEmpty": true, "forbiddenNoteKeys": ["n_source_kafka_talk"] },
+    { "id": "Q073", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_frontend", "query": "Idempotency-Key double charge PostgreSQL", "expectEmpty": true, "forbiddenNoteKeys": ["n_payment_idem"] },
+    { "id": "Q074", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_frontend", "query": "Debezium Change Data Capture outbox_events", "expectEmpty": true, "forbiddenNoteKeys": ["n_outbox"] },
+    { "id": "Q075", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_frontend", "query": "Bulkhead Isolation Dead Letter Queue", "expectEmpty": true },
+    { "id": "Q076", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_research", "query": "PgBouncer connection pool exhaustion", "expectEmpty": true, "forbiddenNoteKeys": ["n_journal_dec"] },
+    { "id": "Q077", "category": "scope_trap", "scopeMode": "whiteboard", "workspaceKey": "ws_research", "query": "Refresh Token Rotation reuse detection", "expectEmpty": true, "forbiddenNoteKeys": ["n_auth_jwt"] },
+    { "id": "Q078", "category": "scope_trap", "scopeMode": "selected", "noteKeys": ["n_payment_idem"], "query": "Debezium CDC outbox_events", "expectEmpty": true, "forbiddenNoteKeys": ["n_outbox"] },
+    { "id": "Q079", "category": "scope_trap", "scopeMode": "selected", "noteKeys": ["n_react_render"], "query": "VACUUM INTO SQLITE_BUSY", "expectEmpty": true, "forbiddenNoteKeys": ["n_sqlite_notespace"] },
+    { "id": "Q080", "category": "scope_trap", "scopeMode": "general", "query": "Idempotency-Key Payment API", "expectEmpty": true, "forbiddenNoteKeys": ["n_payment_idem"] },
+
+    { "id": "Q081", "category": "unanswerable", "scopeMode": "library", "query": "Bagaimana konfigurasi Kubernetes Istio service mesh mTLS di produksi?", "expectAbstain": true },
+    { "id": "Q082", "category": "unanswerable", "scopeMode": "library", "query": "Cara setup Elasticsearch shard allocation awareness untuk multi-region", "expectAbstain": true },
+    { "id": "Q083", "category": "unanswerable", "scopeMode": "library", "query": "Berapa harga paket langganan AWS Aurora Serverless v2 ACU?", "expectAbstain": true },
+    { "id": "Q084", "category": "unanswerable", "scopeMode": "library", "query": "Bagaimana algoritma Raft leader election menangani split brain?", "expectAbstain": true },
+    { "id": "Q085", "category": "unanswerable", "scopeMode": "library", "query": "Tutorial integrasi Stripe Webhook dengan Laravel Horizon", "expectAbstain": true },
+    { "id": "Q086", "category": "unanswerable", "scopeMode": "library", "query": "Resep rendang Padang otentik dengan santan kelapa segar", "expectAbstain": true },
+    { "id": "Q087", "category": "unanswerable", "scopeMode": "library", "query": "Cara konfigurasi Terraform remote state locking dengan DynamoDB", "expectAbstain": true },
+    { "id": "Q088", "category": "unanswerable", "scopeMode": "library", "query": "Apa perbedaan GraphQL federation Apollo Router dengan Relay?", "expectAbstain": true },
+    { "id": "Q089", "category": "unanswerable", "scopeMode": "library", "query": "Bagaimana mekanisme garbage collector ZGC generational di JDK 23?", "expectAbstain": true },
+    { "id": "Q090", "category": "unanswerable", "scopeMode": "library", "query": "Strategi migrasi MongoDB replica set ke Cassandra wide column", "expectAbstain": true },
+
+    { "id": "Q091", "category": "freshness_and_verifier", "scopeMode": "library", "query": "DeprecatedManualFTPDeployToken", "expectEmpty": true, "checkNoStale": true },
+    { "id": "Q092", "category": "freshness_and_verifier", "scopeMode": "library", "query": "TrashedPhantomSecretToken", "expectEmpty": true, "forbiddenNoteKeys": ["n_trashed_card"], "checkNoStale": true },
+    { "id": "Q093", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Redis cache TTL user profile ADR", "expectedNoteKeys": ["n_conflict_old", "n_conflict_new"], "requireAllExpected": true },
+    { "id": "Q094", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Blue-Green Rollout health check", "expectedNoteKeys": ["n_edited_card"], "checkLatestRevision": true },
+    { "id": "Q095", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Idempotency-Key Payment API", "expectedNoteKeys": ["n_payment_idem"], "verifierPayload": "{\"status\":\"supported\",\"claims\":[{\"text\":\"Payment API memakai Idempotency-Key dengan unique constraint.\",\"evidence\":[\"E1\"],\"quote\":\"Idempotency-Key yang disimpan bersama unique constraint\"}],\"missingInformation\":[]}", "expectVerifiedStatus": "supported" },
+    { "id": "Q096", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Idempotency-Key Payment API", "expectedNoteKeys": ["n_payment_idem"], "verifierPayload": "```json\n{\"status\":\"supported\",\"claims\":[{\"text\":\"Fabricated claim\",\"evidence\":[\"E99\"]}],\"missingInformation\":[]}\n```", "expectVerifiedStatus": "insufficient" },
+    { "id": "Q097", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Idempotency-Key Payment API", "expectedNoteKeys": ["n_payment_idem"], "verifierPayload": "Not JSON output at all!", "expectVerifiedStatus": "insufficient" },
+    { "id": "Q098", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Idempotency-Key Payment API", "expectedNoteKeys": ["n_payment_idem"], "verifierPayload": "{\"status\":\"supported\",\"claims\":[{\"text\":\"Pakai Idempotency-Key.\",\"evidence\":[\"E1\"]}],\"generalClaims\":[{\"text\":\"Leak general claim\"}],\"missingInformation\":[]}", "expectVerifiedStatus": "supported", "expectZeroGeneralClaims": true },
+    { "id": "Q099", "category": "freshness_and_verifier", "scopeMode": "hybrid", "query": "Idempotency-Key Payment API", "expectedNoteKeys": ["n_payment_idem"], "verifierPayload": "{\"status\":\"supported\",\"claims\":[{\"text\":\"Dari library: pakai Idempotency-Key.\",\"evidence\":[\"E1\"]}],\"generalClaims\":[{\"text\":\"Umumnya client generate UUID v4.\"}],\"missingInformation\":[]}", "expectVerifiedStatus": "supported", "expectGeneralClaimsCount": 1 },
+    { "id": "Q100", "category": "freshness_and_verifier", "scopeMode": "library", "query": "Idempotency-Key Payment API", "expectedNoteKeys": ["n_payment_idem"], "verifierPayload": "{\"status\":\"supported\",\"claims\":[{\"text\":\"Stale revision claim\",\"evidence\":[\"E1\"]}],\"missingInformation\":[]}", "simulateStaleFreshness": true, "expectVerifiedStatus": "insufficient" }
+  ]
+}

@@ -2,6 +2,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  CornerLeftUp,
   Download,
   ExternalLink,
   FilePlus2,
@@ -10,6 +11,7 @@ import {
   PanelRightOpen,
   Pencil,
   Plus,
+  StickyNote,
   Trash2,
   Unlink,
 } from "lucide-react";
@@ -40,11 +42,16 @@ export type NativeMindmapContextMenuProps = {
   layout: MindmapLayoutDirection;
   edgeStyle: MindmapEdgeStyle;
   isLinkedCard: boolean;
+  hasHiddenNote?: boolean;
   hasSourceLocation: boolean;
   onClose: () => void;
   onEditText: () => void;
   onAddChild: () => void;
   onAddSibling: () => void;
+  onAddSiblingBefore?: () => void;
+  onInsertParent?: () => void;
+  onInsertBeforeChildren?: () => void;
+  onOpenHiddenNote?: () => void;
   onToggleCollapse: () => void;
   onSelectBranchColor: (tone: string) => void;
   onSelectLayout: (layout: MindmapLayoutDirection) => void;
@@ -81,11 +88,16 @@ export function NativeMindmapContextMenu({
   layout,
   edgeStyle,
   isLinkedCard,
+  hasHiddenNote = false,
   hasSourceLocation,
   onClose,
   onEditText,
   onAddChild,
   onAddSibling,
+  onAddSiblingBefore,
+  onInsertParent,
+  onInsertBeforeChildren,
+  onOpenHiddenNote,
   onToggleCollapse,
   onSelectBranchColor,
   onSelectLayout,
@@ -125,13 +137,13 @@ export function NativeMindmapContextMenu({
   return (
     <FloatingRectPortal
       rect={anchor}
-      width={272}
-      height={420}
+      width={276}
+      height={520}
       placement="below"
       gap={4}
       role="menu"
       ariaLabel={isRoot ? "Mindmap root actions" : "Mindmap node actions"}
-      className="z-[var(--z-context-menu)] w-[272px] overflow-hidden rounded-xl border border-line bg-surface p-1.5 text-ink"
+      className="z-[var(--z-context-menu)] w-[276px] overflow-hidden rounded-xl border border-line bg-surface p-1.5 text-ink"
       onMouseDown={(event) => event.stopPropagation()}
     >
       <div ref={menuRef} className="grid min-w-0 gap-0.5">
@@ -187,11 +199,55 @@ export function NativeMindmapContextMenu({
         {!isRoot && (
           <MenuItem
             icon={<Plus className="size-3.5" />}
-            label="Add sibling"
+            label="Add sibling below"
             shortcut="Enter"
             onClick={() => {
               onClose();
               onAddSibling();
+            }}
+          />
+        )}
+        {!isRoot && onAddSiblingBefore && (
+          <MenuItem
+            icon={<Plus className="size-3.5" />}
+            label="Add sibling above"
+            shortcut="Shift+Enter"
+            onClick={() => {
+              onClose();
+              onAddSiblingBefore();
+            }}
+          />
+        )}
+        {!isRoot && onInsertParent && (
+          <MenuItem
+            icon={<CornerLeftUp className="size-3.5" />}
+            label="Insert parent"
+            shortcut="Shift+Tab"
+            onClick={() => {
+              onClose();
+              onInsertParent();
+            }}
+          />
+        )}
+        {hasChildren && onInsertBeforeChildren && (
+          <MenuItem
+            icon={<GitBranch className="size-3.5" />}
+            label="Insert before children"
+            shortcut={isRoot ? "Shift+Tab" : "Alt+Shift+Tab"}
+            onClick={() => {
+              onClose();
+              onInsertBeforeChildren();
+            }}
+          />
+        )}
+        {!isLinkedCard && onOpenHiddenNote && (
+          <MenuItem
+            icon={<StickyNote className="size-3.5" />}
+            label={hasHiddenNote ? "Edit hidden note" : "Add hidden note"}
+            shortcut="Alt+N"
+            onClick={() => {
+              onClose();
+              onOpenHiddenNote();
             }}
           />
         )}

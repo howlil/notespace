@@ -33,7 +33,11 @@ async function openContextMenuAt(x, y) {
 }
 
 async function openBlockMenu(selector = "[data-canvas-code-block]") {
-  const rect = await box(selector);
+  await visible(selector);
+  const rect = await evaluate(selector, (el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  });
   return openContextMenuAt(rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
 

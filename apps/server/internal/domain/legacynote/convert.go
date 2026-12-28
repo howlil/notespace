@@ -1,6 +1,6 @@
-// Package legacynote is the only place that still understands the retired
-// ProseMirror Note document. It converts those documents to the canonical
-// Markdown envelope at migration and backup-import boundaries, nowhere else.
+// Package legacynote decodes retired v1 ProseMirror Note documents at migration,
+// backup-import, and historical-revision restore boundaries so they can be upgraded
+// to Canonical Block Document JSON v2.
 package legacynote
 
 import (

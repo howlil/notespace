@@ -85,7 +85,7 @@ bun run test:server:process
 
 - `apps/server/internal/app/desktop/boundary_test.go` verifies runtime loopback security (DNS rebinding, Origin, Sec-Fetch-Site, non-loopback bind rejection, CSP/frame headers).
 - `apps/server/internal/infra/sqlite/` and `apps/server/internal/infra/store/` use real temporary SQLite files for transactions, rollback atomicity, optimistic concurrency, migrations, FTS search, Trash, and ZIP backup/restore. Do not mock SQLite for persistence semantics.
-- Markdown Note proof: `domain/document_test.go` (envelope, summary, backlinks), `domain/legacynote/convert_test.go` (rich → Markdown, loss guard), `infra/store/note_markdown_migration_test.go` (0033 conversion, rollback, backup import and rejection) and `infra/sqlite/migrations/note_markdown_assets_test.go` (assets survive the rewrite); `apps/web/src/modules/note-editor/model/note-markdown.test.ts` and `note-export.test.ts` cover tokens, toggles and export.
+- Block Document v2 & legacy Note proof: `domain/document_v2_test.go` (schema validation, blockId normalization, cloning), `domain/document_test.go` (envelope, summary, backlinks), `domain/legacynote/convert_test.go` (legacy rich → Markdown loss guard), `infra/store/note_markdown_migration_test.go` (0033 conversion, rollback, backup import and rejection) and `infra/sqlite/migrations/note_markdown_assets_test.go` (assets survive the rewrite); `apps/web/src/modules/note-editor/model/doc/note-markdown-codec.test.ts`, `apps/web/src/modules/note-editor/model/doc/block-editor-acceptance.test.ts`, and `apps/web/src/modules/canvas/objects/note-card/note-export.test.ts` cover Block Doc v2 AST import/export, rich-text formatting, and SVG/Markdown export.
 - `apps/server/tests/httpapi/` (and `apps/server/internal/httpapi/`) test HTTP decoding, `If-Match`, error codes, headers, and concurrency.
 
 ## Browser E2E — WebdriverIO standalone
@@ -94,8 +94,8 @@ Runner: `scripts/verify/browser-e2e.mjs` (WebdriverIO standalone + `node:test` a
 
 ```text
 tests/e2e/
-├── canvas/     Canvas authoring, toolbar, code/HTML preview, Note cards (Markdown editing, read view, embeds, images), persistence, recovery, peer sync
-├── library/    Home/Explorer shell, category workflows, pagination, races, navigation, search, edge constraints
+├── canvas/     Canvas authoring, toolbar, code/HTML preview, Note cards (rich-text Block Doc v2 editing, read view, embeds, images), persistence, recovery, peer sync
+├── library/    Home/Explorer shell, workspace hierarchy workflows, pagination, races, navigation, search, edge constraints
 ├── settings/   Settings/palette/backup modal lifecycle, Trash & ZIP restore
 └── support/    harness.mjs, browser.mjs, server.mjs, proxy.mjs (fault injection), resolve.mjs
 ```

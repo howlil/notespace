@@ -8,6 +8,13 @@ import type { Snapshot } from "../../../entities/workspace";
 
 const savedStatus: SaveStatus = { state: "saved" };
 
+function resolveCanvasAutosaveTiming(canvas: Snapshot): { delay: number; maxWait: number } {
+  const elements = Array.isArray(canvas.data.elements) ? canvas.data.elements : [];
+  if (elements.length >= 1500) return { delay: 1_100, maxWait: 3_500 };
+  if (elements.length >= 500) return { delay: 700, maxWait: 2_500 };
+  return { delay: 300, maxWait: 1_000 };
+}
+
 export function useGranularWorkspaceAutosave({
   workspaceId,
   canvasVersion,
@@ -17,7 +24,7 @@ export function useGranularWorkspaceAutosave({
 }: {
   workspaceId: string;
   canvasVersion: number;
-  onCanvasSaved: (state: CanvasState) => Snapshot;
+  onCanvasSaved: (state: CanvasState & { reconciled?: boolean }, sentCanvas?: Snapshot) => Snapshot;
   beforePersist?: () => Promise<void>;
   onConflict?: (draft: GranularConflictDraft) => void;
 }) {
@@ -28,9 +35,12 @@ export function useGranularWorkspaceAutosave({
     async (canvas, version) => {
       await beforePersist?.();
       const saved = await saveWorkspaceCanvas(workspaceId, canvas, version, onConflict);
-      canvasSaver.replacePending(onCanvasSaved(saved));
+      canvasSaver.replacePending(onCanvasSaved(saved, canvas));
       return saved;
     },
+    300,
+    1_000,
+    resolveCanvasAutosaveTiming,
   ));
 
   useEffect(() => canvasSaver.subscribe(setCanvasStatus), [canvasSaver]);

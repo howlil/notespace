@@ -19,15 +19,15 @@ import {
   isValidNoteBlockId,
   type NoteBlockNode,
 } from "../../../entities/note";
-import { sanitizeExternalHtmlToDoc } from "../model/note-doc-helpers";
+import { sanitizeExternalHtmlToDoc } from "../model/doc/note-doc-helpers";
 import {
   createCompactResourceBlock,
   createExternalImageBlock,
   extractExternalImagesFromDataTransfer,
   extractExternalResourcesFromDataTransfer,
   hasPotentialExternalResourceDrop,
-} from "../model/external-image-drop";
-import { blocksToMarkdown, markdownToNoteDocument } from "../model/note-markdown-codec";
+} from "../model/doc/external-image-drop";
+import { blocksToMarkdown, markdownToNoteDocument } from "../model/doc/note-markdown-codec";
 import {
   copyBlocksAsMarkdown,
   deleteBlocks,
@@ -939,7 +939,7 @@ export const FindReplaceExtension = Extension.create({
 export const NOTESPACE_BLOCKS_MIME = "application/x-notespace-blocks";
 
 export interface SmartClipboardExtensionOptions {
-  onUploadFiles?: (files: File[], options?: { compact?: boolean }) => void | Promise<void>;
+  onUploadFiles?: (files: File[], options?: { compact?: boolean; insertPos?: number }) => void | Promise<void>;
 }
 
 interface SerializedBlocksClipboardPayload {
@@ -1161,6 +1161,104 @@ function writeBlocksToClipboard(
   clipboardData.setData("text/plain", markdown);
 }
 
+function resolveTopLevelDropPos(
+  view: {
+    dom: HTMLElement;
+    state: EditorState;
+    posAtCoords: (coords: { left: number; top: number }) => { pos: number; inside: number } | null;
+    posAtDOM?: (node: Node, offset: number) => number;
+  },
+  clientX: number,
+  clientY: number,
+): number | null {
+  const doc = view.state.doc;
+  const children = Array.from(view.dom.children).filter(
+    (child): child is HTMLElement => child instanceof HTMLElement,
+  );
+
+  let bestEl: HTMLElement | null = null;
+  let bestRect: DOMRect | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const child of children) {
+    const rect = child.getBoundingClientRect();
+    if (rect.height === 0 && rect.width === 0) continue;
+    if (clientY >= rect.top && clientY <= rect.bottom) {
+      bestEl = child;
+      bestRect = rect;
+      bestDist = 0;
+      break;
+    }
+    const dist = clientY < rect.top ? rect.top - clientY : clientY - rect.bottom;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestEl = child;
+      bestRect = rect;
+    }
+  }
+
+  if (bestEl && bestRect) {
+    const blockId = bestEl.getAttribute("data-block-id")
+      ?? bestEl.querySelector("[data-block-id]")?.getAttribute("data-block-id")
+      ?? null;
+    let resolved: { pos: number; end: number } | null = blockId
+      ? resolveBlockNodeById(doc, blockId)
+      : null;
+    if (!resolved && view.posAtDOM) {
+      try {
+        const domPos = view.posAtDOM(bestEl, 0);
+        const top = findTopLevelBlockAtPos(doc, Math.max(0, Math.min(domPos, doc.content.size)));
+        if (top) {
+          resolved = { pos: top.pos, end: top.end };
+        }
+      } catch {
+        resolved = null;
+      }
+    }
+    if (resolved) {
+      const midY = (bestRect.top + bestRect.bottom) / 2;
+      return clientY < midY ? resolved.pos : resolved.end;
+    }
+  }
+
+  const coords = view.posAtCoords({ left: clientX, top: clientY });
+  if (coords) {
+    const clampedPos = Math.max(0, Math.min(coords.pos, doc.content.size));
+    const top = findTopLevelBlockAtPos(doc, clampedPos);
+    return top ? top.end : clampedPos;
+  }
+  return null;
+}
+
+function insertPmBlocksAtPos(
+  view: MinimalEditorView,
+  nodes: ProseMirrorNode[],
+  insertPos: number,
+): number {
+  if (nodes.length === 0) return insertPos;
+  const { state } = view;
+  const { doc } = state;
+  const isOnlyEmptyParagraph =
+    doc.childCount === 1
+    && doc.firstChild?.type.name === "paragraph"
+    && doc.firstChild.content.size === 0;
+  const totalSize = nodes.reduce((sum, node) => sum + node.nodeSize, 0);
+  const tr = state.tr;
+  let nextPos: number;
+  if (isOnlyEmptyParagraph) {
+    tr.replaceWith(0, doc.content.size, nodes);
+    nextPos = totalSize;
+  } else {
+    const safePos = Math.max(0, Math.min(insertPos, doc.content.size));
+    tr.insert(safePos, nodes);
+    nextPos = safePos + totalSize;
+  }
+  const cursorPos = Math.min(nextPos, tr.doc.content.size);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(cursorPos)));
+  view.dispatch(tr.scrollIntoView());
+  return nextPos;
+}
+
 export const SmartClipboardExtension = Extension.create<SmartClipboardExtensionOptions>({
   name: "smartClipboard",
 
@@ -1226,10 +1324,13 @@ export const SmartClipboardExtension = Extension.create<SmartClipboardExtensionO
             event.preventDefault();
             event.stopPropagation();
 
-            const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
-            if (coords) {
-              const clampedPos = Math.max(0, Math.min(coords.pos, view.state.doc.content.size));
-              view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(clampedPos))));
+            let nextInsertPos = resolveTopLevelDropPos(view, event.clientX, event.clientY);
+            if (nextInsertPos === null) {
+              const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+              if (coords) {
+                const clampedPos = Math.max(0, Math.min(coords.pos, view.state.doc.content.size));
+                view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(clampedPos))));
+              }
             }
 
             const directBlocks = extracted.flatMap<NoteBlockNode>((item) => {
@@ -1257,17 +1358,26 @@ export const SmartClipboardExtension = Extension.create<SmartClipboardExtensionO
             if (directBlocks.length > 0) {
               const pmNodes = noteBlocksToPmNodes(directBlocks, view.state.schema);
               if (pmNodes.length > 0) {
-                insertPmBlocksAtSelection(view, pmNodes, false);
+                if (nextInsertPos !== null) {
+                  nextInsertPos = insertPmBlocksAtPos(view, pmNodes, nextInsertPos);
+                } else {
+                  insertPmBlocksAtSelection(view, pmNodes, false);
+                }
               }
             }
 
             const onUploadFiles = getOnUploadFiles();
             if (onUploadFiles) {
-              if (imageFiles.length > 0) {
-                void onUploadFiles(imageFiles);
-              }
-              if (otherFiles.length > 0) {
-                void onUploadFiles(otherFiles, { compact: true });
+              const uploadOpts = nextInsertPos !== null ? { insertPos: nextInsertPos } : undefined;
+              if (imageFiles.length > 0 && otherFiles.length > 0) {
+                void (async () => {
+                  await onUploadFiles(imageFiles, uploadOpts);
+                  await onUploadFiles(otherFiles, { compact: true });
+                })();
+              } else if (imageFiles.length > 0) {
+                void onUploadFiles(imageFiles, uploadOpts);
+              } else if (otherFiles.length > 0) {
+                void onUploadFiles(otherFiles, { compact: true, ...(uploadOpts ?? {}) });
               }
             }
             return true;

@@ -5,34 +5,88 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/infra/sqlite"
 )
 
-// knowledgeNoteFingerprintSQL fingerprints active notes along with their journal date,
-// transcripts, source texts (including per-page JSON and current asset sha), highlights,
-// tags, and card properties so lazy sync rebuilds only changed notes.
-const knowledgeNoteFingerprintSQL = `(
-	n.kind || ':' || n.updated_at
-	|| char(30) || COALESCE((SELECT je.journal_date FROM journal_entries je WHERE je.note_id=n.id), '')
-	|| char(30) || COALESCE((SELECT tr.status || ':' || tr.updated_at || ':' || length(tr.segments_json) || ':' || substr(tr.segments_json, 1, 128) FROM note_transcripts tr WHERE tr.note_id=n.id), '')
-	|| char(30) || COALESCE((SELECT st.source_sha256 || ':' || st.updated_at || ':' || length(st.text) || ':' || length(st.pages_json) || ':' || (st.source_sha256 = COALESCE((SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=st.asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), '')) FROM note_source_texts st WHERE st.note_id=n.id), '')
-	|| char(30) || COALESCE((SELECT nh.source_note_id || ':' || nh.page || ':' || nh.timestamp_seconds || ':' || nh.source_sha256 || ':' || length(nh.quote) || ':' || length(nh.quote_prefix) || ':' || length(nh.quote_suffix) || ':' || COALESCE((SELECT sn.updated_at || ':' || COALESCE(sn.deleted_at,'') FROM canvas_notes sn WHERE sn.id=nh.source_note_id), '') FROM note_highlights nh WHERE nh.highlight_note_id=n.id), '')
-	|| char(30) || COALESCE((SELECT group_concat(t.id || ':' || t.updated_at || ':' || t.name, char(31) ORDER BY t.id ASC) FROM note_tags nt INNER JOIN tags t ON t.id=nt.tag_id WHERE nt.note_id=n.id), '')
-	|| char(30) || COALESCE((SELECT group_concat(cpv.property_id || ':' || tp.updated_at || ':' || cpv.updated_at || ':' || substr(cpv.value_json, 1, 128) || ':' || length(cpv.value_json), char(31) ORDER BY cpv.property_id ASC) FROM card_property_values cpv INNER JOIN tag_properties tp ON tp.id=cpv.property_id INNER JOIN note_tags nt ON nt.note_id=cpv.note_id AND nt.tag_id=tp.tag_id WHERE cpv.note_id=n.id), '')
-)`
+type retrieveOptions struct {
+	SkipStaleCheck    bool
+	SkipOnDemandEmbed bool
+}
 
-const knowledgeWorkspaceStampSQL = `(
-	p.title || char(30) || p.version || char(30) || COALESCE(wc.updated_at, '')
-)`
-
-// Retrieve synchronizes stale derived knowledge chunks lazily (read-pool check first,
-// short write tx only when needed) and executes strictly scope-isolated BM25 retrieval.
+// Retrieve synchronizes stale derived knowledge chunks lazily (0ms generation check when
+// no authoring writes occurred), evaluates deterministic fast-paths before calling the
+// embedder, executes BM25 + query embedding in parallel, and fuses hybrid channels via RRF.
 func (s *Store) Retrieve(ctx context.Context, rawReq domain.RetrieveRequest) (domain.RetrieveResponse, error) {
+	return s.retrieveInternal(ctx, rawReq, retrieveOptions{})
+}
+
+// RetrieveSubQuery executes a secondary CRAG/multi-hop retrieval without repeating the
+// index staleness check or on-demand chunk embedding already performed by the primary pass.
+func (s *Store) RetrieveSubQuery(ctx context.Context, rawReq domain.RetrieveRequest) (domain.RetrieveResponse, error) {
+	return s.retrieveInternal(ctx, rawReq, retrieveOptions{
+		SkipStaleCheck:    true,
+		SkipOnDemandEmbed: true,
+	})
+}
+
+func (s *Store) ensureKnowledgeIndexSynced(ctx context.Context) (syncedNotes int, syncedBoards int, syncMs int64, err error) {
+	gen := s.db.WriteSeq()
+	if s.knowledgeSyncedGen.Load() >= gen {
+		return 0, 0, 0, nil
+	}
+	syncStart := time.Now()
+	stale, err := s.knowledgeIndexIsStale(ctx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if stale {
+		domain.EmitRetrieveProgress(ctx, domain.RetrieveProgressEvent{
+			Phase:  "syncing",
+			Status: "active",
+			Label:  "Updating note indexâ€¦",
+		})
+		syncedNotes, syncedBoards, err = s.syncKnowledgeIndex(ctx)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		syncMs = time.Since(syncStart).Milliseconds()
+		var syncParts []string
+		if syncedNotes > 0 {
+			syncParts = append(syncParts, fmt.Sprintf("%d notes", syncedNotes))
+		}
+		if syncedBoards > 0 {
+			syncParts = append(syncParts, fmt.Sprintf("%d whiteboards", syncedBoards))
+		}
+		syncDetail := "Index refreshed"
+		if len(syncParts) > 0 {
+			syncDetail = "Synced " + strings.Join(syncParts, " & ")
+		}
+		domain.EmitRetrieveProgress(ctx, domain.RetrieveProgressEvent{
+			Phase:      "syncing",
+			Status:     "done",
+			Label:      "Updated note index",
+			Detail:     syncDetail,
+			DurationMs: syncMs,
+			Meta: map[string]any{
+				"syncedNotes":      syncedNotes,
+				"syncedWorkspaces": syncedBoards,
+			},
+		})
+	} else {
+		syncMs = time.Since(syncStart).Milliseconds()
+	}
+	s.advanceKnowledgeSyncedGen(gen)
+	return syncedNotes, syncedBoards, syncMs, nil
+}
+
+func (s *Store) retrieveInternal(ctx context.Context, rawReq domain.RetrieveRequest, opts retrieveOptions) (domain.RetrieveResponse, error) {
 	started := time.Now()
 	req, err := domain.ValidateRetrieveRequest(rawReq)
 	if err != nil {
@@ -53,29 +107,27 @@ func (s *Store) Retrieve(ctx context.Context, rawReq domain.RetrieveRequest) (do
 		return resp, nil
 	}
 
-	stale, err := s.knowledgeIndexIsStale(ctx)
-	if err != nil {
-		return domain.RetrieveResponse{}, err
-	}
-	if stale {
-		syncedNotes, syncedBoards, syncErr := s.syncKnowledgeIndex(ctx)
+	if !opts.SkipStaleCheck {
+		syncedNotes, syncedBoards, syncMs, syncErr := s.ensureKnowledgeIndexSynced(ctx)
 		if syncErr != nil {
 			return domain.RetrieveResponse{}, syncErr
 		}
 		resp.Stats.SyncedNotes = syncedNotes
 		resp.Stats.SyncedBoards = syncedBoards
+		resp.Stats.SyncMs = syncMs
 	}
 
-	// Compute query embedding strictly outside any SQLite read/write tx when local embedder is ready.
-	var queryVec []float32
-	var embedModelID string
-	if emb := s.currentEmbedder(); emb != nil && emb.Available(ctx) {
-		if vecs, embErr := emb.EmbedBatch(ctx, []string{req.Query}); embErr == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
-			queryVec = domain.NormalizeL2(vecs[0])
-			embedModelID = emb.ModelID()
-		}
-	}
+	retrieveStart := time.Now()
+	domain.EmitRetrieveProgress(ctx, domain.RetrieveProgressEvent{
+		Phase:  "retrieving",
+		Status: "active",
+		Label:  "Searching your notesâ€¦",
+	})
 
+	// Phase 1a: Evaluate scope existence and deterministic fast-paths BEFORE calling the local
+	// embedder so explicit-page, active-page, direct-scope, and unindexed-PDF queries incur
+	// zero embedding latency.
+	var bypassed bool
 	err = s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
 		if req.Scope.Mode == domain.ScopeWhiteboard || (req.Scope.Mode == domain.ScopeHybrid && req.Scope.WorkspaceID != "" && len(req.Scope.NoteIDs) == 0) {
 			var exists int
@@ -87,588 +139,484 @@ func (s *Store) Retrieve(ctx context.Context, rawReq domain.RetrieveRequest) (do
 			}
 		}
 
-		candidateLimit := max(20, req.Limit*3)
-		bm25Req := req
-		bm25Req.Limit = candidateLimit
-
-		bm25Evidence, bm25CandCount, topCoverage, queryErr := queryKnowledgeBM25Tx(ctx, tx, bm25Req)
-		if queryErr != nil {
-			return queryErr
-		}
-		_, _, terms := domain.BuildRetrievalFTSQueries(req.Query)
-		bm25Sufficient := len(bm25Evidence) > 0 && hasSufficientBM25Signal(bm25Evidence[0].Score, topCoverage, len(terms))
-
-		var semanticEvidence []domain.EvidenceChunk
-		var topCosine float64
-		if len(queryVec) > 0 {
-			var semErr error
-			semanticEvidence, topCosine, semErr = queryKnowledgeSemanticTx(ctx, tx, req, embedModelID, queryVec, candidateLimit)
-			if semErr != nil {
-				return semErr
+		// If scoped strictly to a single PDF source card whose PDF text is NOT indexed yet and
+		// that has no substantive manual notes/highlights, diagnose pdf_not_indexed immediately
+		// rather than returning a 1-line title stub as "direct_scope" or "outline_scope".
+		unindexedPDFStub := false
+		if isSingleSelectedNote(req.Scope) && noteHasUnindexedPDFSourceTx(ctx, tx, req.Scope.NoteIDs[0]) {
+			scopeWhere, scopeArgs := buildScopeWhereClause(req.Scope)
+			var totalChars int
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(length(c.content)), 0) FROM knowledge_chunks c WHERE `+scopeWhere, scopeArgs...).Scan(&totalChars); err == nil && totalChars < 240 {
+				unindexedPDFStub = true
 			}
 		}
-
-		if len(semanticEvidence) == 0 {
-			if len(bm25Evidence) > req.Limit {
-				bm25Evidence = bm25Evidence[:req.Limit]
-			}
-			for i := range bm25Evidence {
-				bm25Evidence[i].EvidenceID = fmt.Sprintf("E%d", i+1)
-			}
-			resp.Evidence = bm25Evidence
-			resp.Stats.CandidateCount = bm25CandCount
-			resp.Stats.ActiveChannels = []string{"bm25"}
-			resp.HasSufficientSignal = bm25Sufficient
+		if unindexedPDFStub {
+			resp.Evidence = []domain.EvidenceChunk{}
+			resp.Stats.CandidateCount = 0
+			resp.Stats.ActiveChannels = []string{"pdf_not_indexed"}
+			resp.Stats.RetrievalStrategy = "pdf_not_indexed"
+			resp.HasSufficientSignal = false
+			bypassed = true
 			return nil
 		}
 
-		// Hybrid Reciprocal Rank Fusion (BM25 Top 20 + Semantic Top 20).
-		byID := make(map[string]domain.EvidenceChunk, len(bm25Evidence)+len(semanticEvidence))
-		bm25IDs := make([]string, len(bm25Evidence))
-		for i, ev := range bm25Evidence {
-			bm25IDs[i] = ev.ChunkID
-			byID[ev.ChunkID] = ev
-		}
-		semIDs := make([]string, len(semanticEvidence))
-		for i, ev := range semanticEvidence {
-			semIDs[i] = ev.ChunkID
-			if _, exists := byID[ev.ChunkID]; !exists {
-				byID[ev.ChunkID] = ev
+		// Explicit PDF page or page-range fast-path (e.g. "jelaskan halaman 250", "page 250-252", "p.250")
+		// so direct page questions load the exact requested pages instead of falling back to book TOC sampling.
+		if isSingleSelectedNote(req.Scope) {
+			if startPage, endPage, hasExplicitPage := domain.ParseExplicitPageRange(req.Query); hasExplicitPage {
+				pageChunks, pageErr := loadPageRangeChunksTx(ctx, tx, req.Scope.NoteIDs[0], startPage, endPage, max(req.Limit, 10))
+				if pageErr != nil {
+					return pageErr
+				}
+				if len(pageChunks) > 0 {
+					resp.Evidence = pageChunks
+					resp.Stats.CandidateCount = len(pageChunks)
+					resp.Stats.ActiveChannels = []string{"explicit_page"}
+					resp.Stats.RetrievalStrategy = "explicit_page"
+					resp.HasSufficientSignal = true
+					bypassed = true
+					return nil
+				}
+			} else if chapterNum, hasExplicitChapter := domain.ParseExplicitChapterNumber(req.Query); hasExplicitChapter {
+				chChunks, _, _, chErr := loadPDFChapterChunksTx(ctx, tx, req.Scope.NoteIDs[0], chapterNum, max(req.Limit, 10))
+				if chErr != nil {
+					return chErr
+				}
+				if len(chChunks) > 0 {
+					resp.Evidence = chChunks
+					resp.Stats.CandidateCount = len(chChunks)
+					resp.Stats.ActiveChannels = []string{"explicit_chapter"}
+					resp.Stats.RetrievalStrategy = "explicit_chapter"
+					resp.HasSufficientSignal = true
+					bypassed = true
+					return nil
+				}
 			}
 		}
 
-		fused := domain.ReciprocalRankFusion(
-			domain.DefaultRRFK,
-			domain.RRFList{Channel: "bm25", Weight: 1.0, IDs: bm25IDs},
-			domain.RRFList{Channel: "semantic", Weight: 1.0, IDs: semIDs},
-		)
-		resp.Stats.CandidateCount = len(fused)
-		resp.Stats.ActiveChannels = []string{"bm25", "semantic"}
-		if len(fused) > req.Limit {
-			fused = fused[:req.Limit]
+		// Active-page window fast-path when reading a single PDF and asking about "this page" / "halaman ini".
+		if isSingleSelectedNote(req.Scope) && req.Scope.ActivePage > 0 && domain.HasActivePageIntent(req.Query) {
+			activeChunks, activeErr := loadActivePageChunksTx(ctx, tx, req.Scope.NoteIDs[0], req.Scope.ActivePage, max(req.Limit, 8))
+			if activeErr != nil {
+				return activeErr
+			}
+			if len(activeChunks) > 0 {
+				resp.Evidence = activeChunks
+				resp.Stats.CandidateCount = len(activeChunks)
+				resp.Stats.ActiveChannels = []string{"active_page"}
+				resp.Stats.RetrievalStrategy = "active_page"
+				resp.HasSufficientSignal = true
+				bypassed = true
+				return nil
+			}
 		}
-		merged := make([]domain.EvidenceChunk, len(fused))
-		for i, cand := range fused {
-			ev := byID[cand.ID]
-			ev.EvidenceID = fmt.Sprintf("E%d", i+1)
-			ev.Score = cand.Score
-			ev.Signals = cand.Signals
-			merged[i] = ev
+
+		// Dedicated PDF Table of Contents fast-path (e.g. "apa aja daftar isinya", "table of contents"):
+		// serves the complete level-aware pdf_overview chunk (+ optional highlights) directly without
+		// loading 8-10 sampled chapter pages or invoking the embedder.
+		if isSingleSelectedNote(req.Scope) && domain.HasPDFTOCIntent(req.Query) {
+			tocChunks, tocErr := loadPDFTOCOnlyChunksTx(ctx, tx, req.Scope.NoteIDs[0])
+			if tocErr != nil {
+				return tocErr
+			}
+			if len(tocChunks) > 0 {
+				resp.Evidence = tocChunks
+				resp.Stats.CandidateCount = len(tocChunks)
+				resp.Stats.ActiveChannels = []string{"pdf_toc"}
+				resp.Stats.RetrievalStrategy = "pdf_toc"
+				resp.HasSufficientSignal = true
+				bypassed = true
+				return nil
+			}
 		}
-		resp.Evidence = merged
-		resp.HasSufficientSignal = bm25Sufficient || topCosine >= domain.SufficientSemanticCosine
+
+		// Direct-context bypass for explicitly scoped holistic/summary queries (e.g. "rangkum ini"
+		// on selected notes or a compact whiteboard) when all in-scope chunks fit comfortably in budget.
+		if shouldTryDirectScopeBypass(req) {
+			directChunks, ok, directErr := loadDirectScopeChunksTx(ctx, tx, req)
+			if directErr != nil {
+				return directErr
+			}
+			if ok && len(directChunks) > 0 {
+				resp.Evidence = directChunks
+				resp.Stats.CandidateCount = len(directChunks)
+				resp.Stats.ActiveChannels = []string{"direct_scope"}
+				resp.Stats.RetrievalStrategy = "direct_scope"
+				resp.HasSufficientSignal = true
+				bypassed = true
+				return nil
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return domain.RetrieveResponse{}, err
 	}
+
+	var stage1Candidates []domain.EvidenceChunk
+	var strongConsensus bool
+
+	if !bypassed {
+		intent := domain.ParseQueryIntent(req.Query, time.Now())
+		candidateLimit := max(24, req.Limit*3)
+		bm25Req := req
+		bm25Req.Limit = candidateLimit
+
+		// Phase 1b: Execute query embedding (LRU cached / HTTP loopback) and BM25 FTS5 in parallel.
+		var (
+			queryVec      []float32
+			embedModelID  string
+			embedProfile  domain.EmbeddingProfile
+			embedCacheHit bool
+			embedMs       int64
+			embWG         sync.WaitGroup
+		)
+		if emb := s.currentEmbedder(); emb != nil {
+			embWG.Add(1)
+			go func() {
+				defer embWG.Done()
+				eStart := time.Now()
+				if !emb.Available(ctx) {
+					return
+				}
+				embedModelID = emb.ModelID()
+				embedProfile = domain.EmbeddingProfileForModel(embedModelID)
+				if !opts.SkipOnDemandEmbed && (req.Scope.Mode == domain.ScopeSelected || req.Scope.Mode == domain.ScopeWhiteboard ||
+					(req.Scope.Mode == domain.ScopeHybrid && (len(req.Scope.NoteIDs) > 0 || req.Scope.WorkspaceID != ""))) {
+					s.syncScopePendingEmbeddings(ctx, req.Scope, emb, onDemandEmbedMaxBatchSize)
+				}
+				queryVec, embedCacheHit = s.resolveQueryEmbedding(ctx, emb, embedProfile, req.Query)
+				embedMs = time.Since(eStart).Milliseconds()
+			}()
+		}
+
+		var (
+			bm25Evidence  []domain.EvidenceChunk
+			bm25CandCount int
+			topCoverage   float64
+		)
+		bm25Start := time.Now()
+		err = s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+			var queryErr error
+			bm25Evidence, bm25CandCount, topCoverage, queryErr = queryKnowledgeBM25Tx(ctx, tx, bm25Req, intent)
+			return queryErr
+		})
+		resp.Stats.BM25Ms = time.Since(bm25Start).Milliseconds()
+
+		embWG.Wait()
+		resp.Stats.EmbedMs = embedMs
+		resp.Stats.QueryEmbedCacheHit = embedCacheHit
+		if err != nil {
+			return domain.RetrieveResponse{}, err
+		}
+
+		_, _, terms := domain.BuildRetrievalFTSQueries(req.Query)
+		bm25Sufficient := len(bm25Evidence) > 0 && hasSufficientBM25Signal(bm25Evidence[0].Score, topCoverage, len(terms))
+
+		// Phase 1c: Semantic vector search (via scope-aware RAM int8 index + exact top-K float32 rescore),
+		// outline/PDF rescue fallback, 1-hop knowledge graph expansion, and Reciprocal Rank Fusion.
+		semStart := time.Now()
+		err = s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+			var semanticEvidence []domain.EvidenceChunk
+			var topCosine, medianCosine float64
+			var semanticSampleCount int
+			var vecCacheHit bool
+			if len(queryVec) > 0 {
+				var semErr error
+				semanticEvidence, topCosine, medianCosine, semanticSampleCount, vecCacheHit, semErr = queryKnowledgeSemanticTx(ctx, tx, s.vectorCache, req, embedModelID, queryVec, candidateLimit)
+				if semErr != nil {
+					return semErr
+				}
+			}
+			resp.Stats.VectorCacheHit = vecCacheHit
+			semSufficient := len(semanticEvidence) > 0 && domain.IsSemanticSignalSufficient(topCosine, medianCosine, semanticSampleCount, embedProfile)
+
+			// Consensus short-circuit hint for Stage-2 cross-encoder reranking.
+			if bm25Sufficient && semSufficient && len(bm25Evidence) >= 2 && len(semanticEvidence) >= 2 &&
+				bm25Evidence[0].ChunkID == semanticEvidence[0].ChunkID &&
+				bm25Evidence[1].ChunkID == semanticEvidence[1].ChunkID {
+				strongConsensus = true
+			}
+
+			// Outline-first fallback for holistic orientation ("jelaskan saya ini apa ya", "mulai dari mana",
+			// "ringkas masing-masing chapter di buku ini"), collection-level aggregation, or structured filter queries.
+			isHolistic := domain.HasHolisticScopeIntent(req.Query)
+			if !bm25Sufficient && !semSufficient && (isHolistic || intent.IsAggregation || len(intent.Tags) > 0 || intent.DateFrom != "") {
+				outlineChunks, outlineErr := loadOutlineScopeChunksTx(ctx, tx, req, intent, isHolistic)
+				if outlineErr != nil {
+					return outlineErr
+				}
+				if len(outlineChunks) > 0 {
+					resp.Evidence = outlineChunks
+					resp.Stats.CandidateCount = len(outlineChunks)
+					resp.Stats.ActiveChannels = []string{"outline_scope"}
+					resp.Stats.RetrievalStrategy = "outline_scope"
+					resp.HasSufficientSignal = true
+					bypassed = true
+					return nil
+				}
+			}
+
+			// Single-PDF rescue fallback: when scoped to a single PDF card and lexical/semantic retrieval
+			// did not yield sufficient signal (e.g., cross-language ID->EN query or unindexed PDF),
+			// either supply the PDF's TOC + active page + sampled chapters, or diagnose pdf_not_indexed.
+			if !bm25Sufficient && !semSufficient && isSingleSelectedNote(req.Scope) {
+				noteID := req.Scope.NoteIDs[0]
+				if hasPDFSourceChunksTx(ctx, tx, noteID) {
+					rescueChunks, rescueErr := loadPDFOutlineAndChapterSampleTx(ctx, tx, noteID, req.Scope.ActivePage, max(req.Limit, 10))
+					if rescueErr != nil {
+						return rescueErr
+					}
+					if len(rescueChunks) > 0 {
+						resp.Evidence = rescueChunks
+						resp.Stats.CandidateCount = len(rescueChunks)
+						resp.Stats.ActiveChannels = []string{"pdf_outline_rescue"}
+						resp.Stats.RetrievalStrategy = "pdf_outline_rescue"
+						resp.HasSufficientSignal = true
+						bypassed = true
+						return nil
+					}
+				} else if noteHasUnindexedPDFSourceTx(ctx, tx, noteID) {
+					resp.Evidence = []domain.EvidenceChunk{}
+					resp.Stats.CandidateCount = 0
+					resp.Stats.ActiveChannels = []string{"pdf_not_indexed"}
+					resp.Stats.RetrievalStrategy = "pdf_not_indexed"
+					resp.HasSufficientSignal = false
+					bypassed = true
+					return nil
+				}
+			}
+
+			resp.HasSufficientSignal = bm25Sufficient || semSufficient
+
+			// 1-hop Knowledge Graph expansion (note_references + note_highlights) strictly inside scope,
+			// only activated when primary retrieval already found sufficient signal.
+			var graphEvidence []domain.EvidenceChunk
+			if resp.HasSufficientSignal {
+				seeds := bm25Evidence
+				if len(seeds) == 0 {
+					seeds = semanticEvidence
+				}
+				if gHits, gErr := queryKnowledgeGraphExpansionTx(ctx, tx, req, seeds, graphMaxExpansionChunks); gErr == nil && len(gHits) > 0 {
+					graphEvidence = gHits
+				}
+			}
+
+			// Fuse all active channels (BM25, Semantic, Graph) via Reciprocal Rank Fusion when >= 2 channels hit.
+			activeLists := make([]domain.RRFList, 0, 3)
+			activeChannels := []string{"bm25"}
+			byID := make(map[string]domain.EvidenceChunk, len(bm25Evidence)+len(semanticEvidence)+len(graphEvidence))
+
+			if len(bm25Evidence) > 0 {
+				ids := make([]string, len(bm25Evidence))
+				for i, ev := range bm25Evidence {
+					ids[i] = ev.ChunkID
+					byID[ev.ChunkID] = ev
+				}
+				activeLists = append(activeLists, domain.RRFList{Channel: "bm25", Weight: 1.0, IDs: ids})
+			}
+			if len(semanticEvidence) > 0 {
+				ids := make([]string, len(semanticEvidence))
+				for i, ev := range semanticEvidence {
+					ids[i] = ev.ChunkID
+					if _, exists := byID[ev.ChunkID]; !exists {
+						byID[ev.ChunkID] = ev
+					}
+				}
+				activeLists = append(activeLists, domain.RRFList{Channel: "semantic", Weight: 1.0, IDs: ids})
+				activeChannels = append(activeChannels, "semantic")
+			}
+			if len(graphEvidence) > 0 {
+				ids := make([]string, len(graphEvidence))
+				for i, ev := range graphEvidence {
+					ids[i] = ev.ChunkID
+					if _, exists := byID[ev.ChunkID]; !exists {
+						byID[ev.ChunkID] = ev
+					}
+				}
+				activeLists = append(activeLists, domain.RRFList{Channel: "graph", Weight: 0.55, IDs: ids})
+				activeChannels = append(activeChannels, "graph")
+			}
+
+			if len(activeLists) == 0 {
+				resp.Evidence = []domain.EvidenceChunk{}
+				resp.Stats.CandidateCount = 0
+				resp.Stats.ActiveChannels = []string{"bm25"}
+				resp.Stats.RetrievalStrategy = "bm25"
+				return nil
+			}
+
+			if len(activeLists) == 1 && len(bm25Evidence) > 0 {
+				stage1Candidates = bm25Evidence
+				resp.Stats.CandidateCount = bm25CandCount
+				resp.Stats.ActiveChannels = activeChannels
+				resp.Stats.RetrievalStrategy = "bm25"
+				return nil
+			}
+
+			fused := domain.ReciprocalRankFusion(domain.DefaultRRFK, activeLists...)
+			resp.Stats.CandidateCount = len(fused)
+			resp.Stats.ActiveChannels = activeChannels
+			resp.Stats.RetrievalStrategy = "hybrid"
+			if len(fused) > candidateLimit {
+				fused = fused[:candidateLimit]
+			}
+			merged := make([]domain.EvidenceChunk, len(fused))
+			for i, cand := range fused {
+				ev := byID[cand.ID]
+				ev.Score = cand.Score
+				ev.Signals = cand.Signals
+				merged[i] = ev
+			}
+			stage1Candidates = merged
+			return nil
+		})
+		resp.Stats.SemanticMs = time.Since(semStart).Milliseconds()
+		if err != nil {
+			return domain.RetrieveResponse{}, err
+		}
+	}
+
+	retrieveStepStatus := "done"
+	retrieveStepLabel := "Searched notes"
+	retrieveStepDetail := ""
+	totalFound := len(resp.Evidence)
+	if !bypassed {
+		totalFound = len(stage1Candidates)
+	}
+	switch {
+	case resp.Stats.RetrievalStrategy == "pdf_not_indexed":
+		retrieveStepStatus = "warning"
+		retrieveStepLabel = "PDF text not indexed yet"
+		retrieveStepDetail = "Extract PDF text so AI can read its pages and chapters"
+	case totalFound == 0:
+		retrieveStepStatus = "warning"
+		retrieveStepLabel = "Searched notes (no matches)"
+		retrieveStepDetail = "0 matching passages in scope"
+	case resp.Stats.RetrievalStrategy == "explicit_page":
+		if sp, ep, ok := domain.ParseExplicitPageRange(req.Query); ok {
+			if sp == ep {
+				retrieveStepLabel = fmt.Sprintf("Read page %d", sp)
+			} else {
+				retrieveStepLabel = fmt.Sprintf("Read pages %dâ€“%d", sp, ep)
+			}
+		} else {
+			retrieveStepLabel = "Read requested page"
+		}
+		retrieveStepDetail = fmt.Sprintf("%d passages from requested page(s)", totalFound)
+	case resp.Stats.RetrievalStrategy == "explicit_chapter":
+		if ch, ok := domain.ParseExplicitChapterNumber(req.Query); ok {
+			retrieveStepLabel = fmt.Sprintf("Read Chapter %d", ch)
+		} else {
+			retrieveStepLabel = "Read requested chapter"
+		}
+		retrieveStepDetail = fmt.Sprintf("%d passages across chapter", totalFound)
+	case resp.Stats.RetrievalStrategy == "active_page":
+		retrieveStepLabel = fmt.Sprintf("Read page %d", req.Scope.ActivePage)
+		retrieveStepDetail = fmt.Sprintf("%d passages from surrounding pages", totalFound)
+	case resp.Stats.RetrievalStrategy == "pdf_toc":
+		retrieveStepLabel = "Read Table of Contents"
+		retrieveStepDetail = "Complete Table of Contents"
+	case resp.Stats.RetrievalStrategy == "pdf_outline_rescue":
+		retrieveStepLabel = "Read document outline & chapters"
+		retrieveStepDetail = fmt.Sprintf("%d passages across book", totalFound)
+	case resp.Stats.RetrievalStrategy == "outline_scope":
+		retrieveStepLabel = "Read document outline"
+		retrieveStepDetail = fmt.Sprintf("%d structural passages", totalFound)
+	}
+
+	domain.EmitRetrieveProgress(ctx, domain.RetrieveProgressEvent{
+		Phase:      "retrieving",
+		Status:     retrieveStepStatus,
+		Label:      retrieveStepLabel,
+		Detail:     retrieveStepDetail,
+		DurationMs: time.Since(retrieveStart).Milliseconds(),
+		Meta: map[string]any{
+			"strategy":       resp.Stats.RetrievalStrategy,
+			"channels":       resp.Stats.ActiveChannels,
+			"candidateCount": resp.Stats.CandidateCount,
+		},
+	})
+
+	// Stage 2 (outside SQLite read tx): Budgeted cross-encoder or zero-dependency heuristic reranking,
+	// per-note diversity capping, and adaptive neighbor window expansion.
+	if !bypassed && len(stage1Candidates) > 0 {
+		rerankStart := time.Now()
+		if len(stage1Candidates) > 1 {
+			domain.EmitRetrieveProgress(ctx, domain.RetrieveProgressEvent{
+				Phase:  "reranking",
+				Status: "active",
+				Label:  "Ranking best passagesâ€¦",
+				Detail: fmt.Sprintf("Evaluating %d candidates", len(stage1Candidates)),
+			})
+		}
+		reranked := stage1Candidates
+		if rr := s.currentReranker(); rr != nil && !strongConsensus && rr.Available(ctx) && len(reranked) > 1 {
+			// Cap cross-encoder evaluation to top-16 candidates ("retrieve broad, rerank narrow")
+			// so local CPU rerankers stay within low-latency budgets.
+			const maxCrossEncoderCandidates = 16
+			toScore := reranked
+			var tail []domain.EvidenceChunk
+			if len(toScore) > maxCrossEncoderCandidates {
+				tail = toScore[maxCrossEncoderCandidates:]
+				toScore = toScore[:maxCrossEncoderCandidates]
+			}
+			if scores, rrErr := rr.Rerank(ctx, req.Query, toScore); rrErr == nil && len(scores) == len(toScore) {
+				reranked = append(domain.ApplyCrossEncoderScores(toScore, scores), tail...)
+				resp.Stats.ActiveChannels = append(resp.Stats.ActiveChannels, "rerank")
+			} else {
+				reranked = domain.HeuristicRerank(req.Query, reranked)
+			}
+		} else if len(reranked) > 1 {
+			reranked = domain.HeuristicRerank(req.Query, reranked)
+		}
+
+		maxPerNote := 0
+		if req.Limit >= 4 && (req.Scope.Mode == domain.ScopeLibrary || req.Scope.Mode == domain.ScopeWhiteboard || (req.Scope.Mode == domain.ScopeHybrid && len(req.Scope.NoteIDs) == 0)) {
+			maxPerNote = 2
+		}
+		capped := domain.ApplyPerNoteDiversityCap(reranked, maxPerNote, req.Limit)
+
+		// Adaptive neighbor window expansion (ordinal - 1 / ordinal + 1) on top winners.
+		if resp.HasSufficientSignal && len(capped) > 0 {
+			_ = s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
+				expanded, expErr := expandNeighborWindowTx(ctx, tx, req, capped)
+				if expErr == nil {
+					capped = expanded
+				}
+				return nil
+			})
+		}
+
+		for i := range capped {
+			capped[i].EvidenceID = fmt.Sprintf("E%d", i+1)
+		}
+		resp.Evidence = capped
+		resp.Stats.RerankMs = time.Since(rerankStart).Milliseconds()
+		if len(stage1Candidates) > 1 {
+			domain.EmitRetrieveProgress(ctx, domain.RetrieveProgressEvent{
+				Phase:      "reranking",
+				Status:     "done",
+				Label:      "Selected top passages",
+				Detail:     fmt.Sprintf("%d candidates â†’ %d passages", len(stage1Candidates), len(capped)),
+				DurationMs: resp.Stats.RerankMs,
+				Meta: map[string]any{
+					"candidateCount": len(stage1Candidates),
+					"selectedCount":  len(capped),
+					"channels":       resp.Stats.ActiveChannels,
+				},
+			})
+		}
+	}
 	resp.Stats.LatencyMs = time.Since(started).Milliseconds()
 	return resp, nil
 }
 
-func (s *Store) knowledgeIndexIsStale(ctx context.Context) (bool, error) {
-	var stale int
-	err := s.db.ReadPool().QueryRowContext(ctx, `SELECT (
-		EXISTS(
-			SELECT 1 FROM projects p
-			LEFT JOIN workspace_canvas wc ON wc.workspace_id=p.id
-			LEFT JOIN knowledge_workspace_sync_meta m ON m.workspace_id=p.id
-			WHERE m.workspace_id IS NULL
-				OR m.version <> COALESCE(wc.version, 0)
-				OR m.title <> `+knowledgeWorkspaceStampSQL+`
-		)
-		OR EXISTS(
-			SELECT 1 FROM knowledge_workspace_sync_meta m
-			WHERE m.workspace_id NOT IN (SELECT id FROM projects)
-		)
-		OR EXISTS(
-			SELECT 1 FROM knowledge_chunks c
-			WHERE c.workspace_id <> '' AND c.workspace_id NOT IN (SELECT id FROM projects)
-		)
-		OR EXISTS(
-			SELECT 1 FROM canvas_notes n
-			LEFT JOIN knowledge_note_sync_meta m ON m.note_id=n.id
-			WHERE n.deleted_at IS NULL AND (
-				m.note_id IS NULL
-				OR m.revision <> n.revision
-				OR m.fingerprint <> `+knowledgeNoteFingerprintSQL+`
-			)
-		)
-		OR EXISTS(
-			SELECT 1 FROM knowledge_note_sync_meta m
-			WHERE m.note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)
-		)
-		OR EXISTS(
-			SELECT 1 FROM knowledge_chunks c
-			WHERE c.note_id <> '' AND c.note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)
-		)
-	)`).Scan(&stale)
-	return stale != 0, err
-}
-
-func (s *Store) syncKnowledgeIndex(ctx context.Context) (syncedNotes int, syncedBoards int, err error) {
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
-		syncedNotes, syncedBoards, err = syncKnowledgeIndexTx(ctx, tx)
-		return err
-	})
-	return syncedNotes, syncedBoards, err
-}
-
-type staleKnowledgeNote struct {
-	note        domain.Note
-	journalDate string
-	fingerprint string
-}
-
-type staleKnowledgeWorkspace struct {
-	id         string
-	title      string
-	stamp      string
-	canvasVer  int
-	canvasJSON string
-}
-
-func syncKnowledgeIndexTx(ctx context.Context, tx sqlite.DBTX) (int, int, error) {
-	now := sqlite.NowUTC()
-
-	// 1. Purge chunks belonging to trashed/deleted notes or deleted workspaces immediately.
-	if err := purgeOrphanedKnowledgeChunksTx(ctx, tx); err != nil {
-		return 0, 0, err
-	}
-
-	// 2. Sync stale active notes (Doc v2, journal, source PDF, transcript, highlight).
-	staleNotes, err := loadStaleKnowledgeNotesTx(ctx, tx)
-	if err != nil {
-		return 0, 0, err
-	}
-	if len(staleNotes) > 0 {
-		noteIDs := make([]string, len(staleNotes))
-		for i, item := range staleNotes {
-			noteIDs[i] = item.note.ID
-		}
-		tagsByNote, err := loadTagsByNoteIDsTx(ctx, tx, noteIDs)
-		if err != nil {
-			return 0, 0, err
-		}
-		propTextByNote, err := loadCardPropertySearchTextByNoteIDsTx(ctx, tx, noteIDs)
-		if err != nil {
-			return 0, 0, err
-		}
-		transcriptsByNote, err := loadTranscriptSegmentsByNoteIDsTx(ctx, tx, noteIDs)
-		if err != nil {
-			return 0, 0, err
-		}
-		sourceTextsByNote, err := loadCurrentSourceTextsByNoteIDsTx(ctx, tx, noteIDs)
-		if err != nil {
-			return 0, 0, err
-		}
-		highlightsByNote, sourceTitlesByID, err := loadHighlightsByHighlightNoteIDsTx(ctx, tx, noteIDs)
-		if err != nil {
-			return 0, 0, err
-		}
-
-		for _, item := range staleNotes {
-			var chunks []domain.KnowledgeChunk
-			summary := domain.SummarizeDocument(item.note.Document)
-			title := strings.TrimSpace(summary.Label)
-
-			if hl, isHighlight := highlightsByNote[item.note.ID]; isHighlight {
-				chunks = append(chunks, domain.ChunkHighlight(hl, item.note, sourceTitlesByID[hl.SourceNoteID])...)
-			} else {
-				chunks = append(chunks, domain.ChunkNoteDocument(item.note, item.journalDate, tagsByNote[item.note.ID], propTextByNote[item.note.ID])...)
-			}
-
-			if st, hasSource := sourceTextsByNote[item.note.ID]; hasSource {
-				chunks = append(chunks, domain.ChunkSourcePDF(item.note.ID, title, item.note.Revision, st.SourceSHA256, st.Pages, st.Text)...)
-			}
-			if segs := transcriptsByNote[item.note.ID]; len(segs) > 0 {
-				chunks = append(chunks, domain.ChunkTranscript(item.note.ID, title, item.note.Revision, segs)...)
-			}
-
-			// Re-index ordinals across all chunks owned by this note.
-			for i := range chunks {
-				chunks[i].Ordinal = i
-			}
-
-			if err := replaceOwnedChunksTx(ctx, tx, "note_id=? AND workspace_id=''", []any{item.note.ID}, chunks, now); err != nil {
-				return 0, 0, err
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO knowledge_note_sync_meta(note_id,revision,fingerprint,synced_at) VALUES (?,?,?,?)
-				ON CONFLICT(note_id) DO UPDATE SET revision=excluded.revision, fingerprint=excluded.fingerprint, synced_at=excluded.synced_at`,
-				item.note.ID, item.note.Revision, item.fingerprint, now,
-			); err != nil {
-				return 0, 0, err
-			}
-		}
-	}
-
-	// 3. Sync stale workspaces (canvas text, frames, native mindmaps, labeled connections).
-	staleBoards, err := loadStaleKnowledgeWorkspacesTx(ctx, tx)
-	if err != nil {
-		return 0, 0, err
-	}
-	if len(staleBoards) > 0 {
-		for _, ws := range staleBoards {
-			noteLabels, err := loadWorkspacePlacedNoteLabelsTx(ctx, tx, ws.id)
-			if err != nil {
-				return 0, 0, err
-			}
-			chunks := domain.ChunkCanvasScene(ws.id, ws.title, ws.canvasVer, ws.canvasJSON, noteLabels)
-			if err := replaceOwnedChunksTx(ctx, tx, "workspace_id=? AND note_id=''", []any{ws.id}, chunks, now); err != nil {
-				return 0, 0, err
-			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO knowledge_workspace_sync_meta(workspace_id,version,title,synced_at) VALUES (?,?,?,?)
-				ON CONFLICT(workspace_id) DO UPDATE SET version=excluded.version, title=excluded.title, synced_at=excluded.synced_at`,
-				ws.id, ws.canvasVer, ws.stamp, now,
-			); err != nil {
-				return 0, 0, err
-			}
-		}
-	}
-
-	return len(staleNotes), len(staleBoards), nil
-}
-
-func purgeOrphanedKnowledgeChunksTx(ctx context.Context, tx sqlite.DBTX) error {
-	for _, stmt := range []string{
-		`DELETE FROM knowledge_chunks_fts WHERE chunk_id IN (
-			SELECT id FROM knowledge_chunks WHERE note_id <> '' AND note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)
-		)`,
-		`DELETE FROM knowledge_chunks WHERE note_id <> '' AND note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)`,
-		`DELETE FROM knowledge_note_sync_meta WHERE note_id NOT IN (SELECT id FROM canvas_notes WHERE deleted_at IS NULL)`,
-		`DELETE FROM knowledge_chunks_fts WHERE chunk_id IN (
-			SELECT id FROM knowledge_chunks WHERE workspace_id <> '' AND workspace_id NOT IN (SELECT id FROM projects)
-		)`,
-		`DELETE FROM knowledge_chunks WHERE workspace_id <> '' AND workspace_id NOT IN (SELECT id FROM projects)`,
-		`DELETE FROM knowledge_workspace_sync_meta WHERE workspace_id NOT IN (SELECT id FROM projects)`,
-	} {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func loadStaleKnowledgeNotesTx(ctx context.Context, tx sqlite.DBTX) ([]staleKnowledgeNote, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT n.id, n.schema_version, n.kind, n.revision, n.document_state, n.created_at, n.updated_at,
-			COALESCE(je.journal_date, ''), `+knowledgeNoteFingerprintSQL+`
-		FROM canvas_notes n
-		LEFT JOIN journal_entries je ON je.note_id=n.id
-		LEFT JOIN knowledge_note_sync_meta m ON m.note_id=n.id
-		WHERE n.deleted_at IS NULL AND (
-			m.note_id IS NULL OR m.revision <> n.revision OR m.fingerprint <> `+knowledgeNoteFingerprintSQL+`
-		)
-		ORDER BY n.updated_at DESC, n.id ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []staleKnowledgeNote
-	for rows.Next() {
-		var item staleKnowledgeNote
-		var docStr string
-		if err := rows.Scan(
-			&item.note.ID, &item.note.SchemaVersion, &item.note.Kind, &item.note.Revision,
-			&docStr, &item.note.CreatedAt, &item.note.UpdatedAt,
-			&item.journalDate, &item.fingerprint,
-		); err != nil {
-			return nil, err
-		}
-		item.note.Document = json.RawMessage(docStr)
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-func loadStaleKnowledgeWorkspacesTx(ctx context.Context, tx sqlite.DBTX) ([]staleKnowledgeWorkspace, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT p.id, p.title, `+knowledgeWorkspaceStampSQL+`, COALESCE(wc.version, 0), COALESCE(wc.canvas_state, '')
-		FROM projects p
-		LEFT JOIN workspace_canvas wc ON wc.workspace_id=p.id
-		LEFT JOIN knowledge_workspace_sync_meta m ON m.workspace_id=p.id
-		WHERE m.workspace_id IS NULL OR m.version <> COALESCE(wc.version, 0) OR m.title <> `+knowledgeWorkspaceStampSQL+`
-		ORDER BY p.updated_at DESC, p.id ASC`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []staleKnowledgeWorkspace
-	for rows.Next() {
-		var item staleKnowledgeWorkspace
-		if err := rows.Scan(&item.id, &item.title, &item.stamp, &item.canvasVer, &item.canvasJSON); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-func loadWorkspacePlacedNoteLabelsTx(ctx context.Context, tx sqlite.DBTX, workspaceID string) (map[string]string, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT n.id, n.document_state
-		FROM canvas_note_instances i
-		INNER JOIN canvas_notes n ON n.id = i.note_id
-		WHERE i.workspace_id = ? AND n.deleted_at IS NULL`, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	labels := map[string]string{}
-	for rows.Next() {
-		var noteID, docStr string
-		if err := rows.Scan(&noteID, &docStr); err != nil {
-			return nil, err
-		}
-		summary := domain.SummarizeDocument(json.RawMessage(docStr))
-		if lbl := strings.TrimSpace(summary.Label); lbl != "" {
-			labels[noteID] = lbl
-		}
-	}
-	return labels, rows.Err()
-}
-
-func loadTranscriptSegmentsByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) (map[string][]domain.TranscriptSegment, error) {
-	out := make(map[string][]domain.TranscriptSegment, len(noteIDs))
-	if len(noteIDs) == 0 {
-		return out, nil
-	}
-	const batchSize = 200
-	for start := 0; start < len(noteIDs); start += batchSize {
-		batch := noteIDs[start:min(start+batchSize, len(noteIDs))]
-		placeholders := strings.Repeat("?,", len(batch)-1) + "?"
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			args[i] = id
-		}
-		err := func() error {
-			rows, err := tx.QueryContext(ctx, `SELECT note_id, segments_json FROM note_transcripts WHERE note_id IN (`+placeholders+`)`, args...)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var noteID, segJSON string
-				if err := rows.Scan(&noteID, &segJSON); err != nil {
-					return err
-				}
-				var segs []domain.TranscriptSegment
-				if err := json.Unmarshal([]byte(segJSON), &segs); err == nil && len(segs) > 0 {
-					out[noteID] = segs
-				}
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-func loadCurrentSourceTextsByNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) (map[string]domain.NoteSourceText, error) {
-	out := make(map[string]domain.NoteSourceText, len(noteIDs))
-	if len(noteIDs) == 0 {
-		return out, nil
-	}
-	const batchSize = 200
-	for start := 0; start < len(noteIDs); start += batchSize {
-		batch := noteIDs[start:min(start+batchSize, len(noteIDs))]
-		placeholders := strings.Repeat("?,", len(batch)-1) + "?"
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			args[i] = id
-		}
-		err := func() error {
-			rows, err := tx.QueryContext(ctx, `
-				SELECT st.note_id, st.asset_id, st.source_sha256, st.page_count, st.text, st.pages_json, st.updated_at
-				FROM note_source_texts st
-				WHERE (st.text <> '' OR st.pages_json <> '')
-					AND st.source_sha256 = COALESCE(`+currentAssetSHASQL+`, '')
-					AND st.note_id IN (`+placeholders+`)`, args...)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var item domain.NoteSourceText
-				var pagesJSON string
-				if err := rows.Scan(&item.NoteID, &item.AssetID, &item.SourceSHA256, &item.PageCount, &item.Text, &pagesJSON, &item.UpdatedAt); err != nil {
-					return err
-				}
-				item.Pages = decodeSourceTextPages(pagesJSON)
-				out[item.NoteID] = item
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-func loadHighlightsByHighlightNoteIDsTx(ctx context.Context, tx sqlite.DBTX, noteIDs []string) (map[string]domain.NoteHighlight, map[string]string, error) {
-	highlights := map[string]domain.NoteHighlight{}
-	sourceTitles := map[string]string{}
-	if len(noteIDs) == 0 {
-		return highlights, sourceTitles, nil
-	}
-	const batchSize = 200
-	for start := 0; start < len(noteIDs); start += batchSize {
-		batch := noteIDs[start:min(start+batchSize, len(noteIDs))]
-		placeholders := strings.Repeat("?,", len(batch)-1) + "?"
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			args[i] = id
-		}
-		err := func() error {
-			rows, err := tx.QueryContext(ctx, `
-				SELECT nh.id, nh.source_note_id, nh.highlight_note_id, nh.kind, nh.color, nh.page,
-					nh.timestamp_seconds, nh.quote, nh.source_asset_id, nh.source_sha256,
-					nh.quote_prefix, nh.quote_suffix, COALESCE(sn.document_state, '')
-				FROM note_highlights nh
-				LEFT JOIN canvas_notes sn ON sn.id = nh.source_note_id
-				WHERE nh.highlight_note_id IN (`+placeholders+`)`, args...)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var hl domain.NoteHighlight
-				var srcDoc string
-				if err := rows.Scan(
-					&hl.ID, &hl.SourceNoteID, &hl.HighlightNoteID, &hl.Kind, &hl.Color, &hl.Page,
-					&hl.TimestampSeconds, &hl.Quote, &hl.SourceAssetID, &hl.SourceSHA256,
-					&hl.QuotePrefix, &hl.QuoteSuffix, &srcDoc,
-				); err != nil {
-					return err
-				}
-				highlights[hl.HighlightNoteID] = hl
-				if srcDoc != "" {
-					if _, exists := sourceTitles[hl.SourceNoteID]; !exists {
-						sourceTitles[hl.SourceNoteID] = strings.TrimSpace(domain.SummarizeDocument(json.RawMessage(srcDoc)).Label)
-					}
-				}
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	return highlights, sourceTitles, nil
-}
-
-// replaceOwnedChunksTx diffs existing chunks by (id, content_hash) so unchanged chunks keep
-// their primary key ID intact across edits (preserving future chunk_embeddings rows).
-func replaceOwnedChunksTx(ctx context.Context, tx sqlite.DBTX, ownerWhere string, ownerArgs []any, desired []domain.KnowledgeChunk, now string) error {
-	type existingRow struct {
-		contentHash    string
-		ordinal        int
-		sourceRevision int
-	}
-	existing := map[string]existingRow{}
-	rows, err := tx.QueryContext(ctx, `SELECT id, content_hash, ordinal, source_revision FROM knowledge_chunks WHERE `+ownerWhere, ownerArgs...)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var id, hash string
-		var ord, rev int
-		if err := rows.Scan(&id, &hash, &ord, &rev); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		existing[id] = existingRow{contentHash: hash, ordinal: ord, sourceRevision: rev}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-
-	desiredByID := make(map[string]domain.KnowledgeChunk, len(desired))
-	for _, c := range desired {
-		desiredByID[c.ID] = c
-	}
-
-	// Delete removed or hash-changed chunks.
-	for id, oldRow := range existing {
-		next, stillPresent := desiredByID[id]
-		if !stillPresent || next.ContentHash != oldRow.contentHash {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_chunks_fts WHERE chunk_id=?`, id); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM knowledge_chunks WHERE id=?`, id); err != nil {
-				return err
-			}
-			delete(existing, id)
-		}
-	}
-
-	// Insert new chunks or lightly update metadata on unchanged chunks.
-	for _, c := range desired {
-		if oldRow, kept := existing[c.ID]; kept {
-			if oldRow.ordinal != c.Ordinal || oldRow.sourceRevision != c.SourceRevision {
-				if _, err := tx.ExecContext(ctx,
-					`UPDATE knowledge_chunks SET ordinal=?, source_revision=?, updated_at=? WHERE id=?`,
-					c.Ordinal, c.SourceRevision, now, c.ID,
-				); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-
-		blockIDsJSON, err := json.Marshal(nonNilStrings(c.BlockIDs))
-		if err != nil {
-			return err
-		}
-		headingPathJSON, err := json.Marshal(nonNilStrings(c.HeadingPath))
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO knowledge_chunks(
-				id, source_kind, workspace_id, note_id, element_id, block_ids_json, heading_path_json,
-				page_number, start_seconds, end_seconds, title, content, content_hash,
-				source_revision, source_sha256, ordinal, updated_at
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			c.ID, c.SourceKind, c.WorkspaceID, c.NoteID, c.ElementID, string(blockIDsJSON), string(headingPathJSON),
-			c.PageNumber, c.StartSeconds, c.EndSeconds, c.Title, c.Content, c.ContentHash,
-			c.SourceRevision, c.SourceSHA256, c.Ordinal, now,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO knowledge_chunks_fts(chunk_id, title, heading_path, content) VALUES (?,?,?,?)`,
-			c.ID, c.Title, strings.Join(c.HeadingPath, " > "), c.Content,
-		); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func nonNilStrings(in []string) []string {
-	if in == nil {
-		return []string{}
-	}
-	return in
-}
-
 type scoredChunkCandidate struct {
-	chunk      domain.EvidenceChunk
-	rawBM25    float64
-	matchedAND bool
+	chunk       domain.EvidenceChunk
+	rawBM25     float64
+	matchedAND  bool
+	matchedNEAR bool
 }
 
 func buildScopeWhereClause(scope domain.RetrievalScope) (string, []any) {
@@ -740,16 +688,26 @@ func hasSufficientBM25Signal(topScore, topCoverage float64, termCount int) bool 
 	}
 }
 
-func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.RetrieveRequest) ([]domain.EvidenceChunk, int, float64, error) {
+func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.RetrieveRequest, intent domain.QueryIntent) ([]domain.EvidenceChunk, int, float64, error) {
 	strictAND, relaxedOR, terms := domain.BuildRetrievalFTSQueries(req.Query)
 	if relaxedOR == "" {
 		return []domain.EvidenceChunk{}, 0, 0, nil
 	}
+	nearExpr := domain.BuildRetrievalNEARQuery(terms)
 
 	scopeWhere, scopeArgs := buildScopeWhereClause(req.Scope)
+	var scopeChunkCount int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM knowledge_chunks c WHERE `+scopeWhere, scopeArgs...).Scan(&scopeChunkCount)
+	normK := math.Log2(float64(scopeChunkCount + 2))
+	if normK < 1.5 {
+		normK = 1.5
+	} else if normK > 5.0 {
+		normK = 5.0
+	}
+
 	candidates := map[string]*scoredChunkCandidate{}
 
-	runPass := func(matchExpr string, limit int, isAND bool) error {
+	runPass := func(matchExpr string, limit int, isAND bool, isNEAR bool) error {
 		if matchExpr == "" {
 			return nil
 		}
@@ -796,14 +754,18 @@ func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.Retrie
 				if isAND {
 					existing.matchedAND = true
 				}
+				if isNEAR {
+					existing.matchedNEAR = true
+				}
 				if rankScore < existing.rawBM25 {
 					existing.rawBM25 = rankScore
 				}
 			} else {
 				candidates[ev.ChunkID] = &scoredChunkCandidate{
-					chunk:      ev,
-					rawBM25:    rankScore,
-					matchedAND: isAND,
+					chunk:       ev,
+					rawBM25:     rankScore,
+					matchedAND:  isAND,
+					matchedNEAR: isNEAR,
 				}
 			}
 		}
@@ -813,13 +775,19 @@ func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.Retrie
 	andLimit := max(20, req.Limit*3)
 	orLimit := max(40, req.Limit*4)
 
+	if nearExpr != "" {
+		if err := runPass(nearExpr, andLimit, false, true); err != nil {
+			// NEAR syntax fallback safety: ignore malformed NEAR edge cases gracefully.
+			_ = err
+		}
+	}
 	if strictAND != "" {
-		if err := runPass(strictAND, andLimit, true); err != nil {
+		if err := runPass(strictAND, andLimit, true, false); err != nil {
 			return nil, 0, 0, err
 		}
 	}
 	if relaxedOR != strictAND {
-		if err := runPass(relaxedOR, orLimit, false); err != nil {
+		if err := runPass(relaxedOR, orLimit, false, false); err != nil {
 			return nil, 0, 0, err
 		}
 	}
@@ -827,6 +795,8 @@ func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.Retrie
 	if len(candidates) == 0 {
 		return []domain.EvidenceChunk{}, 0, 0, nil
 	}
+
+	intentBoostNotes := loadIntentBoostNoteIDsTx(ctx, tx, intent)
 
 	type rankedEvidence struct {
 		ev       domain.EvidenceChunk
@@ -839,11 +809,22 @@ func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.Retrie
 		if bm25Mag < 0.01 {
 			bm25Mag = 0.01
 		}
-		bm25Norm := bm25Mag / (bm25Mag + 4.0)
+		bm25Norm := bm25Mag / (bm25Mag + normK)
 		overallCov, headerCov := domain.ComputeTermCoverage(ev.Title, strings.Join(ev.HeadingPath, " "), ev.Content, terms)
 		score := bm25Norm*0.55 + overallCov*0.35 + headerCov*0.10
 		if cand.matchedAND {
 			score += 0.25
+		}
+		if cand.matchedNEAR {
+			score += 0.15
+		}
+		if ev.NoteID != "" && intentBoostNotes[ev.NoteID] {
+			score += 0.20
+		}
+		// Keep structural pdf_overview TOC summaries behind exact matching PDF page chunks
+		// so specific fact queries always cite the exact page number first.
+		if ev.ElementID == "pdf_overview" {
+			score -= 0.18
 		}
 		ev.Score = score
 		ev.Signals = []string{"bm25"}
@@ -868,4 +849,52 @@ func queryKnowledgeBM25Tx(ctx context.Context, tx sqlite.DBTX, req domain.Retrie
 		scored[i] = ranked[i].ev
 	}
 	return scored, candCount, topCoverage, nil
+}
+
+func loadIntentBoostNoteIDsTx(ctx context.Context, tx sqlite.DBTX, intent domain.QueryIntent) map[string]bool {
+	out := map[string]bool{}
+	if len(intent.Tags) == 0 && intent.DateFrom == "" {
+		return out
+	}
+	if len(intent.Tags) > 0 {
+		placeholders := strings.Repeat("?,", len(intent.Tags)-1) + "?"
+		args := make([]any, len(intent.Tags))
+		for i, tag := range intent.Tags {
+			args[i] = tag
+		}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT nt.note_id
+			FROM note_tags nt
+			INNER JOIN tags t ON t.id = nt.tag_id
+			WHERE LOWER(t.name) IN (`+placeholders+`)`, args...)
+		if err == nil {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var nid string
+				if rows.Scan(&nid) == nil && nid != "" {
+					out[nid] = true
+				}
+			}
+		}
+	}
+	if intent.DateFrom != "" && intent.DateTo != "" {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT n.id
+			FROM canvas_notes n
+			LEFT JOIN journal_entries je ON je.note_id = n.id
+			WHERE n.deleted_at IS NULL AND (
+				(je.journal_date >= ? AND je.journal_date <= ?)
+				OR (substr(n.updated_at, 1, 10) >= ? AND substr(n.updated_at, 1, 10) <= ?)
+			)`, intent.DateFrom, intent.DateTo, intent.DateFrom, intent.DateTo)
+		if err == nil {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var nid string
+				if rows.Scan(&nid) == nil && nid != "" {
+					out[nid] = true
+				}
+			}
+		}
+	}
+	return out
 }

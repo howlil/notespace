@@ -11,7 +11,7 @@ import type {
   NonDeletedExcalidrawElement,
 } from "@excalidraw/excalidraw/element/types";
 import { executeNativeAction } from "../core/excalidraw-bridge/CanvasNativeActions";
-import { analyzeCanvasSelection, canvasStylePatchForElement, sharedCanvasValue, supportsCanvasStyle, type CanvasStyleProperty } from "./canvas-selection-capabilities";
+import { analyzeCanvasSelection, canvasStylePatchForElement, sharedCanvasValue, supportsCanvasStyle, type CanvasStyleProperty } from "./model/canvas-selection-capabilities";
 
 export type StrokeWidthKey = "thin" | "medium" | "bold";
 export type ArrowType = "sharp" | "round" | "elbow";

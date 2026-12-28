@@ -21,7 +21,7 @@ import {
   type NoteListStyle,
   type NoteTextColorValue,
 } from "../../../entities/note";
-import { blocksToMarkdown } from "../model/note-markdown-codec";
+import { blocksToMarkdown } from "../model/doc/note-markdown-codec";
 import { ADDRESSABLE_BLOCK_TYPE_SET, TEXT_STYLED_BLOCK_TYPES } from "./block-identity";
 import type { ToggleHeadingLevel } from "./toggle-node";
 
@@ -1121,7 +1121,7 @@ export function setBlocksColor(
 }
 
 /**
- * Indents the active list item or task item when applicable.
+ * Indents the active list item, task item, or paragraph/heading block.
  */
 export function indentBlocks(editor: Editor): boolean {
   if (editor.isActive("taskItem")) {
@@ -1130,11 +1130,11 @@ export function indentBlocks(editor: Editor): boolean {
   if (editor.isActive("listItem")) {
     return editor.commands.sinkListItem("listItem");
   }
-  return false;
+  return editor.commands.increaseBlockIndent();
 }
 
 /**
- * Outdents the active list item or task item when applicable.
+ * Outdents the active list item, task item, or paragraph/heading block.
  */
 export function outdentBlocks(editor: Editor): boolean {
   if (editor.isActive("taskItem")) {
@@ -1143,7 +1143,7 @@ export function outdentBlocks(editor: Editor): boolean {
   if (editor.isActive("listItem")) {
     return editor.commands.liftListItem("listItem");
   }
-  return false;
+  return editor.commands.decreaseBlockIndent();
 }
 
 function adaptNodesForDestinationParent(

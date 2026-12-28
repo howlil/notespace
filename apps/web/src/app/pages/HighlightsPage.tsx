@@ -33,8 +33,8 @@ import {
 } from "../../shared/ui";
 import { useToast } from "../../shared/ui/feedback/toast-provider";
 import { PlaceCardInWorkspaceDialog } from "../dialogs/PlaceCardInWorkspaceDialog";
-import { pruneDeletedCard } from "../shell/browser-nav-store";
-import { pruneDeletedCard as pruneDeletedDockCard } from "../shell/right-dock-store";
+import { pruneDeletedCard } from "../shell/stores/browser-nav-store";
+import { pruneDeletedCard as pruneDeletedDockCard } from "../shell/stores/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 
 function HighlightCardActionsMenu({
@@ -422,13 +422,15 @@ export function HighlightsPage({
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteHighlight || !deletingTarget || deletingId) return;
     const target = deletingTarget;
+    const previousHighlights = highlights;
     setDeletingTarget(null);
     setDeletingId(target.id);
+    // Remove optimistically so deletion feels immediate without stacking a redundant success toast.
+    setHighlights((prev) => prev.filter((h) => h.id !== target.id));
     try {
       await deleteHighlight(target.sourceNoteId, target.id);
       pruneDeletedCard(target.highlightNoteId);
       pruneDeletedDockCard(target.highlightNoteId);
-      setHighlights((prev) => prev.filter((h) => h.id !== target.id));
       emitHighlightSyncEvent({
         type: "deleted",
         sourceNoteId: target.sourceNoteId,
@@ -437,9 +439,9 @@ export function HighlightsPage({
         page: target.page > 0 ? target.page : undefined,
         origin: syncOrigin,
       });
-      await loadData();
-      showToast({ kind: "success", message: "Highlight deleted." });
+      void loadData();
     } catch (err) {
+      setHighlights(previousHighlights);
       showToast({
         kind: "error",
         message: err instanceof Error ? err.message : "Could not delete highlight.",
@@ -447,7 +449,7 @@ export function HighlightsPage({
     } finally {
       setDeletingId((prev) => (prev === target.id ? null : prev));
     }
-  }, [deleteHighlight, deletingId, deletingTarget, loadData, showToast, syncOrigin]);
+  }, [deleteHighlight, deletingId, deletingTarget, highlights, loadData, showToast, syncOrigin]);
 
   const filteredHighlights = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -648,6 +650,21 @@ export function HighlightsPage({
                             </span>
                           )}
                         </button>
+                        )}
+
+                        {Boolean(deleteHighlight && item.sourceState !== "missing") && (
+                          <IconButton
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={isDeleting}
+                            aria-label="Delete highlight"
+                            title="Delete highlight"
+                            className="hover:text-danger"
+                            onClick={() => setDeletingTarget(item)}
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                          </IconButton>
                         )}
 
                         <HighlightCardActionsMenu

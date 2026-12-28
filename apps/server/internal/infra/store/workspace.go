@@ -312,6 +312,24 @@ func (s *Store) UpdateCanvas(ctx context.Context, workspaceID string, update dom
 	return out, err
 }
 
+func (s *Store) UpdateCanvasMinimal(ctx context.Context, workspaceID string, update domain.CanvasUpdate) (domain.CanvasState, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" || update.Version < 1 {
+		return domain.CanvasState{}, domain.ErrWorkspaceInvalid
+	}
+	scene, err := domain.ParseScene(update.Canvas)
+	if err != nil {
+		return domain.CanvasState{}, domain.ErrWorkspaceInvalid
+	}
+	var out domain.CanvasState
+	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = applyCanvasWithOptionsTx(ctx, tx, workspaceID, update.Version, scene, true)
+		return err
+	})
+	return out, err
+}
+
 func (s *Store) ListWorkspaces(ctx context.Context, query domain.WorkspaceQuery) (domain.WorkspacePage, error) {
 	normalized, err := domain.NormalizeWorkspaceQuery(query)
 	if err != nil {
@@ -644,17 +662,34 @@ func (s *Store) ResolveLegacyCategory(ctx context.Context, legacyCategoryID stri
 // applyCanvasTx is the single canvas write path shared by UpdateCanvas and
 // Canvas Note create/delete transactions, reusing the already-parsed scene.
 func applyCanvasTx(ctx context.Context, tx *sql.Tx, workspaceID string, expectedVersion int, scene domain.ParsedScene) (domain.CanvasState, error) {
+	return applyCanvasWithOptionsTx(ctx, tx, workspaceID, expectedVersion, scene, false)
+}
+
+func applyCanvasWithOptionsTx(ctx context.Context, tx *sql.Tx, workspaceID string, expectedVersion int, scene domain.ParsedScene, minimalAck bool) (domain.CanvasState, error) {
 	encoded, err := json.Marshal(scene.Snapshot())
 	if err != nil {
 		return domain.CanvasState{}, err
 	}
 	now := sqlite.NowUTC()
-	state, err := canvasStateFromRow(tx.QueryRowContext(ctx, `UPDATE workspace_canvas
+	var state domain.CanvasState
+	if minimalAck {
+		err = tx.QueryRowContext(ctx, `UPDATE workspace_canvas
+SET canvas_state=?,updated_at=?,version=version+1,element_count=?
+WHERE workspace_id=? AND version=?
+RETURNING version,updated_at`,
+			encoded, now, scene.ActiveElementCount(), workspaceID, expectedVersion,
+		).Scan(&state.Version, &state.UpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = domain.ErrWorkspaceNotFound
+		}
+	} else {
+		state, err = canvasStateFromRow(tx.QueryRowContext(ctx, `UPDATE workspace_canvas
 SET canvas_state=?,updated_at=?,version=version+1,element_count=?
 WHERE workspace_id=? AND version=?
 RETURNING canvas_state,version,updated_at`,
-		encoded, now, scene.ActiveElementCount(), workspaceID, expectedVersion,
-	))
+			encoded, now, scene.ActiveElementCount(), workspaceID, expectedVersion,
+		))
+	}
 	if errors.Is(err, domain.ErrWorkspaceNotFound) {
 		var count int
 		if countErr := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_canvas WHERE workspace_id=?`, workspaceID).Scan(&count); countErr != nil {
@@ -675,14 +710,17 @@ RETURNING canvas_state,version,updated_at`,
 	if affected, _ := result.RowsAffected(); affected == 0 {
 		return domain.CanvasState{}, domain.ErrWorkspaceNotFound
 	}
-	if err := syncNoteGeometryTx(ctx, tx, workspaceID, scene.Placements(), now); err != nil {
+	membershipChanged, err := syncNoteGeometryTx(ctx, tx, workspaceID, scene.Placements(), now)
+	if err != nil {
 		return domain.CanvasState{}, err
 	}
 	if err := advanceCanvasSearchRevisionTx(ctx, tx, workspaceID); err != nil {
 		return domain.CanvasState{}, err
 	}
-	if err := invalidateNotesInWorkspaceSearchTx(ctx, tx, workspaceID); err != nil {
-		return domain.CanvasState{}, err
+	if membershipChanged {
+		if err := invalidateNotesInWorkspaceSearchTx(ctx, tx, workspaceID); err != nil {
+			return domain.CanvasState{}, err
+		}
 	}
 	return state, nil
 }

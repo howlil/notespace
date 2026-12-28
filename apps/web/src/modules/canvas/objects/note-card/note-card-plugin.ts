@@ -5,7 +5,7 @@ import {
   withoutCanvasNoteReference,
   type CanvasNoteReference,
 } from "../../../../entities/note.ts";
-import type { CanvasObjectPlugin, CanvasObjectResizeAdapter } from "../../core/canvas-object-plugin.ts";
+import type { CanvasObjectPlugin, CanvasObjectResizeAdapter } from "../../core/state/canvas-object-plugin.ts";
 import { noteHeightChanged, shouldSwitchNoteToFixedHeight } from "./model/note-card-layout.ts";
 
 export function createNoteCardResizeAdapter(

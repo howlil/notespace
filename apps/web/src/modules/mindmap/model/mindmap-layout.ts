@@ -189,15 +189,16 @@ export function estimateMindmapNodeSize(
   }
 
   const label = node.text.trim() || (depth === 0 ? "Central Topic" : "Topic");
+  const noteBadgeExtra = node.note && node.note.trim().length > 0 ? 22 : 0;
 
   if (depth === 0) {
     const minWidth = 160;
     const maxWidth = 280;
     const paddingX = 34;
     const paddingY = 20;
-    const metrics = measureTextBlock(label, 8.2, maxWidth - paddingX);
+    const metrics = measureTextBlock(label, 8.2, maxWidth - paddingX - noteBadgeExtra);
     return {
-      width: Math.round(Math.max(minWidth, Math.min(maxWidth, metrics.contentWidth + paddingX))),
+      width: Math.round(Math.max(minWidth, Math.min(maxWidth, metrics.contentWidth + paddingX + noteBadgeExtra))),
       height: Math.round(Math.max(44, metrics.lineCount * 20 + paddingY)),
     };
   }
@@ -207,9 +208,9 @@ export function estimateMindmapNodeSize(
     const maxWidth = 260;
     const paddingX = 28;
     const paddingY = 18;
-    const metrics = measureTextBlock(label, 7.4, maxWidth - paddingX);
+    const metrics = measureTextBlock(label, 7.4, maxWidth - paddingX - noteBadgeExtra);
     return {
-      width: Math.round(Math.max(minWidth, Math.min(maxWidth, metrics.contentWidth + paddingX))),
+      width: Math.round(Math.max(minWidth, Math.min(maxWidth, metrics.contentWidth + paddingX + noteBadgeExtra))),
       height: Math.round(Math.max(38, metrics.lineCount * 18 + paddingY)),
     };
   }
@@ -218,9 +219,9 @@ export function estimateMindmapNodeSize(
   const maxWidth = 260;
   const paddingX = 24;
   const paddingY = 14;
-  const metrics = measureTextBlock(label, 6.8, maxWidth - paddingX);
+  const metrics = measureTextBlock(label, 6.8, maxWidth - paddingX - noteBadgeExtra);
   return {
-    width: Math.round(Math.max(minWidth, Math.min(maxWidth, metrics.contentWidth + paddingX))),
+    width: Math.round(Math.max(minWidth, Math.min(maxWidth, metrics.contentWidth + paddingX + noteBadgeExtra))),
     height: Math.round(Math.max(32, metrics.lineCount * 17 + paddingY)),
   };
 }

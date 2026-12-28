@@ -152,10 +152,16 @@ export type NoteRevision = {
   createdAt: string;
 };
 
+export type BatchGetNotesResult = {
+  notes: Note[];
+  missingIds: string[];
+};
+
 interface NoteHttpClient {
   createNote(document?: NoteDocument, options?: { kind?: NoteKind }): Promise<Note>;
   duplicateNote(noteId: string): Promise<Note>;
   getNote(noteId: string): Promise<Note>;
+  getNotesBatch(noteIds: readonly string[]): Promise<BatchGetNotesResult>;
   listNotes(params?: ListNotesParams): Promise<NoteSummary[]>;
   listNotesPage(params?: ListNotesParams): Promise<NoteListPage>;
   getNoteInfo(noteId: string): Promise<NoteInfo>;
@@ -215,6 +221,18 @@ function normalizeTrashedNote(item: TrashedNote): TrashedNote {
 function createNoteHttpClient(transport: HttpTransport = fetchTransport): NoteHttpClient {
   return {
     getNote: async (noteId) => normalizeNote(await request<Note>(`/api/notes/${encodeURIComponent(noteId)}`, undefined, transport)),
+    getNotesBatch: async (noteIds) => {
+      const ids = Array.from(new Set(noteIds.filter((id) => Boolean(id))));
+      if (ids.length === 0) return { notes: [], missingIds: [] };
+      const response = await request<{ notes?: Note[]; missingIds?: string[] }>("/api/notes/batch", {
+        method: "POST",
+        ...json({ ids }),
+      }, transport);
+      return {
+        notes: Array.isArray(response?.notes) ? response.notes.map(normalizeNote) : [],
+        missingIds: Array.isArray(response?.missingIds) ? response.missingIds : [],
+      };
+    },
     listNotesPage: async (params) => {
       const qs = buildListNotesQuery(params);
       const response = await request<{ notes?: NoteSummary[]; total?: number; hasMore?: boolean }>(`/api/notes${qs ? `?${qs}` : ""}`, undefined, transport);
@@ -275,21 +293,45 @@ function createNoteHttpClient(transport: HttpTransport = fetchTransport): NoteHt
       return updated;
     },
     createNoteInstance: async (workspaceId, body) => {
-      const result = await request<CreateNoteInstanceResult>(`/api/workspaces/${encodeURIComponent(workspaceId)}/note-instances`, {
+      const payload = json(body);
+      const result = await request<{
+        note: Note;
+        instance: NoteInstance;
+        canvas: Partial<NoteCanvasState> & { version: number; updatedAt: string };
+      }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/note-instances`, {
         method: "POST",
-        ...json(body),
+        ...payload,
+        headers: { ...payload.headers, "X-Notespace-Ack": "minimal" },
       }, transport);
-      const normalized = { ...result, note: normalizeNote(result.note) };
+      const normalized: CreateNoteInstanceResult = {
+        ...result,
+        note: normalizeNote(result.note),
+        canvas: {
+          canvas: result.canvas.canvas ?? body.canvas,
+          version: result.canvas.version,
+          updatedAt: result.canvas.updatedAt,
+        },
+      };
       notifyLibraryChanged();
       return normalized;
     },
     deleteNoteInstance: async (workspaceId, instanceId, canvas, expectedCanvasVersion) => {
-      const result = await request<NoteCanvasState>(`/api/workspaces/${encodeURIComponent(workspaceId)}/note-instances/${encodeURIComponent(instanceId)}`, {
-        method: "DELETE",
-        ...json({ canvas, expectedCanvasVersion }),
-      }, transport);
+      const payload = json({ canvas, expectedCanvasVersion });
+      const result = await request<Partial<NoteCanvasState> & { version: number; updatedAt: string }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/note-instances/${encodeURIComponent(instanceId)}`,
+        {
+          method: "DELETE",
+          ...payload,
+          headers: { ...payload.headers, "X-Notespace-Ack": "minimal" },
+        },
+        transport,
+      );
       notifyLibraryChanged();
-      return result;
+      return {
+        canvas: result.canvas ?? canvas,
+        version: result.version,
+        updatedAt: result.updatedAt,
+      };
     },
     deleteNote: async (noteId) => {
       await request<void>(`/api/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" }, transport);
@@ -330,6 +372,7 @@ function createNoteHttpClient(transport: HttpTransport = fetchTransport): NoteHt
 
 const defaultClient = createNoteHttpClient();
 export const getNote = defaultClient.getNote;
+export const getNotesBatch = defaultClient.getNotesBatch;
 export const listNotes = defaultClient.listNotes;
 export const listNotesPage = defaultClient.listNotesPage;
 

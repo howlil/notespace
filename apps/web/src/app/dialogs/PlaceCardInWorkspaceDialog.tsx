@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { WorkspaceSummary } from "../../entities/workspace";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, Skeleton } from "../../shared/ui";
-import { queuePlaceNotesOnWorkspace } from "../shell/active-workspace-store";
+import { queuePlaceNotesOnWorkspace } from "../shell/stores/active-workspace-store";
 
 type PlacedCard = { id: string; title: string };
 

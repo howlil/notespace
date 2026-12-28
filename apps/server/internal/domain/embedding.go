@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"sort"
+	"strings"
 )
 
 const (
@@ -14,7 +15,119 @@ const (
 	MinSemanticCosineFloor = 0.25
 	// SufficientSemanticCosine is the minimum top cosine score for semantic-only signal sufficiency.
 	SufficientSemanticCosine = 0.45
+	// DefaultSemanticMarginOverMedian guards against high-baseline anisotropic embedding spaces.
+	DefaultSemanticMarginOverMedian = 0.05
 )
+
+// EmbeddingProfile holds model-family-specific instruction prefixes and calibrated cosine thresholds.
+type EmbeddingProfile struct {
+	QueryPrefix         string
+	DocumentPrefix      string
+	MinCosineFloor      float64
+	SufficientCosine    float64
+	MinMarginOverMedian float64
+}
+
+// EmbeddingProfileForModel selects instruction prefixes and calibrated cosine bounds based on
+// the embedding model family (supporting bilingual models such as bge-m3 and multilingual-e5).
+func EmbeddingProfileForModel(modelID string) EmbeddingProfile {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case strings.Contains(lower, "nomic-embed"):
+		return EmbeddingProfile{
+			QueryPrefix:         "search_query: ",
+			DocumentPrefix:      "search_document: ",
+			MinCosineFloor:      0.25,
+			SufficientCosine:    0.45,
+			MinMarginOverMedian: 0.05,
+		}
+	case strings.Contains(lower, "e5"):
+		return EmbeddingProfile{
+			QueryPrefix:         "query: ",
+			DocumentPrefix:      "passage: ",
+			MinCosineFloor:      0.30,
+			SufficientCosine:    0.55,
+			MinMarginOverMedian: 0.06,
+		}
+	case strings.Contains(lower, "bge-m3") || strings.Contains(lower, "bge-"):
+		return EmbeddingProfile{
+			MinCosineFloor:      0.28,
+			SufficientCosine:    0.48,
+			MinMarginOverMedian: 0.06,
+		}
+	default:
+		return EmbeddingProfile{
+			MinCosineFloor:      MinSemanticCosineFloor,
+			SufficientCosine:    SufficientSemanticCosine,
+			MinMarginOverMedian: DefaultSemanticMarginOverMedian,
+		}
+	}
+}
+
+// IsSemanticSignalSufficient checks both absolute cosine strength and, when enough scope chunks
+// exist, relative separation above the scope median so anisotropic models cannot bypass abstention.
+func IsSemanticSignalSufficient(topSim, medianSim float64, sampleCount int, profile EmbeddingProfile) bool {
+	if topSim < profile.SufficientCosine {
+		return false
+	}
+	if sampleCount >= 6 && profile.MinMarginOverMedian > 0 {
+		if topSim-medianSim < profile.MinMarginOverMedian {
+			return false
+		}
+	}
+	return true
+}
+
+// QuantizeVectorInt8 symmetrically quantizes an L2-normalized float32 vector to int8 + scale
+// for 4x smaller RAM footprint and faster coarse screening on large libraries.
+func QuantizeVectorInt8(v []float32) ([]int8, float32) {
+	if len(v) == 0 {
+		return nil, 0
+	}
+	var maxAbs float32
+	for _, x := range v {
+		if ax := float32(math.Abs(float64(x))); ax > maxAbs {
+			maxAbs = ax
+		}
+	}
+	if maxAbs == 0 {
+		return make([]int8, len(v)), 0
+	}
+	scale := maxAbs / 127.0
+	invScale := 127.0 / maxAbs
+	out := make([]int8, len(v))
+	for i, x := range v {
+		q := int(math.Round(float64(x * invScale)))
+		if q > 127 {
+			q = 127
+		} else if q < -127 {
+			q = -127
+		}
+		out[i] = int8(q)
+	}
+	return out, scale
+}
+
+// DotProductInt8 estimates the dot product between two quantized int8 vectors.
+func DotProductInt8(a []int8, aScale float32, b []int8, bScale float32) float64 {
+	n := len(a)
+	if n == 0 || n != len(b) || aScale == 0 || bScale == 0 {
+		return 0
+	}
+	var acc0, acc1, acc2, acc3 int64
+	i := 0
+	for ; i+3 < n; i += 4 {
+		acc0 += int64(a[i]) * int64(b[i])
+		acc1 += int64(a[i+1]) * int64(b[i+1])
+		acc2 += int64(a[i+2]) * int64(b[i+2])
+		acc3 += int64(a[i+3]) * int64(b[i+3])
+	}
+	acc := acc0 + acc1 + acc2 + acc3
+	for ; i < n; i++ {
+		acc += int64(a[i]) * int64(b[i])
+	}
+	return float64(acc) * float64(aScale) * float64(bScale)
+}
 
 // Embedder abstracts a local embedding provider (e.g. Ollama or llama-server on 127.0.0.1).
 // Implementations must degrade gracefully (Available=false) when no local model server is running.

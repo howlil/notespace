@@ -74,7 +74,7 @@ func (s *Store) CreateAIConversation(ctx context.Context, rawReq domain.CreateAI
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err = s.db.WithTxQuiet(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO ai_conversations(id, title, scope_mode, workspace_id, selected_note_ids_json, provider_id, model_name, created_at, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?)`,
@@ -118,7 +118,7 @@ func (s *Store) DeleteAIConversation(ctx context.Context, conversationID string)
 	if !domain.ValidID(conversationID, domain.MaxIDLength) {
 		return domain.ErrAIInvalid
 	}
-	return s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	return s.db.WithTxQuiet(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `DELETE FROM ai_conversations WHERE id=?`, conversationID)
 		if err != nil {
 			return err
@@ -136,65 +136,222 @@ func (s *Store) DeleteAIConversation(ctx context.Context, conversationID string)
 
 // CheckEvidenceFreshness inspects live SQLite state right before Layer 4 verification so
 // notes edited or trashed during a slow CLI call are never persisted as valid citations.
+// Queries are batched per source kind (IN clauses) to avoid N+1 SQLite roundtrips.
 func (s *Store) CheckEvidenceFreshness(ctx context.Context, evidence []domain.EvidenceChunk) (map[string]domain.ChunkFreshness, error) {
 	out := make(map[string]domain.ChunkFreshness, len(evidence))
 	if len(evidence) == 0 {
 		return out, nil
 	}
+
+	noteIDSet := make(map[string]bool)
+	pdfNoteSet := make(map[string]bool)
+	trNoteSet := make(map[string]bool)
+	hlNoteSet := make(map[string]bool)
+	wsIDSet := make(map[string]bool)
+
+	for _, ev := range evidence {
+		if ev.ElementID == "map_overview" || ev.ElementID == "board_overview" {
+			out[ev.ChunkID] = domain.ChunkFreshness{Exists: true}
+			continue
+		}
+		if ev.NoteID != "" {
+			noteIDSet[ev.NoteID] = true
+			if ev.SourceSHA256 != "" && ev.SourceKind == domain.ChunkKindSourcePDF {
+				pdfNoteSet[ev.NoteID] = true
+			}
+			if ev.SourceSHA256 != "" && ev.SourceKind == domain.ChunkKindTranscript {
+				trNoteSet[ev.NoteID] = true
+			}
+			if ev.SourceKind == domain.ChunkKindHighlight {
+				hlNoteSet[ev.NoteID] = true
+			}
+		} else if ev.WorkspaceID != "" {
+			wsIDSet[ev.WorkspaceID] = true
+		}
+	}
+
+	type noteMeta struct {
+		rev     int
+		trashed bool
+	}
+	notes := make(map[string]noteMeta, len(noteIDSet))
+	pdfSHAs := make(map[string]string, len(pdfNoteSet))
+	trSHAs := make(map[string]string, len(trNoteSet))
+	hlSrcTrashed := make(map[string]bool, len(hlNoteSet))
+	wsVersions := make(map[string]int, len(wsIDSet))
+
+	toSlice := func(m map[string]bool) ([]string, []any) {
+		ids := make([]string, 0, len(m))
+		args := make([]any, 0, len(m))
+		for id := range m {
+			ids = append(ids, id)
+			args = append(args, id)
+		}
+		return ids, args
+	}
+
 	err := s.db.WithReadTx(ctx, func(tx *sql.Tx) error {
-		for _, ev := range evidence {
-			if ev.NoteID != "" {
+		if len(noteIDSet) > 0 {
+			ids, args := toSlice(noteIDSet)
+			ph := strings.Repeat("?,", len(ids)-1) + "?"
+			rows, qErr := tx.QueryContext(ctx, `SELECT id, revision, deleted_at FROM canvas_notes WHERE id IN (`+ph+`)`, args...)
+			if qErr != nil {
+				return qErr
+			}
+			for rows.Next() {
+				var id string
 				var rev int
 				var deletedAt sql.NullString
-				err := tx.QueryRowContext(ctx, `SELECT revision, deleted_at FROM canvas_notes WHERE id=?`, ev.NoteID).Scan(&rev, &deletedAt)
-				if errors.Is(err, sql.ErrNoRows) {
-					out[ev.ChunkID] = domain.ChunkFreshness{Exists: false}
-					continue
+				if sErr := rows.Scan(&id, &rev, &deletedAt); sErr != nil {
+					_ = rows.Close()
+					return sErr
 				}
-				if err != nil {
-					return err
-				}
-				fresh := domain.ChunkFreshness{
-					Exists:          true,
-					Trashed:         deletedAt.Valid && deletedAt.String != "",
-					CurrentRevision: rev,
-				}
-				if ev.SourceSHA256 != "" && ev.SourceKind == domain.ChunkKindSourcePDF {
-					var curSHA sql.NullString
-					_ = tx.QueryRowContext(ctx, `
-						SELECT COALESCE((SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=st.asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), '')
-						FROM note_source_texts st WHERE st.note_id=?`, ev.NoteID).Scan(&curSHA)
-					if curSHA.Valid {
-						fresh.CurrentSHA256 = curSHA.String
+				notes[id] = noteMeta{rev: rev, trashed: deletedAt.Valid && deletedAt.String != ""}
+			}
+			_ = rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		if len(pdfNoteSet) > 0 {
+			ids, args := toSlice(pdfNoteSet)
+			ph := strings.Repeat("?,", len(ids)-1) + "?"
+			rows, qErr := tx.QueryContext(ctx, `
+				SELECT st.note_id, COALESCE((SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=st.asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1), '')
+				FROM note_source_texts st
+				WHERE st.note_id IN (`+ph+`)`, args...)
+			if qErr == nil {
+				for rows.Next() {
+					var nid, sha string
+					if rows.Scan(&nid, &sha) == nil {
+						pdfSHAs[nid] = sha
 					}
 				}
-				out[ev.ChunkID] = fresh
-				continue
+				_ = rows.Close()
 			}
-			if ev.WorkspaceID != "" {
+		}
+		if len(trNoteSet) > 0 {
+			ids, args := toSlice(trNoteSet)
+			ph := strings.Repeat("?,", len(ids)-1) + "?"
+			rows, qErr := tx.QueryContext(ctx, `SELECT note_id, segments_json FROM note_transcripts WHERE note_id IN (`+ph+`)`, args...)
+			if qErr == nil {
+				for rows.Next() {
+					var nid string
+					var segJSON sql.NullString
+					if rows.Scan(&nid, &segJSON) == nil && segJSON.Valid {
+						var segs []domain.TranscriptSegment
+						if json.Unmarshal([]byte(segJSON.String), &segs) == nil {
+							trSHAs[nid] = domain.TranscriptSegmentsSHA256(segs)
+						}
+					}
+				}
+				_ = rows.Close()
+			}
+		}
+		if len(hlNoteSet) > 0 {
+			ids, args := toSlice(hlNoteSet)
+			ph := strings.Repeat("?,", len(ids)-1) + "?"
+			rows, qErr := tx.QueryContext(ctx, `
+				SELECT nh.highlight_note_id, nh.source_note_id, COALESCE(sn.deleted_at, ''), (sn.id IS NOT NULL)
+				FROM note_highlights nh
+				LEFT JOIN canvas_notes sn ON sn.id = nh.source_note_id
+				WHERE nh.highlight_note_id IN (`+ph+`)`, args...)
+			if qErr == nil {
+				for rows.Next() {
+					var hlID string
+					var srcNoteID, srcDeleted sql.NullString
+					var srcExists int
+					if rows.Scan(&hlID, &srcNoteID, &srcDeleted, &srcExists) == nil {
+						if srcNoteID.Valid && strings.TrimSpace(srcNoteID.String) != "" && (srcExists == 0 || (srcDeleted.Valid && srcDeleted.String != "")) {
+							hlSrcTrashed[hlID] = true
+						}
+					}
+				}
+				_ = rows.Close()
+			}
+		}
+		if len(wsIDSet) > 0 {
+			ids, args := toSlice(wsIDSet)
+			ph := strings.Repeat("?,", len(ids)-1) + "?"
+			rows, qErr := tx.QueryContext(ctx, `
+				SELECT p.id, COALESCE(wc.version, 0)
+				FROM projects p
+				LEFT JOIN workspace_canvas wc ON wc.workspace_id = p.id
+				WHERE p.id IN (`+ph+`)`, args...)
+			if qErr != nil {
+				return qErr
+			}
+			for rows.Next() {
+				var wid string
 				var ver int
-				err := tx.QueryRowContext(ctx, `SELECT COALESCE(wc.version, 0) FROM projects p LEFT JOIN workspace_canvas wc ON wc.workspace_id=p.id WHERE p.id=?`, ev.WorkspaceID).Scan(&ver)
-				if errors.Is(err, sql.ErrNoRows) {
-					out[ev.ChunkID] = domain.ChunkFreshness{Exists: false}
-					continue
+				if sErr := rows.Scan(&wid, &ver); sErr != nil {
+					_ = rows.Close()
+					return sErr
 				}
-				if err != nil {
-					return err
-				}
-				out[ev.ChunkID] = domain.ChunkFreshness{
-					Exists:          true,
-					CurrentRevision: ver,
-				}
+				wsVersions[wid] = ver
+			}
+			_ = rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+
+	for _, ev := range evidence {
+		if _, preset := out[ev.ChunkID]; preset {
+			continue
+		}
+		if ev.NoteID != "" {
+			meta, exists := notes[ev.NoteID]
+			if !exists {
+				out[ev.ChunkID] = domain.ChunkFreshness{Exists: false}
+				continue
+			}
+			fresh := domain.ChunkFreshness{
+				Exists:          true,
+				Trashed:         meta.trashed,
+				CurrentRevision: meta.rev,
+			}
+			if ev.SourceSHA256 != "" && ev.SourceKind == domain.ChunkKindSourcePDF {
+				if sha, ok := pdfSHAs[ev.NoteID]; ok {
+					fresh.CurrentSHA256 = sha
+				}
+			}
+			if ev.SourceSHA256 != "" && ev.SourceKind == domain.ChunkKindTranscript {
+				if sha, ok := trSHAs[ev.NoteID]; ok {
+					fresh.CurrentSHA256 = sha
+				} else {
+					fresh.Exists = false
+				}
+			}
+			if ev.SourceKind == domain.ChunkKindHighlight && hlSrcTrashed[ev.NoteID] {
+				fresh.Trashed = true
+			}
+			out[ev.ChunkID] = fresh
+			continue
+		}
+		if ev.WorkspaceID != "" {
+			ver, exists := wsVersions[ev.WorkspaceID]
+			if !exists {
+				out[ev.ChunkID] = domain.ChunkFreshness{Exists: false}
+				continue
+			}
+			out[ev.ChunkID] = domain.ChunkFreshness{
+				Exists:          true,
+				CurrentRevision: ver,
+			}
+		}
+	}
+	return out, nil
 }
 
-// SaveAIExchange atomically commits a user question, the verified assistant response,
-// and its grounded ai_citations inside one SQLite write transaction.
-func (s *Store) SaveAIExchange(
+// SaveAIExchangeTruncating optionally removes messages starting from truncateFromMessageID
+// and inserts the replacement exchange atomically inside one SQLite write transaction.
+func (s *Store) SaveAIExchangeTruncating(
 	ctx context.Context,
 	conversationID string,
 	scope domain.RetrievalScope,
@@ -202,10 +359,11 @@ func (s *Store) SaveAIExchange(
 	modelName string,
 	question string,
 	verified domain.VerifiedAIResult,
+	truncateFromMessageID string,
 ) (domain.AIConversation, domain.AIMessage, domain.AIMessage, error) {
 	now := sqlite.NowUTC()
-	userMsgID := newAIID("msg_")
-	asstMsgID := newAIID("msg_")
+	userMsgID := newAIID("msg_a_")
+	asstMsgID := newAIID("msg_b_")
 
 	scopeJSON, err := json.Marshal(scope)
 	if err != nil {
@@ -251,10 +409,44 @@ func (s *Store) SaveAIExchange(
 		CreatedAt:      now,
 	}
 
-	err = s.db.WithTx(ctx, func(tx *sql.Tx) error {
+	err = s.db.WithTxQuiet(ctx, func(tx *sql.Tx) error {
 		existing, err := getAIConversationTx(ctx, tx, conversationID)
 		if err != nil {
 			return err
+		}
+		if truncateFromMessageID != "" {
+			priorMsgs, err := listAIMessagesTx(ctx, tx, conversationID)
+			if err != nil {
+				return err
+			}
+			targetIdx := -1
+			for i, m := range priorMsgs {
+				if m.ID == truncateFromMessageID {
+					targetIdx = i
+					break
+				}
+			}
+			if targetIdx < 0 {
+				return domain.ErrAINotFound
+			}
+			toDelete := priorMsgs[targetIdx:]
+			if len(toDelete) > 0 {
+				placeholders := strings.Repeat("?,", len(toDelete)-1) + "?"
+				delArgs := make([]any, 0, len(toDelete)+1)
+				delArgs = append(delArgs, conversationID)
+				for _, m := range toDelete {
+					delArgs = append(delArgs, m.ID)
+				}
+				if _, err := tx.ExecContext(ctx,
+					`DELETE FROM ai_messages WHERE conversation_id=? AND id IN (`+placeholders+`)`,
+					delArgs...,
+				); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM ai_conversation_summaries WHERE conversation_id=?`, conversationID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO ai_messages(id, conversation_id, role, status, content_text, structured_json, provider_id, model_name, scope_snapshot_json, created_at)
@@ -318,6 +510,120 @@ func (s *Store) SaveAIExchange(
 		return domain.AIConversation{}, domain.AIMessage{}, domain.AIMessage{}, err
 	}
 	return conv, userMsg, asstMsg, nil
+}
+
+// ForkAIConversation atomically duplicates an existing conversation up to (and including)
+// upToMessageID (or all messages if empty) into a new independent conversation.
+func (s *Store) ForkAIConversation(ctx context.Context, conversationID, upToMessageID string) (domain.AIConversationDetail, error) {
+	conversationID = strings.TrimSpace(conversationID)
+	upToMessageID = strings.TrimSpace(upToMessageID)
+	if !domain.ValidID(conversationID, domain.MaxIDLength) {
+		return domain.AIConversationDetail{}, domain.ErrAIInvalid
+	}
+	if upToMessageID != "" && !domain.ValidID(upToMessageID, domain.MaxIDLength) {
+		return domain.AIConversationDetail{}, domain.ErrAIInvalid
+	}
+
+	var detail domain.AIConversationDetail
+	err := s.db.WithTxQuiet(ctx, func(tx *sql.Tx) error {
+		source, err := getAIConversationTx(ctx, tx, conversationID)
+		if err != nil {
+			return err
+		}
+		sourceMsgs, err := listAIMessagesTx(ctx, tx, conversationID)
+		if err != nil {
+			return err
+		}
+		keepCount := len(sourceMsgs)
+		if upToMessageID != "" {
+			foundIdx := -1
+			for i, m := range sourceMsgs {
+				if m.ID == upToMessageID {
+					foundIdx = i
+					break
+				}
+			}
+			if foundIdx < 0 {
+				return domain.ErrAINotFound
+			}
+			keepCount = foundIdx + 1
+		}
+
+		now := sqlite.NowUTC()
+		forkID := newAIID("conv_")
+		forkTitle := source.Title
+		if !strings.HasPrefix(forkTitle, "Fork: ") {
+			forkTitle = domain.TruncateRunes("Fork: "+forkTitle, domain.MaxAIConversationTitle)
+		}
+		noteIDsJSON, err := json.Marshal(nonNilStrings(source.SelectedNoteIDs))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO ai_conversations(id, title, scope_mode, workspace_id, selected_note_ids_json, provider_id, model_name, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?)`,
+			forkID, forkTitle, string(source.ScopeMode), source.WorkspaceID, string(noteIDsJSON),
+			string(source.ProviderID), source.ModelName, now, now,
+		); err != nil {
+			return err
+		}
+
+		for _, orig := range sourceMsgs[:keepCount] {
+			prefix := "msg_a_"
+			if orig.Role == domain.AIMessageRoleAssistant {
+				prefix = "msg_b_"
+			}
+			newMsgID := newAIID(prefix)
+			structuredJSON, err := json.Marshal(orig.Structured)
+			if err != nil {
+				return err
+			}
+			scopeJSON, err := json.Marshal(orig.Scope)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO ai_messages(id, conversation_id, role, status, content_text, structured_json, provider_id, model_name, scope_snapshot_json, created_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?)`,
+				newMsgID, forkID, orig.Role, orig.Status, orig.ContentText, string(structuredJSON),
+				string(orig.ProviderID), orig.ModelName, string(scopeJSON), orig.CreatedAt,
+			); err != nil {
+				return err
+			}
+			for _, cit := range orig.Citations {
+				newCitID := newAIID("cit_")
+				blockIDsJSON, err := json.Marshal(nonNilStrings(cit.BlockIDs))
+				if err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+					INSERT INTO ai_citations(
+						id, message_id, evidence_label, chunk_id, source_kind, workspace_id, note_id, element_id,
+						block_ids_json, page_number, start_seconds, title, quote, source_revision, source_sha256
+					) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+					newCitID, newMsgID, cit.EvidenceLabel, cit.ChunkID, cit.SourceKind, cit.WorkspaceID, cit.NoteID, cit.ElementID,
+					string(blockIDsJSON), cit.PageNumber, cit.StartSeconds, cit.Title, cit.Quote, cit.SourceRevision, cit.SourceSHA256,
+				); err != nil {
+					return err
+				}
+			}
+		}
+
+		conv, err := getAIConversationTx(ctx, tx, forkID)
+		if err != nil {
+			return err
+		}
+		msgs, err := listAIMessagesTx(ctx, tx, forkID)
+		if err != nil {
+			return err
+		}
+		detail = domain.AIConversationDetail{
+			Conversation: conv,
+			Messages:     msgs,
+		}
+		return nil
+	})
+	return detail, err
 }
 
 func getAIConversationTx(ctx context.Context, tx sqlite.DBTX, id string) (domain.AIConversation, error) {

@@ -10,24 +10,22 @@ import (
 )
 
 const (
-	// UncategorizedCategoryID is the compatibility seed category used when a
-	// workspace is created without an explicit category.
+	// UncategorizedCategoryID is the compatibility identifier retained for legacy
+	// v4 backup imports and `/?category=` URL redirects after migration 0035.
 	UncategorizedCategoryID = "legacy"
 
 	MaxIDLength                  = 128
 	MaxAssetIDLength             = 160
-	InternalAssetPathPrefix      = "/api/workspaces/"
 	InternalWorkspaceRoutePrefix = "/workspaces/"
 	InternalCardRoutePrefix      = "/cards/"
 	ReusableIconAssetPrefix      = "eraser-icon-"
 )
 
 var (
-	ErrWorkspaceNotFound    = apperr.NotFound("Workspace not found")
-	ErrWorkspaceInvalid     = apperr.Invalid("Invalid title, content, or version")
-	ErrWorkspaceConflict    = apperr.Conflict("workspace_conflict", "This workspace changed in another tab. Your edits remain here; reload only after preserving them.")
-	ErrWorkspaceHasChildren = apperr.NotEmpty("workspace_has_children", "Move or delete this workspace's sub-workspaces first.")
-	ErrWorkspaceCycle       = apperr.Invalid("Cannot move a workspace into itself or one of its sub-workspaces.")
+	ErrWorkspaceNotFound = apperr.NotFound("Workspace not found")
+	ErrWorkspaceInvalid  = apperr.Invalid("Invalid title, content, or version")
+	ErrWorkspaceConflict = apperr.Conflict("workspace_conflict", "This workspace changed in another tab. Your edits remain here; reload only after preserving them.")
+	ErrWorkspaceCycle    = apperr.Invalid("Cannot move a workspace into itself or one of its sub-workspaces.")
 
 	ErrNoteNotFound = apperr.NotFound("Note or Canvas instance not found")
 	ErrNoteInvalid  = apperr.Invalid("Invalid note document, Canvas reference, geometry, or version")

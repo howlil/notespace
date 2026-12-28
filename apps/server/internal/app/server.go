@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -54,15 +55,31 @@ func Run(cfg Config) error {
 		slog.Warn("local embedding disabled due to invalid configuration", "error", embErr)
 	} else if emb != nil {
 		st.SetEmbedder(emb)
-		st.StartEmbeddingWorker(ctx, 5*time.Second)
 		slog.Info("local embedding worker enabled", "model", emb.ModelID())
 	}
+	// Always start the event-driven knowledge ingestion worker so PDF source texts and note edits
+	// chunk into FTS5 immediately in the background (and embed immediately when an embedder is configured).
+	st.StartKnowledgeIngestWorker(ctx, 5*time.Second)
+	if rr, rrErr := localml.NewRerankerFromEnv(); rrErr != nil {
+		slog.Warn("local reranker disabled due to invalid configuration", "error", rrErr)
+	} else if rr != nil {
+		st.SetReranker(rr)
+		slog.Info("local cross-encoder reranker enabled", "model", rr.ModelID())
+	}
+	st.StartConsolidationWorker(ctx, 6*time.Hour)
+
+	aiCachePath := ""
+	if cfg.DatabasePath != "" && cfg.DatabasePath != ":memory:" {
+		aiCachePath = filepath.Join(filepath.Dir(cfg.DatabasePath), "ai-readiness-cache.json")
+	}
+	aiRunner := aicli.NewRunner(aicli.Options{CachePath: aiCachePath})
+	defer aiRunner.Close()
 
 	api := httpapi.WithSameOriginMutations(httpapi.New(httpapi.Dependencies{
 		Library:     st,
 		Icons:       eraser.NewEraserSource(&http.Client{Timeout: 5 * time.Second}, eraser.DefaultOrigin),
 		Transcripts: transcript.NewSource(&http.Client{Timeout: 5 * time.Minute}, transcript.DefaultYouTubeOrigin),
-		AI:          aicli.NewRunner(aicli.Options{}),
+		AI:          aiRunner,
 	}))
 	api = httpapi.WithRequestObservability(api, func() httpapi.PoolStats {
 		stats := st.PoolStats()

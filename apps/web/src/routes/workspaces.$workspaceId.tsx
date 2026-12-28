@@ -77,16 +77,22 @@ function WorkspaceRoute() {
         });
       }
     });
+    let workspaceTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubLibrary = subscribeLibraryChanges(() => {
-      void fetchAllWorkspaces()
-        .then((allWorkspaces) => {
-          if (!active) return;
-          setLiveWorkspaces(liveWorkspaceMaps(allWorkspaces));
-        })
-        .catch(() => {});
+      if (workspaceTimer !== null) clearTimeout(workspaceTimer);
+      workspaceTimer = setTimeout(() => {
+        workspaceTimer = null;
+        void fetchAllWorkspaces()
+          .then((allWorkspaces) => {
+            if (!active) return;
+            setLiveWorkspaces(liveWorkspaceMaps(allWorkspaces));
+          })
+          .catch(() => {});
+      }, 250);
     });
     return () => {
       active = false;
+      if (workspaceTimer !== null) clearTimeout(workspaceTimer);
       unsubEntity();
       unsubLibrary();
     };
@@ -119,9 +125,17 @@ function WorkspaceRoute() {
         .catch(() => undefined);
     };
     load();
-    const unsubscribe = subscribeLibraryChanges(load);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = subscribeLibraryChanges(() => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        load();
+      }, 250);
+    });
     return () => {
       active = false;
+      if (timer !== null) clearTimeout(timer);
       unsubscribe();
     };
   }, [hasSubBoards, workspaceId]);

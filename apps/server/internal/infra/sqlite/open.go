@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/howlil/notespace/apps/server/internal/infra/sqlite/migrations"
@@ -37,9 +38,10 @@ type OpenOptions struct {
 // through writer (MaxOpenConns=1, BEGIN IMMEDIATE), while concurrent read
 // transactions execute on reader without blocking autosave.
 type DB struct {
-	path   string
-	writer *sql.DB
-	reader *sql.DB
+	path     string
+	writer   *sql.DB
+	reader   *sql.DB
+	writeSeq atomic.Uint64
 }
 
 func Open(ctx context.Context, path string, opts ...OpenOptions) (*DB, error) {
@@ -62,7 +64,9 @@ func Open(ctx context.Context, path string, opts ...OpenOptions) (*DB, error) {
 	}
 
 	escapedPath := EscapeURIPath(filepath.ToSlash(absolute))
-	writerDSN := "file:" + escapedPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
+	// In WAL mode, synchronous=NORMAL is crash-safe against DB corruption while avoiding
+	// an OS-level fsync on every single commit (5x-20x faster on Windows/NTFS).
+	writerDSN := "file:" + escapedPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-64000)&_pragma=temp_store(MEMORY)&_txlock=immediate"
 	writer, err := sql.Open("sqlite", writerDSN)
 	if err != nil {
 		return nil, err
@@ -95,7 +99,7 @@ func Open(ctx context.Context, path string, opts ...OpenOptions) (*DB, error) {
 		return nil, err
 	}
 
-	readerDSN := "file:" + escapedPath + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=query_only(1)"
+	readerDSN := "file:" + escapedPath + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=query_only(1)&_pragma=cache_size(-64000)&_pragma=temp_store(MEMORY)"
 	reader, err := sql.Open("sqlite", readerDSN)
 	if err != nil {
 		_ = writer.Close()
@@ -109,11 +113,19 @@ func Open(ctx context.Context, path string, opts ...OpenOptions) (*DB, error) {
 		return nil, err
 	}
 
-	return &DB{
+	db := &DB{
 		path:   absolute,
 		writer: writer,
 		reader: reader,
-	}, nil
+	}
+	db.writeSeq.Store(1)
+	return db, nil
+}
+
+// WriteSeq returns the monotonically increasing sequence number advanced on every
+// committed authoring write transaction (WithTx). Derived projection writes use WithTxQuiet.
+func (d *DB) WriteSeq() uint64 {
+	return d.writeSeq.Load()
 }
 
 func (d *DB) Path() string {

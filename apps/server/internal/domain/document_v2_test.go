@@ -380,6 +380,47 @@ func TestCloneDocumentV2WithNewBlockIDs(t *testing.T) {
 	}
 }
 
+func TestValidateDocumentV2RichTextMarksAndBlockAttrs(t *testing.T) {
+	validDoc := json.RawMessage(`{
+		"type": "doc",
+		"version": 2,
+		"content": [
+			{
+				"type": "heading",
+				"attrs": {"blockId": "h-rich", "level": 2, "textAlign": "center", "lineHeight": "1.5", "indent": 1},
+				"content": [
+					{"type": "text", "text": "Rich Title", "marks": [{"type": "fontFamily", "attrs": {"family": "serif"}}, {"type": "fontSize", "attrs": {"size": "24px"}}]}
+				]
+			},
+			{
+				"type": "paragraph",
+				"attrs": {"blockId": "p-rich", "textAlign": "justify", "lineHeight": "1.75", "indent": 2},
+				"content": [
+					{"type": "text", "text": "H"},
+					{"type": "text", "text": "2", "marks": [{"type": "subscript"}]},
+					{"type": "text", "text": "O and x"},
+					{"type": "text", "text": "2", "marks": [{"type": "superscript"}]}
+				]
+			}
+		]
+	}`)
+	if _, err := ParseDocument(validDoc); err != nil {
+		t.Fatalf("expected rich-text Doc v2 to validate, got %v", err)
+	}
+
+	invalidCases := map[string]string{
+		"bad fontSize":   `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"b1"},"content":[{"type":"text","text":"x","marks":[{"type":"fontSize","attrs":{"size":"99px"}}]}]}]}`,
+		"bad fontFamily": `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"b1"},"content":[{"type":"text","text":"x","marks":[{"type":"fontFamily","attrs":{"family":"comic-sans"}}]}]}]}`,
+		"bad lineHeight": `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"b1","lineHeight":"3.5"},"content":[{"type":"text","text":"x"}]}]}`,
+		"bad indent":     `{"type":"doc","version":2,"content":[{"type":"paragraph","attrs":{"blockId":"b1","indent":9},"content":[{"type":"text","text":"x"}]}]}`,
+	}
+	for name, raw := range invalidCases {
+		if _, err := ParseDocument(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s: expected validation error, got nil", name)
+		}
+	}
+}
+
 func mustQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -382,5 +383,348 @@ func TestRetrieve_IncrementalHashReuseAndZeroStaleAfterEditOrTrash(t *testing.T)
 	}
 	if len(afterTrash.Evidence) != 0 {
 		t.Fatalf("expected 0 chunks after trashing note, got %+v", afterTrash.Evidence)
+	}
+}
+
+func TestRetrieve_GraphExpansionRespectsScope(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "graph-rag.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	wsA, err := st.CreateWorkspace(ctx, "Board A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsB, err := st.CreateWorkspace(ctx, "Board B")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Note B (in Board A) defines the token TTL policy without mentioning "AuthGatewayDesign".
+	noteB, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: docV2FromBlocks(t,
+			domain.DocNode{Type: "heading", Attrs: map[string]any{"level": 1, "blockId": "b_pol_h"}, Content: []domain.DocNode{{Type: "text", Text: "Rotation Policy"}}},
+			domain.DocNode{Type: "paragraph", Attrs: map[string]any{"blockId": "b_pol_p"}, Content: []domain.DocNode{{Type: "text", Text: "Refresh tokens rotate every 15 minutes with strict replay detection."}}},
+		),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Note C (in Board B — out of scope for Board A!) is also linked by Note A.
+	noteC, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: docV2FromBlocks(t,
+			domain.DocNode{Type: "heading", Attrs: map[string]any{"level": 1, "blockId": "b_sec_h"}, Content: []domain.DocNode{{Type: "text", Text: "Private Board B Secret"}}},
+			domain.DocNode{Type: "paragraph", Attrs: map[string]any{"blockId": "b_sec_p"}, Content: []domain.DocNode{{Type: "text", Text: "OutOfScopeLinkedSecret999"}}},
+		),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Note A (in Board A) links to both Note B and Note C.
+	noteA, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Document: docV2FromBlocks(t,
+			domain.DocNode{Type: "heading", Attrs: map[string]any{"level": 1, "blockId": "b_a_h"}, Content: []domain.DocNode{{Type: "text", Text: "AuthGatewayDesign"}}},
+			domain.DocNode{
+				Type:  "paragraph",
+				Attrs: map[string]any{"blockId": "b_a_p"},
+				Content: []domain.DocNode{
+					{Type: "text", Text: "AuthGatewayDesign delegates token expiry to "},
+					{Type: "text", Text: "Rotation Policy", Marks: []domain.DocMark{{Type: "link", Attrs: map[string]any{"href": "/cards/" + noteB.ID + "#b_pol_p"}}}},
+					{Type: "text", Text: " and "},
+					{Type: "text", Text: "Private Board B", Marks: []domain.DocMark{{Type: "link", Attrs: map[string]any{"href": "/cards/" + noteC.ID}}}},
+				},
+			},
+		),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	placeNoteOnWorkspace(t, st, wsA.ID, noteA.ID, "el-a")
+	placeNoteOnWorkspace(t, st, wsA.ID, noteB.ID, "el-b")
+	placeNoteOnWorkspace(t, st, wsB.ID, noteC.ID, "el-c")
+
+	// Querying AuthGatewayDesign inside Board A must pull Note A + linked in-scope Note B,
+	// and MUST NOT leak out-of-scope linked Note C!
+	res, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "AuthGatewayDesign",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeWhiteboard, WorkspaceID: wsA.ID},
+		Limit: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundA, foundB, leakedC bool
+	for _, ev := range res.Evidence {
+		switch ev.NoteID {
+		case noteA.ID:
+			foundA = true
+		case noteB.ID:
+			foundB = true
+		case noteC.ID:
+			leakedC = true
+		}
+	}
+	if !foundA || !foundB {
+		t.Fatalf("expected 1-hop graph expansion to include both noteA and in-scope noteB, got %+v", res.Evidence)
+	}
+	if leakedC {
+		t.Fatalf("OUT-OF-SCOPE LEAK: linked noteC from Board B appeared in Board A retrieval: %+v", res.Evidence)
+	}
+}
+
+func TestRetrieve_WhiteboardAndGlobalMapManifest_HolisticOrientation(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "board-map-manifest.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub, err := st.CreateWorkspace(ctx, "QA Showcase — Knowledge Hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subBoard, err := st.CreateWorkspace(ctx, "Sub-board: Architecture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MoveWorkspaceParent(ctx, subBoard.ID, &hub.ID, domain.OptionalString{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create enough large cards so the whiteboard exceeds direct_scope (>16k chars)
+	// and exercises the L1 Whiteboard Manifest + outline_scope fallback.
+	var firstCardID string
+	for i := 0; i < 6; i++ {
+		bigBody := strings.Repeat("Stress test block content for editor rendering verification. ", 60)
+		note, nErr := st.CreateNote(ctx, domain.CreateNoteRequest{
+			Document: docV2FromBlocks(t,
+				domain.DocNode{Type: "heading", Attrs: map[string]any{"level": 1, "blockId": "h1"}, Content: []domain.DocNode{{Type: "text", Text: "Stress Card " + string(rune('A'+i))}}},
+				domain.DocNode{Type: "paragraph", Attrs: map[string]any{"blockId": "p1"}, Content: []domain.DocNode{{Type: "text", Text: bigBody}}},
+			),
+		})
+		if nErr != nil {
+			t.Fatal(nErr)
+		}
+		if i == 0 {
+			firstCardID = note.ID
+		}
+		placeNoteOnWorkspace(t, st, hub.ID, note.ID, "el-card-"+string(rune('a'+i)))
+	}
+
+	// Add a Section frame geometrically enclosing el-card-a and an unlabeled arrow onto the existing canvas.
+	canvasCur, err := st.GetCanvasState(ctx, hub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scene map[string]any
+	if err := json.Unmarshal(canvasCur.Canvas.Data, &scene); err != nil {
+		t.Fatal(err)
+	}
+	elems, _ := scene["elements"].([]any)
+	elems = append(elems,
+		map[string]any{"id": "sec-1", "type": "frame", "name": "Section 2: Editor Stress", "x": 0, "y": 0, "width": 600, "height": 500, "isDeleted": false},
+		map[string]any{"id": "arr-unlabeled", "type": "arrow", "isDeleted": false, "startBinding": map[string]any{"elementId": "el-card-a"}, "endBinding": map[string]any{"elementId": "el-card-b"}},
+	)
+	scene["elements"] = elems
+	rawScene, _ := json.Marshal(scene)
+	if _, err := st.UpdateCanvas(ctx, hub.ID, domain.CanvasUpdate{
+		Version: canvasCur.Version,
+		Canvas:  domain.CanvasSnapshot{Format: "excalidraw", Version: 1, Data: rawScene},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = firstCardID
+
+	// 1. Exact user query from screenshot: "jelaskan saya ini apa ya" on large Whiteboard (Hybrid scope).
+	wbRes, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "jelaskan saya ini apa ya",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeHybrid, WorkspaceID: hub.ID},
+		Limit: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wbRes.HasSufficientSignal || len(wbRes.Evidence) == 0 {
+		t.Fatalf("expected holistic whiteboard overview evidence for 'jelaskan saya ini apa ya', got %+v", wbRes)
+	}
+	if wbRes.Evidence[0].ElementID != "board_overview" {
+		t.Fatalf("expected L1 board_overview chunk first, got %+v", wbRes.Evidence[0])
+	}
+	overviewText := wbRes.Evidence[0].Content
+	for _, want := range []string{"QA Showcase — Knowledge Hub", "Sub-board: Architecture", "Section 2: Editor Stress", "Stress Card A"} {
+		if !strings.Contains(overviewText, want) {
+			t.Fatalf("board_overview missing %q:\n%s", want, overviewText)
+		}
+	}
+
+	// 2. Global /map orientation query ("peta workspace saya isinya apa saja?") returns L0 Global Map overview.
+	mapRes, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "peta workspace saya isinya apa saja?",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeLibrary},
+		Limit: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mapRes.HasSufficientSignal || len(mapRes.Evidence) == 0 || mapRes.Evidence[0].ElementID != "map_overview" {
+		t.Fatalf("expected L0 map_overview first on global map holistic query, got %+v", mapRes)
+	}
+	if !strings.Contains(mapRes.Evidence[0].Content, "QA Showcase — Knowledge Hub") || !strings.Contains(mapRes.Evidence[0].Content, "Sub-board: Architecture") {
+		t.Fatalf("map_overview missing hierarchy:\n%s", mapRes.Evidence[0].Content)
+	}
+}
+
+func TestRetrieve_PDFBookHolisticActivePageRescueAndUnindexed(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "pdf-rag.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.CreateWorkspace(ctx, "Java Study")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutAsset(ctx, domain.StoredAsset{
+		ID: "sb-pdf", WorkspaceID: ws.ID, MimeType: "application/pdf", Data: []byte("%PDF-1.7\nspring-boot\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	book, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Spring Boot: Up and Running\n[spring-boot.pdf](/api/workspaces/" + ws.ID + "/assets/sb-pdf)"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a 30-page PDF book (> DirectScopeMaxChunks=20) with 6 chapters in its embedded outline.
+	outline := []domain.SourceTextOutlineItem{
+		{Title: "Chapter 1. Spring Boot in a Nutshell", Page: 1, Level: 0},
+		{Title: "Chapter 2. Choosing Your Tools", Page: 6, Level: 0},
+		{Title: "Chapter 3. Creating Your First REST API", Page: 11, Level: 0},
+		{Title: "Chapter 4. Database Access with Spring Data", Page: 16, Level: 0},
+		{Title: "Chapter 5. Securing Your Spring Boot Application", Page: 21, Level: 0},
+		{Title: "Chapter 6. Deploying to Production", Page: 26, Level: 0},
+	}
+	pages := make([]domain.SourceTextPage, 0, 30)
+	for p := 1; p <= 30; p++ {
+		pages = append(pages, domain.SourceTextPage{
+			Page: p,
+			Text: fmt.Sprintf("Page %d technical guide on Spring Boot architecture, beans, autoconfiguration, and cloud native patterns.", p),
+		})
+	}
+	pages[20].Text = "Chapter 5 introduces Spring Security filter chains, HTTP Firewall, OAuth2, and OpenID Connect."
+
+	putStatus, err := st.PutNoteSourceText(ctx, book.ID, domain.PutSourceTextRequest{
+		AssetID:   "sb-pdf",
+		PageCount: 30,
+		Pages:     pages,
+		Outline:   outline,
+	})
+	if err != nil || !putStatus.HasPages || !putStatus.HasOutline {
+		t.Fatalf("PutNoteSourceText = %+v err=%v", putStatus, err)
+	}
+
+	// 1. Exact user prompt (Indonesian + typos) on a large English PDF book -> outline_scope with TOC + chapter sampling!
+	holisticRes, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "ringaksin gw masing masing chapetr di buku ini",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeSelected, NoteIDs: []string{book.ID}, ActivePage: 21},
+		Limit: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !holisticRes.HasSufficientSignal || holisticRes.Stats.RetrievalStrategy != "outline_scope" {
+		t.Fatalf("expected outline_scope with sufficient signal, got strategy=%q sufficient=%v len=%d",
+			holisticRes.Stats.RetrievalStrategy, holisticRes.HasSufficientSignal, len(holisticRes.Evidence))
+	}
+	if len(holisticRes.Evidence) < 5 || holisticRes.Evidence[0].ElementID != "pdf_overview" {
+		t.Fatalf("expected pdf_overview + sampled chapters, got %d chunks, first=%+v", len(holisticRes.Evidence), holisticRes.Evidence[0])
+	}
+	if !strings.Contains(holisticRes.Evidence[0].Content, "Chapter 6. Deploying to Production (p.26)") {
+		t.Fatalf("expected full TOC in pdf_overview:\n%s", holisticRes.Evidence[0].Content)
+	}
+
+	// 2. Active-page question ("jelaskan halaman ini") reads page 21 window directly.
+	activeRes, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "jelaskan halaman ini dong",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeSelected, NoteIDs: []string{book.ID}, ActivePage: 21},
+		Limit: 6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !activeRes.HasSufficientSignal || activeRes.Stats.RetrievalStrategy != "active_page" {
+		t.Fatalf("expected active_page retrieval, got strategy=%q sufficient=%v", activeRes.Stats.RetrievalStrategy, activeRes.HasSufficientSignal)
+	}
+	if len(activeRes.Evidence) == 0 || activeRes.Evidence[0].PageNumber != 21 || !strings.Contains(activeRes.Evidence[0].Content, "Spring Security") {
+		t.Fatalf("expected page 21 content first, got %+v", activeRes.Evidence)
+	}
+
+	// 3. Cross-language non-holistic query (zero lexical overlap with English book) triggers pdf_outline_rescue.
+	rescueRes, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "gimana cara mengerahkan aplikasi ke produksi?",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeSelected, NoteIDs: []string{book.ID}, ActivePage: 21},
+		Limit: 6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rescueRes.HasSufficientSignal || rescueRes.Stats.RetrievalStrategy != "pdf_outline_rescue" {
+		t.Fatalf("expected pdf_outline_rescue, got strategy=%q sufficient=%v", rescueRes.Stats.RetrievalStrategy, rescueRes.HasSufficientSignal)
+	}
+	if len(rescueRes.Evidence) == 0 || rescueRes.Evidence[0].ElementID != "pdf_overview" {
+		t.Fatalf("expected pdf_overview first in rescue evidence, got %+v", rescueRes.Evidence)
+	}
+
+	// 4. Unindexed PDF source card cleanly diagnoses pdf_not_indexed instead of generic 0 matches.
+	if _, err := st.PutAsset(ctx, domain.StoredAsset{
+		ID: "unindexed-pdf", WorkspaceID: ws.ID, MimeType: "application/pdf", Data: []byte("%PDF-1.7\nraw\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unindexed, err := st.CreateNote(ctx, domain.CreateNoteRequest{
+		Kind:     domain.NoteKindSource,
+		Document: mdDoc("# Clean Architecture\n[clean.pdf](/api/workspaces/" + ws.ID + "/assets/unindexed-pdf)"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unindexedRes, err := st.Retrieve(ctx, domain.RetrieveRequest{
+		Query: "ringkas buku ini",
+		Scope: domain.RetrievalScope{Mode: domain.ScopeSelected, NoteIDs: []string{unindexed.ID}},
+		Limit: 6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unindexedRes.HasSufficientSignal || unindexedRes.Stats.RetrievalStrategy != "pdf_not_indexed" {
+		t.Fatalf("expected pdf_not_indexed diagnosis, got strategy=%q sufficient=%v len=%d",
+			unindexedRes.Stats.RetrievalStrategy, unindexedRes.HasSufficientSignal, len(unindexedRes.Evidence))
+	}
+
+	// 5. Backup/restore preserves HasOutline cleanly.
+	backup, err := st.ExportBackupArchive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(ctx, filepath.Join(t.TempDir(), "pdf-rag-restored.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if err := restored.RestoreBackupArchive(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
+	restoredStatus, err := restored.GetNoteSourceText(ctx, book.ID)
+	if err != nil || !restoredStatus.HasOutline || !restoredStatus.HasPages {
+		t.Fatalf("expected restored HasOutline=true HasPages=true, got %+v err=%v", restoredStatus, err)
 	}
 }

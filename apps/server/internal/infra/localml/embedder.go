@@ -232,8 +232,9 @@ func (e *HTTPEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]floa
 
 func (e *HTTPEmbedder) embedOllama(ctx context.Context, texts []string) ([][]float32, error) {
 	payload, err := json.Marshal(map[string]any{
-		"model": e.model,
-		"input": texts,
+		"model":      e.model,
+		"input":      texts,
+		"keep_alive": "15m",
 	})
 	if err != nil {
 		return nil, err

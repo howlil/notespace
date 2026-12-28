@@ -1,11 +1,13 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/howlil/notespace/apps/server/internal/domain"
 	"github.com/howlil/notespace/apps/server/internal/infra/store"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -608,4 +610,64 @@ func TestDuplicateNoteAndBatchTrashHTTPAPI(t *testing.T) {
 
 	// Duplicating a trashed note must return 404.
 	expect(t, call(t, api, http.MethodPost, "/api/notes/"+orig.ID+"/duplicate", nil), http.StatusNotFound)
+}
+
+func TestNoteInstanceMinimalAckHTTPAPI(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "minimal-ack.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	api := newAPI(st)
+
+	workspace := decodeWorkspace(t, call(t, api, http.MethodPost, "/api/workspaces", map[string]string{"title": "Minimal Ack"}))
+
+	createBody, _ := json.Marshal(domain.CreateNoteInstanceRequest{
+		ClientRequestID: "req-min-1", ClientNoteID: "note-min-1", ClientInstanceID: "inst-min-1", ElementID: "el-min-1",
+		ExpectedCanvasVersion: workspace.CanvasVersion,
+		Document:              mdDoc("fast insert"),
+		Canvas:                testNoteCanvas("el-min-1", "note-min-1", "inst-min-1", false),
+		X:                     10, Y: 20, Width: 320, Height: 180,
+	})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/workspaces/"+workspace.ID+"/note-instances", bytes.NewReader(createBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("X-Notespace-Ack", "minimal")
+	createRec := httptest.NewRecorder()
+	api.ServeHTTP(createRec, createReq)
+	expect(t, createRec, http.StatusOK)
+
+	var createPayload map[string]any
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createPayload); err != nil {
+		t.Fatalf("decode create minimal ack: %v", err)
+	}
+	canvasAck, _ := createPayload["canvas"].(map[string]any)
+	if canvasAck == nil || int(canvasAck["version"].(float64)) != workspace.CanvasVersion+1 {
+		t.Fatalf("create minimal ack canvas = %+v, want version %d", canvasAck, workspace.CanvasVersion+1)
+	}
+	if _, hasFullCanvas := canvasAck["canvas"]; hasFullCanvas {
+		t.Fatalf("create minimal ack must omit full canvas payload, got %+v", canvasAck)
+	}
+
+	deleteBody, _ := json.Marshal(domain.DeleteNoteInstanceRequest{
+		ExpectedCanvasVersion: workspace.CanvasVersion + 1,
+		Canvas:                testNoteCanvas("el-min-1", "note-min-1", "inst-min-1", true),
+	})
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/workspaces/"+workspace.ID+"/note-instances/inst-min-1", bytes.NewReader(deleteBody))
+	deleteReq.Header.Set("Content-Type", "application/json")
+	deleteReq.Header.Set("X-Notespace-Ack", "minimal")
+	deleteRec := httptest.NewRecorder()
+	api.ServeHTTP(deleteRec, deleteReq)
+	expect(t, deleteRec, http.StatusOK)
+
+	var deletePayload map[string]any
+	if err := json.Unmarshal(deleteRec.Body.Bytes(), &deletePayload); err != nil {
+		t.Fatalf("decode delete minimal ack: %v", err)
+	}
+	if int(deletePayload["version"].(float64)) != workspace.CanvasVersion+2 {
+		t.Fatalf("delete minimal ack = %+v, want version %d", deletePayload, workspace.CanvasVersion+2)
+	}
+	if _, hasFullCanvas := deletePayload["canvas"]; hasFullCanvas {
+		t.Fatalf("delete minimal ack must omit full canvas payload, got %+v", deletePayload)
+	}
 }

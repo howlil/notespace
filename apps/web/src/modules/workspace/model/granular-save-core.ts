@@ -8,6 +8,8 @@ type GranularCanvasState = {
   canvas: Snapshot;
   version: number;
   updatedAt: string;
+  /** True when the save required conflict reconciliation with a newer remote snapshot. */
+  reconciled?: boolean;
 };
 
 export type GranularSaveDependencies = {
@@ -37,12 +39,16 @@ export async function saveWorkspaceCanvasWith(
   let candidateVersion = version;
   let latest: GranularCanvasState | undefined;
 
+  let reconciled = false;
+
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await deps.updateCanvas(workspaceId, candidate, candidateVersion);
+      const saved = await deps.updateCanvas(workspaceId, candidate, candidateVersion);
+      return reconciled ? { ...saved, reconciled: true } : saved;
     } catch (error) {
       if (!(error instanceof APIError) || error.status !== 409) throw error;
 
+      reconciled = true;
       latest = await deps.getCanvas(workspaceId);
       const resolution = reconcileCanvasConflict(candidate, {
         canvas: latest.canvas,
@@ -56,6 +62,7 @@ export async function saveWorkspaceCanvasWith(
           canvas: latest.canvas,
           version: latest.version,
           updatedAt: latest.updatedAt,
+          reconciled: true,
         };
       }
     }

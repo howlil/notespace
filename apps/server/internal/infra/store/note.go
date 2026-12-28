@@ -61,6 +61,9 @@ func (s *Store) CreateNote(ctx context.Context, request domain.CreateNoteRequest
 		out = canonical
 		return nil
 	})
+	if err == nil {
+		s.enqueueKnowledgeIngest(out.ID)
+	}
 	return out, err
 }
 
@@ -132,6 +135,9 @@ func (s *Store) DuplicateNote(ctx context.Context, noteID string) (domain.Note, 
 		out = canonical
 		return nil
 	})
+	if err == nil {
+		s.enqueueKnowledgeIngest(out.ID)
+	}
 	return out, err
 }
 
@@ -141,6 +147,63 @@ func (s *Store) GetNote(ctx context.Context, id string) (domain.Note, error) {
 		return domain.Note{}, domain.ErrNoteInvalid
 	}
 	return getNoteTx(ctx, s.db.ReadPool(), id)
+}
+
+func (s *Store) GetNotesByIDs(ctx context.Context, ids []string) (domain.BatchGetNotesResponse, error) {
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if !domain.ValidID(id, domain.MaxNoteIDLength) {
+			return domain.BatchGetNotesResponse{}, domain.ErrNoteInvalid
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) > domain.MaxBatchGetNoteIDs {
+		return domain.BatchGetNotesResponse{}, domain.ErrNoteInvalid
+	}
+	out := domain.BatchGetNotesResponse{
+		Notes:      make([]domain.Note, 0, len(unique)),
+		MissingIDs: []string{},
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	placeholders := strings.Repeat("?,", len(unique)-1) + "?"
+	args := make([]any, len(unique))
+	for i, id := range unique {
+		args[i] = id
+	}
+	rows, err := s.db.ReadPool().QueryContext(ctx, `SELECT `+noteColumns+` FROM canvas_notes WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return domain.BatchGetNotesResponse{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	found := make(map[string]struct{}, len(unique))
+	for rows.Next() {
+		note, err := noteFromRow(rows)
+		if err != nil {
+			return domain.BatchGetNotesResponse{}, err
+		}
+		found[note.ID] = struct{}{}
+		out.Notes = append(out.Notes, note)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.BatchGetNotesResponse{}, err
+	}
+	for _, id := range unique {
+		if _, ok := found[id]; !ok {
+			out.MissingIDs = append(out.MissingIDs, id)
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) ListNotes(ctx context.Context, query domain.NoteListQuery) (domain.NoteListResult, error) {
@@ -293,6 +356,9 @@ func (s *Store) UpdateNote(ctx context.Context, id string, request domain.Update
 		out = value
 		return nil
 	})
+	if err == nil {
+		s.enqueueKnowledgeIngest(id)
+	}
 	return out, err
 }
 
@@ -412,6 +478,9 @@ func (s *Store) RestoreNoteRevision(ctx context.Context, noteID string, revision
 		out = value
 		return nil
 	})
+	if err == nil {
+		s.enqueueKnowledgeIngest(noteID)
+	}
 	return out, err
 }
 
@@ -419,6 +488,10 @@ func (s *Store) RestoreNoteRevision(ctx context.Context, noteID string, revision
 // idempotency replay, Note creation, Instance placement, and Canvas update
 // inside one serialized write transaction.
 func (s *Store) CreateNoteInstance(ctx context.Context, workspaceID string, request domain.CreateNoteInstanceRequest) (domain.CreateNoteInstanceResult, error) {
+	return s.CreateNoteInstanceWithOptions(ctx, workspaceID, request, false)
+}
+
+func (s *Store) CreateNoteInstanceWithOptions(ctx context.Context, workspaceID string, request domain.CreateNoteInstanceRequest, minimalAck bool) (domain.CreateNoteInstanceResult, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
 	if !domain.ValidID(workspaceID, domain.MaxNoteIDLength) ||
 		!domain.ValidID(request.ClientRequestID, domain.MaxRequestIDLength) ||
@@ -463,9 +536,19 @@ func (s *Store) CreateNoteInstance(ctx context.Context, workspaceID string, requ
 			if replay.Note.ID != noteID || replay.Instance.ID != request.ClientInstanceID {
 				return domain.ErrNoteConflict
 			}
-			canvas, err := getCanvasStateTx(ctx, tx, workspaceID)
-			if err != nil {
-				return err
+			var canvas domain.CanvasState
+			if minimalAck {
+				if err := tx.QueryRowContext(ctx, `SELECT version, updated_at FROM workspace_canvas WHERE workspace_id=?`, workspaceID).Scan(&canvas.Version, &canvas.UpdatedAt); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						return domain.ErrWorkspaceNotFound
+					}
+					return err
+				}
+			} else {
+				canvas, err = getCanvasStateTx(ctx, tx, workspaceID)
+				if err != nil {
+					return err
+				}
 			}
 			replay.Canvas = canvas
 			out = replay
@@ -514,7 +597,7 @@ func (s *Store) CreateNoteInstance(ctx context.Context, workspaceID string, requ
 			return normalizeNoteWriteError(err)
 		}
 
-		state, err := applyCanvasTx(ctx, tx, workspaceID, request.ExpectedCanvasVersion, scene)
+		state, err := applyCanvasWithOptionsTx(ctx, tx, workspaceID, request.ExpectedCanvasVersion, scene, minimalAck)
 		if err != nil {
 			return err
 		}
@@ -533,6 +616,10 @@ func (s *Store) CreateNoteInstance(ctx context.Context, workspaceID string, requ
 }
 
 func (s *Store) DeleteNoteInstance(ctx context.Context, workspaceID, instanceID string, request domain.DeleteNoteInstanceRequest) (domain.CanvasState, error) {
+	return s.DeleteNoteInstanceWithOptions(ctx, workspaceID, instanceID, request, false)
+}
+
+func (s *Store) DeleteNoteInstanceWithOptions(ctx context.Context, workspaceID, instanceID string, request domain.DeleteNoteInstanceRequest, minimalAck bool) (domain.CanvasState, error) {
 	workspaceID = strings.TrimSpace(workspaceID)
 	instanceID = strings.TrimSpace(instanceID)
 	if !domain.ValidID(workspaceID, domain.MaxNoteIDLength) || !domain.ValidID(instanceID, domain.MaxInstanceIDLength) || request.ExpectedCanvasVersion < 1 {
@@ -560,7 +647,7 @@ func (s *Store) DeleteNoteInstance(ctx context.Context, workspaceID, instanceID 
 		if err := invalidateNoteSearchTx(ctx, tx, instance.NoteID); err != nil {
 			return err
 		}
-		out, err = applyCanvasTx(ctx, tx, workspaceID, request.ExpectedCanvasVersion, scene)
+		out, err = applyCanvasWithOptionsTx(ctx, tx, workspaceID, request.ExpectedCanvasVersion, scene, minimalAck)
 		return err
 	})
 	return out, err
@@ -858,7 +945,7 @@ func deleteNoteTx(ctx context.Context, tx sqlite.DBTX, noteID string) error {
 	return nil
 }
 
-func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string, placements []domain.CanvasPlacement, updatedAt string) error {
+func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string, placements []domain.CanvasPlacement, updatedAt string) (bool, error) {
 	liveByInstance := make(map[string]string, len(placements))
 	liveByElement := make(map[string]string, len(placements))
 	for _, placement := range placements {
@@ -870,52 +957,87 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 		}
 	}
 
-	type staleInstance struct {
+	type existingInstance struct {
 		id        string
 		noteID    string
 		elementID string
+		x         float64
+		y         float64
+		width     float64
+		height    float64
+		compact   int
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, note_id, element_id FROM canvas_note_instances WHERE workspace_id=?`, workspaceID)
+	rows, err := tx.QueryContext(ctx, `SELECT id, note_id, element_id, x, y, width, height, compact FROM canvas_note_instances WHERE workspace_id=?`, workspaceID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	var stale []staleInstance
+	var stale []existingInstance
+	existingByInstance := make(map[string]existingInstance, len(placements))
+	existingByElement := make(map[string]existingInstance, len(placements))
 	for rows.Next() {
-		var item staleInstance
-		if err := rows.Scan(&item.id, &item.noteID, &item.elementID); err != nil {
+		var item existingInstance
+		if err := rows.Scan(&item.id, &item.noteID, &item.elementID, &item.x, &item.y, &item.width, &item.height, &item.compact); err != nil {
 			_ = rows.Close()
-			return err
+			return false, err
 		}
 		matchedByInstance := liveByInstance[item.id] == item.noteID
 		matchedByElement := item.elementID != "" && liveByElement[item.elementID] == item.noteID
 		if !matchedByInstance && !matchedByElement {
 			stale = append(stale, item)
+			continue
+		}
+		existingByInstance[item.id] = item
+		if item.elementID != "" {
+			existingByElement[item.elementID] = item
 		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return err
+		return false, err
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return false, err
 	}
 
+	membershipChanged := len(stale) > 0
 	invalidatedNotes := make(map[string]bool, len(stale))
 	for _, item := range stale {
 		if !invalidatedNotes[item.noteID] {
 			invalidatedNotes[item.noteID] = true
 			if err := invalidateNoteSearchTx(ctx, tx, item.noteID); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM canvas_note_instances WHERE workspace_id=? AND id=?`, workspaceID, item.id); err != nil {
-			return err
+			return false, err
 		}
 	}
 
 	for _, placement := range placements {
 		if placement.InstanceID == "" || !domain.ValidateGeometry(placement.X, placement.Y, placement.Width, placement.Height) {
 			continue
+		}
+		if existing, ok := existingByInstance[placement.InstanceID]; ok && existing.noteID == placement.NoteID {
+			compactUnchanged := placement.Compact == nil || existing.compact == sqlite.BoolInt(*placement.Compact)
+			if existing.elementID == placement.ElementID &&
+				existing.x == placement.X &&
+				existing.y == placement.Y &&
+				existing.width == placement.Width &&
+				existing.height == placement.Height &&
+				compactUnchanged {
+				continue
+			}
+		} else if placement.ElementID != "" {
+			if existing, ok := existingByElement[placement.ElementID]; ok && existing.noteID == placement.NoteID {
+				compactUnchanged := placement.Compact == nil || existing.compact == sqlite.BoolInt(*placement.Compact)
+				if existing.x == placement.X &&
+					existing.y == placement.Y &&
+					existing.width == placement.Width &&
+					existing.height == placement.Height &&
+					compactUnchanged {
+					continue
+				}
+			}
 		}
 		var compact any
 		if placement.Compact != nil {
@@ -926,11 +1048,11 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 			placement.ElementID, placement.X, placement.Y, placement.Width, placement.Height, compact, updatedAt, workspaceID, placement.InstanceID, placement.NoteID,
 		)
 		if err != nil {
-			return err
+			return false, err
 		}
 		affected, err := res.RowsAffected()
 		if err != nil {
-			return err
+			return false, err
 		}
 		if affected == 0 && strings.TrimSpace(placement.ElementID) != "" {
 			resByEl, err := tx.ExecContext(ctx,
@@ -938,11 +1060,11 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 				placement.X, placement.Y, placement.Width, placement.Height, compact, updatedAt, workspaceID, placement.ElementID, placement.NoteID,
 			)
 			if err != nil {
-				return err
+				return false, err
 			}
 			affected, err = resByEl.RowsAffected()
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
 		if affected == 0 &&
@@ -952,7 +1074,7 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 			var active int
 			err := tx.QueryRowContext(ctx, `SELECT 1 FROM canvas_notes WHERE id=? AND deleted_at IS NULL`, placement.NoteID).Scan(&active)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
+				return false, err
 			}
 			if err == nil {
 				targetInstanceID := placement.InstanceID
@@ -963,7 +1085,7 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 						targetInstanceID = domain.NewUUIDv4()
 					}
 				} else if !errors.Is(lookupErr, sql.ErrNoRows) {
-					return lookupErr
+					return false, lookupErr
 				}
 				compactVal := 0
 				if placement.Compact != nil {
@@ -973,18 +1095,19 @@ func syncNoteGeometryTx(ctx context.Context, tx sqlite.DBTX, workspaceID string,
 					`INSERT INTO canvas_note_instances(id,note_id,workspace_id,element_id,x,y,width,height,compact,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 					targetInstanceID, placement.NoteID, workspaceID, placement.ElementID, placement.X, placement.Y, placement.Width, placement.Height, compactVal, updatedAt, updatedAt,
 				); err != nil {
-					return err
+					return false, err
 				}
+				membershipChanged = true
 				if !invalidatedNotes[placement.NoteID] {
 					invalidatedNotes[placement.NoteID] = true
 					if err := invalidateNoteSearchTx(ctx, tx, placement.NoteID); err != nil {
-						return err
+						return false, err
 					}
 				}
 			}
 		}
 	}
-	return nil
+	return membershipChanged, nil
 }
 
 type livePlacementRow struct {

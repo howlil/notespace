@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import type { DirectionalSpawnDirection } from "./CanvasDirectionalSpawn";
+import type { DirectionalSpawnDirection } from "./model/CanvasDirectionalSpawn";
 
 export type CanvasFlowchartAnchor = {
   id: string;

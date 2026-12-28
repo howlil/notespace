@@ -1,1 +1,5 @@
-export { DockedAIPanelView, type CitationOpenTarget } from "./DockedAIPanelView";
+export {
+  DockedAIPanelView,
+  type AIPendingContext,
+  type CitationOpenTarget,
+} from "./DockedAIPanelView";

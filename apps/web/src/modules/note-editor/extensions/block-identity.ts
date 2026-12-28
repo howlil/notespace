@@ -1,15 +1,32 @@
 import { Extension } from "@tiptap/core";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import {
   generateBlockId,
   isValidNoteBlockId,
   NOTE_HIGHLIGHT_TONES,
+  NOTE_MAX_INDENT,
   NOTE_TEXT_COLOR_TONES,
   normalizeNoteHexColor,
+  normalizeNoteIndent,
+  normalizeNoteLineHeight,
   type NoteHighlightValue,
+  type NoteLineHeight,
   type NoteTextAlign,
   type NoteTextColorValue,
 } from "../../../entities/note";
+
+declare module "@tiptap/core" {
+  interface Commands<ReturnType> {
+    blockIdentity: {
+      setTextAlign: (align: NoteTextAlign) => ReturnType;
+      unsetTextAlign: () => ReturnType;
+      setLineHeight: (lineHeight: NoteLineHeight | null) => ReturnType;
+      increaseBlockIndent: () => ReturnType;
+      decreaseBlockIndent: () => ReturnType;
+    };
+  }
+}
 
 export const ADDRESSABLE_BLOCK_TYPES = [
   "paragraph",
@@ -149,7 +166,7 @@ export const BlockIdentityExtension = Extension.create({
         },
       },
       {
-        types: ["paragraph"],
+        types: ["paragraph", "heading"],
         attributes: {
           textAlign: {
             default: null,
@@ -165,9 +182,98 @@ export const BlockIdentityExtension = Extension.create({
               };
             },
           },
+          lineHeight: {
+            default: null,
+            parseHTML: (element) => normalizeNoteLineHeight(
+              element.getAttribute("data-line-height") || element.style.lineHeight || null,
+            ),
+            renderHTML: (attributes) => {
+              const lh = normalizeNoteLineHeight(attributes.lineHeight);
+              if (!lh) return {};
+              return {
+                "data-line-height": lh,
+                style: `line-height: ${lh};`,
+              };
+            },
+          },
+          indent: {
+            default: null,
+            parseHTML: (element) => {
+              const level = normalizeNoteIndent(element.getAttribute("data-indent"));
+              return level && level > 0 ? level : null;
+            },
+            renderHTML: (attributes) => {
+              const level = normalizeNoteIndent(attributes.indent);
+              if (!level || level <= 0) return {};
+              return {
+                "data-indent": String(level),
+              };
+            },
+          },
         },
       },
     ];
+  },
+
+  addCommands() {
+    const updateBlocksInSelection = (
+      state: EditorState,
+      dispatch: ((tr: Transaction) => void) | undefined,
+      updater: (node: ProseMirrorNode) => Record<string, unknown> | null,
+    ): boolean => {
+      const { from, to } = state.selection;
+      const tr = state.tr;
+      let changed = false;
+      state.doc.nodesBetween(from, to, (node, pos) => {
+        if (node.type.name === "paragraph" || node.type.name === "heading") {
+          const patch = updater(node);
+          if (patch) {
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...patch });
+            changed = true;
+          }
+          return false;
+        }
+        return true;
+      });
+      if (!changed) return false;
+      if (dispatch) dispatch(tr);
+      return true;
+    };
+
+    return {
+      setTextAlign:
+        (align) =>
+        ({ state, dispatch }) =>
+          updateBlocksInSelection(state, dispatch, () => ({
+            textAlign: align === "left" ? null : align,
+          })),
+      unsetTextAlign:
+        () =>
+        ({ state, dispatch }) =>
+          updateBlocksInSelection(state, dispatch, () => ({ textAlign: null })),
+      setLineHeight:
+        (lineHeight) =>
+        ({ state, dispatch }) =>
+          updateBlocksInSelection(state, dispatch, () => ({
+            lineHeight: lineHeight ? normalizeNoteLineHeight(lineHeight) : null,
+          })),
+      increaseBlockIndent:
+        () =>
+        ({ state, dispatch }) =>
+          updateBlocksInSelection(state, dispatch, (node) => {
+            const current = normalizeNoteIndent(node.attrs?.indent) ?? 0;
+            const next = Math.min(NOTE_MAX_INDENT, current + 1);
+            return next !== current ? { indent: next } : null;
+          }),
+      decreaseBlockIndent:
+        () =>
+        ({ state, dispatch }) =>
+          updateBlocksInSelection(state, dispatch, (node) => {
+            const current = normalizeNoteIndent(node.attrs?.indent) ?? 0;
+            const next = Math.max(0, current - 1);
+            return next !== current ? { indent: next > 0 ? next : null } : null;
+          }),
+    };
   },
 
   addProseMirrorPlugins() {

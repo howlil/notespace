@@ -27,28 +27,13 @@
   --color-canvas: var(--canvas);
   --color-success: var(--success);
 
-  --animate-loading-progress: loading-progress 1.6s ease-in-out infinite;
-  --animate-loading-mark: loading-mark 2.8s ease-in-out infinite;
   --animate-loading-logo: loading-logo 2.6s cubic-bezier(.22, 1, .36, 1) infinite;
-  --animate-loading-ring: loading-ring 2.8s ease-out infinite;
-  --animate-loading-drift: loading-drift 3.2s ease-in-out infinite;
   --animate-soft-pulse: soft-pulse 1.4s ease-in-out infinite;
-  --animate-toast-progress: toast-progress var(--toast-duration, 4200ms) linear forwards;
   --animate-float-in: float-in 115ms cubic-bezier(0.22, 1, 0.36, 1) both;
 
   @keyframes float-in {
     from { opacity: 0; transform: translateY(3px) scale(0.985); }
     to { opacity: 1; transform: translateY(0) scale(1); }
-  }
-
-  @keyframes loading-progress {
-    from { transform: translateX(-135%); }
-    to { transform: translateX(330%); }
-  }
-
-  @keyframes loading-mark {
-    0%, 100% { transform: translateY(0) scale(.96); }
-    50% { transform: translateY(-3px) scale(1); }
   }
 
   @keyframes loading-logo {
@@ -58,24 +43,8 @@
     78% { opacity: .94; transform: translateY(-2px) rotate(0deg) scale(.98); }
   }
 
-  @keyframes loading-ring {
-    0% { opacity: 0; transform: scale(.72); }
-    18% { opacity: .48; }
-    72%, 100% { opacity: 0; transform: scale(1.24); }
-  }
-
-  @keyframes loading-drift {
-    0%, 100% { transform: translateY(0); }
-    50% { transform: translateY(-5px); }
-  }
-
   @keyframes soft-pulse {
     50% { opacity: 0.55; }
-  }
-
-  @keyframes toast-progress {
-    from { transform: scaleX(1); }
-    to { transform: scaleX(0); }
   }
 }
 
@@ -97,12 +66,8 @@
   --warning: #8e5c10;
   --danger-foreground: #ffffff;
   --success: #356f4f;
-  --shadow-xs: none;
-  --shadow-card: none;
-  --shadow-card-hover: none;
   --shadow-float: none;
   --shadow-popup: none;
-  --shadow-dialog: none;
 
   --sidebar-width: 248px;
   --z-canvas-selection: 1;
@@ -113,7 +78,6 @@
   --z-sticky: 20;
   --z-shell-backdrop: 30;
   --z-shell-overlay: 40;
-  --z-desktop-chrome: 55;
   --z-canvas-chrome: 60;
   --z-card-popup: 65;
   --z-popover: 70;

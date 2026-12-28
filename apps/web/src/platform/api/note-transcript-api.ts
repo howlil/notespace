@@ -142,6 +142,12 @@ export type NoteSourceTextPage = {
   text: string;
 };
 
+export type NoteSourceTextOutlineItem = {
+  title: string;
+  page: number;
+  level?: number;
+};
+
 export type NoteSourceText = {
   noteId: string;
   assetId: string;
@@ -153,6 +159,11 @@ export type NoteSourceText = {
   current: boolean;
   /** Per-page boundaries were stored alongside flat text. */
   hasPages?: boolean;
+  /** Embedded PDF table-of-contents outline items were stored. */
+  hasOutline?: boolean;
+  /** Semantic vector embedding progress when a local embedder is configured. */
+  embeddingTotalChunks?: number;
+  embeddingReadyChunks?: number;
   updatedAt?: string;
 };
 
@@ -162,7 +173,13 @@ export function getNoteSourceText(noteId: string): Promise<NoteSourceText> {
 
 export function putNoteSourceText(
   noteId: string,
-  input: { assetId: string; pageCount: number; text: string; pages?: NoteSourceTextPage[] },
+  input: {
+    assetId: string;
+    pageCount: number;
+    text: string;
+    pages?: NoteSourceTextPage[];
+    outline?: NoteSourceTextOutlineItem[];
+  },
 ): Promise<NoteSourceText> {
   return request<NoteSourceText>(`/api/notes/${encodeURIComponent(noteId)}/source-text`, {
     method: "PUT",

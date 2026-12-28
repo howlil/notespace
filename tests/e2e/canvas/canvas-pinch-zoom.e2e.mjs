@@ -24,8 +24,15 @@ test("trackpad-style pinch zooms only the Canvas; plain wheel keeps the zoom unc
     await click(role("button", "Code block", { exact: true, scope: role("toolbar", "Canvas tools") }));
     const overlay = "[data-canvas-code-block]";
     await visible(overlay);
-    const initialWidth = (await box(overlay)).width;
-    const zoomIs = (ratio) => waitFor(async () => Math.abs((await box(overlay)).width / initialWidth - ratio) < 0.01,
+    const visualBox = async (target) => {
+      await visible(target);
+      return evaluate(target, (el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { x, y, width, height };
+      });
+    };
+    const initialWidth = (await visualBox(overlay)).width;
+    const zoomIs = (ratio) => waitFor(async () => Math.abs((await visualBox(overlay)).width / initialWidth - ratio) < 0.01,
       `Canvas renders the code block at ${Math.round(ratio * 100)}%`);
     const wheel = (target, deltaY, ctrlKey) => evaluate(target, (element, args) => {
       const rect = element.getBoundingClientRect();

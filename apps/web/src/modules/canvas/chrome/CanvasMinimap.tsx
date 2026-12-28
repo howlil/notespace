@@ -1,7 +1,7 @@
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
-import { useCallback, useMemo, useRef, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, type PointerEvent } from "react";
 import { readCanvasNoteReference } from "../../../entities/note";
 import { computeNativeMindmapLayout, type NativeMindmap } from "../../mindmap";
 import { computeSceneBounds } from "./canvas-viewport-prefs";
@@ -18,7 +18,15 @@ type MinimapWorld = {
   offsetY: number;
 };
 
-export function CanvasMinimap({
+type MinimapItem = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind: "note" | "frame" | "mindmap" | "shape";
+};
+
+export const CanvasMinimap = memo(function CanvasMinimap({
   open,
   api,
   elements,
@@ -35,13 +43,9 @@ export function CanvasMinimap({
   surfaceSize: { width: number; height: number };
   narrowCanvas?: boolean;
 }) {
-  const svgRef = useRef<SVGSVGElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef(false);
-
-  const liveElements = useMemo(
-    () => elements.filter((el) => !el.isDeleted),
-    [elements],
-  );
 
   const mindmapRects = useMemo(
     () =>
@@ -58,6 +62,31 @@ export function CanvasMinimap({
     [mindmaps],
   );
 
+  const minimapItems = useMemo<MinimapItem[]>(() => {
+    const items: MinimapItem[] = [];
+    for (const el of elements) {
+      if (el.isDeleted) continue;
+      const isNote = Boolean(readCanvasNoteReference(el));
+      const isFrame = el.type === "frame" || el.type === "magicframe";
+      items.push({
+        x: Math.min(el.x, el.x + el.width),
+        y: Math.min(el.y, el.y + el.height),
+        width: Math.abs(el.width),
+        height: Math.abs(el.height),
+        kind: isNote ? "note" : isFrame ? "frame" : "shape",
+      });
+    }
+    for (const mm of mindmapRects) {
+      items.push({ x: mm.x, y: mm.y, width: mm.width, height: mm.height, kind: "mindmap" });
+    }
+    return items;
+  }, [elements, mindmapRects]);
+
+  const sceneBounds = useMemo(
+    () => computeSceneBounds(elements, mindmapRects),
+    [elements, mindmapRects],
+  );
+
   const viewRect = useMemo(() => {
     const zoom = viewport.zoom > 0 ? viewport.zoom : 1;
     const width = surfaceSize.width > 0 ? surfaceSize.width / zoom : 800;
@@ -71,7 +100,6 @@ export function CanvasMinimap({
   }, [surfaceSize.height, surfaceSize.width, viewport.scrollX, viewport.scrollY, viewport.zoom]);
 
   const world = useMemo<MinimapWorld>(() => {
-    const sceneBounds = computeSceneBounds(liveElements, mindmapRects);
     const minX = sceneBounds ? Math.min(sceneBounds.minX, viewRect.x) : viewRect.x;
     const minY = sceneBounds ? Math.min(sceneBounds.minY, viewRect.y) : viewRect.y;
     const maxX = sceneBounds
@@ -90,12 +118,64 @@ export function CanvasMinimap({
     const offsetY = MINIMAP_PADDING + (innerHeight - worldHeight * scale) / 2;
 
     return { minX, minY, scale, offsetX, offsetY };
-  }, [liveElements, mindmapRects, viewRect]);
+  }, [sceneBounds, viewRect]);
+
+  useEffect(() => {
+    if (!open) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const pixelW = Math.round(MINIMAP_WIDTH * dpr);
+    const pixelH = Math.round(MINIMAP_HEIGHT * dpr);
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, MINIMAP_WIDTH, MINIMAP_HEIGHT);
+
+    const styles = typeof window !== "undefined" ? getComputedStyle(canvas) : null;
+    const accent = styles?.getPropertyValue("--accent").trim() || "#6366f1";
+    const muted = styles?.getPropertyValue("--muted").trim() || "#9ca3af";
+    const tint = styles?.getPropertyValue("--tint").trim() || "#e5e7eb";
+
+    for (const item of minimapItems) {
+      const x = world.offsetX + (item.x - world.minX) * world.scale;
+      const y = world.offsetY + (item.y - world.minY) * world.scale;
+      const minW = item.kind === "mindmap" ? 4 : 2;
+      const minH = item.kind === "mindmap" ? 3 : 2;
+      const w = Math.max(minW, item.width * world.scale);
+      const h = Math.max(minH, item.height * world.scale);
+
+      if (item.kind === "frame") {
+        ctx.globalAlpha = 0.8;
+        ctx.fillStyle = tint;
+        ctx.fillRect(x, y, w, h);
+      } else if (item.kind === "note" || item.kind === "mindmap") {
+        ctx.globalAlpha = item.kind === "note" ? 0.25 : 0.2;
+        ctx.fillStyle = accent;
+        ctx.fillRect(x, y, w, h);
+        ctx.globalAlpha = 0.65;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 0.75;
+        ctx.strokeRect(x, y, w, h);
+      } else {
+        ctx.globalAlpha = 0.35;
+        ctx.fillStyle = muted;
+        ctx.fillRect(x, y, w, h);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }, [minimapItems, open, world]);
 
   const panToClientPoint = useCallback(
     (clientX: number, clientY: number) => {
-      if (!api || !svgRef.current) return;
-      const rect = svgRef.current.getBoundingClientRect();
+      if (!api || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
       const localX = clientX - rect.left;
@@ -120,7 +200,7 @@ export function CanvasMinimap({
   );
 
   const handlePointerDown = useCallback(
-    (event: PointerEvent<SVGSVGElement>) => {
+    (event: PointerEvent<HTMLDivElement>) => {
       event.stopPropagation();
       event.preventDefault();
       draggingRef.current = true;
@@ -131,7 +211,7 @@ export function CanvasMinimap({
   );
 
   const handlePointerMove = useCallback(
-    (event: PointerEvent<SVGSVGElement>) => {
+    (event: PointerEvent<HTMLDivElement>) => {
       if (!draggingRef.current) return;
       event.stopPropagation();
       panToClientPoint(event.clientX, event.clientY);
@@ -139,7 +219,7 @@ export function CanvasMinimap({
     [panToClientPoint],
   );
 
-  const handlePointerEnd = useCallback((event: PointerEvent<SVGSVGElement>) => {
+  const handlePointerEnd = useCallback((event: PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -149,6 +229,11 @@ export function CanvasMinimap({
 
   if (!open) return null;
 
+  const vpLeft = world.offsetX + (viewRect.x - world.minX) * world.scale;
+  const vpTop = world.offsetY + (viewRect.y - world.minY) * world.scale;
+  const vpWidth = Math.max(4, viewRect.width * world.scale);
+  const vpHeight = Math.max(4, viewRect.height * world.scale);
+
   return (
     <div
       className={
@@ -157,74 +242,32 @@ export function CanvasMinimap({
       }
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <svg
-        ref={svgRef}
-        width={MINIMAP_WIDTH}
-        height={MINIMAP_HEIGHT}
-        viewBox={`0 0 ${MINIMAP_WIDTH} ${MINIMAP_HEIGHT}`}
+      <div
+        ref={containerRef}
         role="img"
         aria-label="Canvas minimap"
-        className="h-[116px] w-[180px] cursor-crosshair select-none rounded-lg border border-line bg-surface [box-shadow:var(--shadow-float)]"
+        className="relative h-[116px] w-[180px] cursor-crosshair select-none overflow-hidden rounded-lg border border-line bg-surface [box-shadow:var(--shadow-float)]"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
       >
-        {liveElements.map((el) => {
-          const x = world.offsetX + (Math.min(el.x, el.x + el.width) - world.minX) * world.scale;
-          const y = world.offsetY + (Math.min(el.y, el.y + el.height) - world.minY) * world.scale;
-          const width = Math.max(2, Math.abs(el.width) * world.scale);
-          const height = Math.max(2, Math.abs(el.height) * world.scale);
-
-          const isNote = Boolean(readCanvasNoteReference(el));
-          const isFrame = el.type === "frame" || el.type === "magicframe";
-          const className = isNote
-            ? "fill-accent/25 stroke-accent/60"
-            : isFrame
-              ? "fill-tint/80"
-              : "fill-muted/35";
-
-          return (
-            <rect
-              key={el.id}
-              x={x}
-              y={y}
-              width={width}
-              height={height}
-              rx={1.5}
-              strokeWidth={isNote ? 0.75 : 0}
-              className={className}
-            />
-          );
-        })}
-        {mindmapRects.map((mm) => {
-          const x = world.offsetX + (mm.x - world.minX) * world.scale;
-          const y = world.offsetY + (mm.y - world.minY) * world.scale;
-          const width = Math.max(4, mm.width * world.scale);
-          const height = Math.max(3, mm.height * world.scale);
-          return (
-            <rect
-              key={`mindmap:${mm.id}`}
-              x={x}
-              y={y}
-              width={width}
-              height={height}
-              rx={2}
-              strokeWidth={0.75}
-              className="fill-accent/20 stroke-accent/70"
-            />
-          );
-        })}
-        <rect
-          x={world.offsetX + (viewRect.x - world.minX) * world.scale}
-          y={world.offsetY + (viewRect.y - world.minY) * world.scale}
-          width={Math.max(4, viewRect.width * world.scale)}
-          height={Math.max(4, viewRect.height * world.scale)}
-          rx={2}
-          strokeWidth={1.25}
-          className="fill-accent/10 stroke-accent"
+        <canvas
+          ref={canvasRef}
+          className="pointer-events-none block h-[116px] w-[180px]"
         />
-      </svg>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute rounded-sm border border-accent bg-accent/10"
+          style={{
+            left: 0,
+            top: 0,
+            width: vpWidth,
+            height: vpHeight,
+            transform: `translate3d(${vpLeft}px, ${vpTop}px, 0)`,
+          }}
+        />
+      </div>
     </div>
   );
-}
+});

@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { notifyEntityEvent } from "../../../../platform/api/library-invalidation";
 import { getNote, type Note } from "../../../../platform/api/note-api";
@@ -20,6 +20,7 @@ import {
   type NoteHighlightTone,
 } from "../../../../entities/note";
 import {
+  createOptimisticHighlightId,
   emitHighlightSyncEvent,
   ensureNoteDocument,
   extractAnnotationFromHighlightSummary,
@@ -27,7 +28,8 @@ import {
   findBlockById,
   getSharedNoteStore,
   hydrateHighlightTones,
-  MarkdownNoteEditor,
+  isOptimisticHighlightId,
+  BlockNoteEditor,
   markdownToNoteDocument,
   NoteConflictBanner,
   noteDocumentToMarkdown,
@@ -49,6 +51,7 @@ import {
   noteCardDetail,
   noteCardFrame,
   noteCardLabelFontSize,
+  noteCardWorldFrame,
   type NoteCardDetail,
 } from "./model/note-card-layout";
 
@@ -112,31 +115,13 @@ export function NoteCardStatus({
   entry,
   onRetry,
   onRemoveMissing,
-  onRestore,
 }: {
   entry: Exclude<CanvasNoteEntry, { status: "ready" }>;
   onRetry: () => void;
   onRemoveMissing?: () => void;
-  onRestore?: () => void;
 }) {
   if (entry.status === "trashed") {
-    return (
-      <div className="flex flex-col items-start gap-1.5 px-3.5 py-2.5 text-nav leading-5 text-muted" role="status">
-        <span>This Note is in Trash.</span>
-        <div className="flex flex-wrap gap-1.5">
-          {onRestore && (
-            <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-accent hover:bg-tint" onClick={onRestore}>
-              Restore
-            </button>
-          )}
-          {onRemoveMissing && (
-            <button type="button" className="pointer-events-auto rounded-md border border-line px-2 py-0.5 text-sm text-danger hover:bg-tint" onClick={onRemoveMissing}>
-              Remove from canvas
-            </button>
-          )}
-        </div>
-      </div>
-    );
+    return null;
   }
   if (entry.status === "loading") {
     return (
@@ -191,16 +176,44 @@ function NoteLabel({ document, zoom, lines }: { document: NoteDocument; zoom: nu
   return <p className={"m-0 px-3.5 py-2.5 font-semibold leading-tight text-ink " + clampClass} style={{ fontSize: noteCardLabelFontSize(zoom, lines === 1) }} data-note-label="">{label}</p>;
 }
 
+function NoteSummaryPreview({ document, isPdf }: { document: NoteDocument; isPdf: boolean }) {
+  const title = noteFirstLine(document) || (isPdf ? "PDF Document" : "Untitled");
+  const plain = notePlainText(document).trim();
+  const excerpt = plain.startsWith(title)
+    ? plain.slice(title.length).trim()
+    : plain;
+  const trimmedExcerpt = excerpt.length > 220 ? `${excerpt.slice(0, 219).trimEnd()}…` : excerpt;
+  return (
+    <div className="flex flex-col gap-1.5 overflow-hidden px-3.5 py-2.5" data-note-summary="">
+      <p className="m-0 line-clamp-2 text-sm font-semibold leading-snug text-ink">{title}</p>
+      {isPdf ? (
+        <span className="inline-flex w-fit items-center rounded border border-line bg-tint/70 px-1.5 py-0.5 text-2xs font-medium text-muted">
+          PDF · zoom in or click to view
+        </span>
+      ) : trimmedExcerpt ? (
+        <p className="m-0 line-clamp-5 text-xs leading-relaxed text-muted">{trimmedExcerpt}</p>
+      ) : null}
+    </div>
+  );
+}
+
 export type CanvasNoteCardProps = {
   element: OrderedExcalidrawElement;
   reference: CanvasNoteReference;
   entry: CanvasNoteEntry;
   saveState: NoteSaveState | undefined;
   workspaceId: string;
-  viewport: CanvasViewport;
+  viewport?: CanvasViewport;
+  /** When true, card is mounted inside a `worldLayerTransform` GPU container and positioned in scene units. */
+  worldPositioned?: boolean;
+  /** Zoom level used for LOD/label sizing (can be stabilized to 1 while unfolded and above LOD threshold). */
+  zoom?: number;
+  /** True when many cards are visible in the viewport simultaneously to trigger lightweight summary LOD. */
+  dense?: boolean;
   selected: boolean;
   editing: boolean;
   dropTarget?: boolean;
+  dropIndicatorTop?: number | null;
   fullFoldedTitle?: boolean;
   activationPoint?: NoteActivationPoint | null;
   highlightBlockId?: string | null;
@@ -208,7 +221,6 @@ export type CanvasNoteCardProps = {
   onDocumentChange: (noteId: string, document: NoteDocument) => void;
   readDocument: (noteId: string) => NoteDocument | undefined;
   onRetry: (noteId: string) => void;
-  onRestore?: (noteId: string) => void;
   onRemoveMissing?: (elementId: string) => void;
   onAutoResize: (elementId: string, height: number) => void;
   onMoveNote?: (elementId: string, x: number, y: number, commit: boolean) => void;
@@ -216,7 +228,7 @@ export type CanvasNoteCardProps = {
   onError: (message: string) => void;
 };
 
-function NoteCardBody({
+const NoteCardBody = memo(function NoteCardBody({
   elementId,
   entry,
   editable,
@@ -234,7 +246,6 @@ function NoteCardBody({
   onNotifySuccess,
   onRetry,
   onRemoveMissing,
-  onRestore,
   renderEditor,
 }: {
   elementId: string;
@@ -254,7 +265,6 @@ function NoteCardBody({
   onNotifySuccess?: (message: string) => void;
   onRetry: () => void;
   onRemoveMissing?: () => void;
-  onRestore?: () => void;
   renderEditor: (note: Note) => ReactNode;
 }) {
   const readScrollRef = useRef<HTMLDivElement>(null);
@@ -302,7 +312,7 @@ function NoteCardBody({
       onNotifySuccess?.("Block link copied.");
     }).catch(() => undefined);
   }, [noteId, readyDocument, onNotifySuccess]);
-  const readAutoFitActive = !editable && !folded && detail !== "label" && entry.status === "ready" && !pdfSourceMedia;
+  const readAutoFitActive = !editable && !folded && detail === "content" && entry.status === "ready" && !pdfSourceMedia;
 
   useEffect(() => {
     if (!readAutoFitActive || typeof ResizeObserver === "undefined") return;
@@ -310,7 +320,7 @@ function NoteCardBody({
       ?? readScrollRef.current?.querySelector<HTMLElement>(".notespace-note-content");
     if (!contentNode) return;
     const reportSize = () => {
-      onAutoResize(elementId, Math.max(NOTE_CARD_MIN_HEIGHT, Math.ceil(contentNode.scrollHeight + 24)));
+      onAutoResize(elementId, Math.max(NOTE_CARD_MIN_HEIGHT, Math.ceil(contentNode.scrollHeight + 6)));
     };
     reportSize();
     const observer = new ResizeObserver(reportSize);
@@ -318,10 +328,11 @@ function NoteCardBody({
     return () => observer.disconnect();
   }, [readAutoFitActive, elementId, onAutoResize, readyDocument]);
 
-  if (entry.status !== "ready") return <NoteCardStatus entry={entry} onRetry={onRetry} onRemoveMissing={onRemoveMissing} onRestore={onRestore} />;
+  if (entry.status !== "ready") return <NoteCardStatus entry={entry} onRetry={onRetry} onRemoveMissing={onRemoveMissing} />;
   if (editable) return renderEditor(entry.note);
   if (folded) return <NoteLabel document={entry.note.document} zoom={zoom} lines={fullFoldedTitle ? "full" : 1} />;
   if (detail === "label") return <NoteLabel document={entry.note.document} zoom={zoom} lines={2} />;
+  if (detail === "summary") return <NoteSummaryPreview document={entry.note.document} isPdf={Boolean(pdfSourceMedia)} />;
   if (pdfSourceMedia) {
     const baseSrc = pdfSourceMedia.src.split("#")[0] ?? pdfSourceMedia.src;
     const initialPage = pdfPage ?? (pdfSourceMedia.page ?? 1);
@@ -345,7 +356,7 @@ function NoteCardBody({
     <div
       ref={readScrollRef}
       data-note-scroll=""
-      className="no-scrollbar overflow-y-auto overscroll-contain"
+      className={bodyMaxHeight ? "no-scrollbar overflow-y-auto overscroll-contain" : "overflow-visible"}
       style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
     >
       <div data-note-card-content="" data-highlight-card-body={highlightView ? "" : undefined}>
@@ -359,7 +370,7 @@ function NoteCardBody({
       </div>
     </div>
   );
-}
+});
 
 function CanvasInlinePdfReader({
   note,
@@ -574,11 +585,246 @@ function CanvasInlinePdfReader({
     window.addEventListener("pointercancel", onCancel, true);
   }, [surfaceActions]);
 
-  const reportPdfError = (error: unknown, fallback: string) => {
+  const reportPdfError = useCallback((error: unknown, fallback: string) => {
     const message = error instanceof Error && error.message ? error.message : fallback;
     setActionError(message);
     onError(message);
-  };
+  }, [onError]);
+
+  const handleCreateTextHighlight = useCallback(async (input: {
+    page: number;
+    quote: string;
+    rects: Array<{ x: number; y: number; width: number; height: number }>;
+    color: NoteHighlightTone;
+    annotation?: string;
+    placeOnCanvas?: boolean;
+    sourceAssetId?: string;
+    quotePrefix?: string;
+    quoteSuffix?: string;
+  }) => {
+    setActionError(null);
+    const optimisticId = createOptimisticHighlightId();
+    const trimmedAnnotation = input.annotation?.trim() || "";
+    const optimisticHighlight: ApiNoteHighlight = {
+      id: optimisticId,
+      sourceNoteId: note.id,
+      highlightNoteId: "",
+      kind: "text",
+      color: input.color,
+      page: input.page,
+      rects: input.rects,
+      timestampSeconds: 0,
+      quote: input.quote,
+      cropAssetSrc: "",
+      sourceAssetId: input.sourceAssetId,
+      quotePrefix: input.quotePrefix,
+      quoteSuffix: input.quoteSuffix,
+      label: input.quote,
+      excerpt: [input.quote.trim(), trimmedAnnotation].filter(Boolean).join("\n\n"),
+      createdAt: new Date().toISOString(),
+    };
+    setHighlights((prev) => [...prev, optimisticHighlight]);
+    try {
+      const created = await createNoteHighlight(note.id, {
+        kind: "text",
+        page: input.page,
+        quote: input.quote,
+        rects: input.rects,
+        color: input.color,
+        annotation: input.annotation,
+        sourceAssetId: input.sourceAssetId,
+        quotePrefix: input.quotePrefix,
+        quoteSuffix: input.quoteSuffix,
+      });
+      store.seed(created.note);
+      lastOwnCreatedAtRef.current = Date.now();
+      if (input.placeOnCanvas) {
+        surfaceActions.placeNoteOnCanvas?.(created.note.id);
+      }
+      setHighlights((prev) => {
+        const replaced = prev.map((h) => (h.id === optimisticId ? created.highlight : h));
+        return replaced.some((h) => h.id === created.highlight.id)
+          ? replaced
+          : [...replaced.filter((h) => h.id !== optimisticId), created.highlight];
+      });
+      emitHighlightSyncEvent({
+        type: "created",
+        sourceNoteId: note.id,
+        highlightId: created.highlight.id,
+        highlightNoteId: created.note.id,
+        color: created.highlight.color,
+        annotation: trimmedAnnotation || undefined,
+        page: created.highlight.page > 0 ? created.highlight.page : undefined,
+        origin: syncOrigin,
+      });
+    } catch (error) {
+      setHighlights((prev) => prev.filter((h) => h.id !== optimisticId));
+      reportPdfError(error, "Could not save text highlight.");
+      throw error;
+    }
+  }, [note.id, reportPdfError, store, surfaceActions, syncOrigin]);
+
+  const handleCreateAreaHighlight = useCallback(async (input: {
+    page: number;
+    rect: { x: number; y: number; width: number; height: number };
+    cropBlob: Blob;
+    color: NoteHighlightTone;
+    annotation?: string;
+    placeOnCanvas?: boolean;
+    sourceAssetId?: string;
+  }) => {
+    setActionError(null);
+    const optimisticId = createOptimisticHighlightId();
+    const trimmedAnnotation = input.annotation?.trim() || "";
+    const optimisticHighlight: ApiNoteHighlight = {
+      id: optimisticId,
+      sourceNoteId: note.id,
+      highlightNoteId: "",
+      kind: "area",
+      color: input.color,
+      page: input.page,
+      rects: [input.rect],
+      timestampSeconds: 0,
+      quote: "",
+      cropAssetSrc: "",
+      sourceAssetId: input.sourceAssetId,
+      label: "Area highlight",
+      excerpt: ["Area highlight", trimmedAnnotation].filter(Boolean).join("\n\n"),
+      createdAt: new Date().toISOString(),
+    };
+    setHighlights((prev) => [...prev, optimisticHighlight]);
+    try {
+      const cropFile = new File([input.cropBlob], `area-p${input.page}.png`, { type: "image/png" });
+      const uploaded = await uploadNoteMediaAsset(note.id, cropFile);
+      const created = await createNoteHighlight(note.id, {
+        kind: "area",
+        page: input.page,
+        rects: [input.rect],
+        color: input.color,
+        cropAssetSrc: uploaded.src,
+        annotation: input.annotation,
+        sourceAssetId: input.sourceAssetId,
+      });
+      store.seed(created.note);
+      lastOwnCreatedAtRef.current = Date.now();
+      if (input.placeOnCanvas) {
+        surfaceActions.placeNoteOnCanvas?.(created.note.id);
+      }
+      setHighlights((prev) => {
+        const replaced = prev.map((h) => (h.id === optimisticId ? created.highlight : h));
+        return replaced.some((h) => h.id === created.highlight.id)
+          ? replaced
+          : [...replaced.filter((h) => h.id !== optimisticId), created.highlight];
+      });
+      emitHighlightSyncEvent({
+        type: "created",
+        sourceNoteId: note.id,
+        highlightId: created.highlight.id,
+        highlightNoteId: created.note.id,
+        color: created.highlight.color,
+        annotation: trimmedAnnotation || undefined,
+        page: created.highlight.page > 0 ? created.highlight.page : undefined,
+        origin: syncOrigin,
+      });
+    } catch (error) {
+      setHighlights((prev) => prev.filter((h) => h.id !== optimisticId));
+      reportPdfError(error, "Could not save area highlight.");
+      throw error;
+    }
+  }, [note.id, reportPdfError, store, surfaceActions, syncOrigin]);
+
+  const handleUpdateHighlightColor = useCallback(async (highlightId: string, color: NoteHighlightTone) => {
+    if (isOptimisticHighlightId(highlightId)) return;
+    setActionError(null);
+    const previous = highlightsRef.current;
+    const matched = previous.find((h) => h.id === highlightId);
+    setHighlights((prev) => prev.map((h) => (h.id === highlightId ? { ...h, color } : h)));
+    try {
+      const updated = await updateNoteHighlight(note.id, highlightId, { color });
+      setHighlights((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
+      emitHighlightSyncEvent({
+        type: "updated",
+        sourceNoteId: note.id,
+        highlightId: updated.id,
+        highlightNoteId: updated.highlightNoteId ?? matched?.highlightNoteId,
+        color: updated.color,
+        page: updated.page > 0 ? updated.page : undefined,
+        origin: syncOrigin,
+      });
+    } catch (error) {
+      setHighlights(previous);
+      reportPdfError(error, "Could not update highlight color.");
+      throw error;
+    }
+  }, [note.id, reportPdfError, syncOrigin]);
+
+  const handleUpdateHighlightAnnotation = useCallback(async (highlightId: string, annotation: string) => {
+    if (isOptimisticHighlightId(highlightId)) return;
+    setActionError(null);
+    const previous = highlightsRef.current;
+    const matched = previous.find((h) => h.id === highlightId);
+    const highlightNoteId = matched?.highlightNoteId;
+    if (!highlightNoteId) return;
+    const normalizedAnnotation = annotation.trim();
+    setHighlights((prev) => prev.map((h) => (
+      h.id === highlightId ? { ...h, excerpt: applyAnnotationToHighlightExcerpt(h, normalizedAnnotation) } : h
+    )));
+    try {
+      const cachedDoc = store.readDocument(highlightNoteId);
+      let currentText = cachedDoc ? noteDocumentToMarkdown(cachedDoc) : undefined;
+      if (currentText === undefined) {
+        const loaded = await getNote(highlightNoteId);
+        store.seed(loaded);
+        if (loaded.deletedAt) {
+          throw new Error("Cannot edit a trashed highlight card.");
+        }
+        currentText = noteDocumentToMarkdown(loaded.document);
+      }
+      const nextText = updateHighlightNoteAnnotation(currentText, normalizedAnnotation);
+      store.queue(highlightNoteId, markdownToNoteDocument(nextText));
+      await store.flush(highlightNoteId);
+      emitHighlightSyncEvent({
+        type: "annotation-updated",
+        sourceNoteId: note.id,
+        highlightId,
+        highlightNoteId,
+        annotation: normalizedAnnotation,
+        page: matched?.page && matched.page > 0 ? matched.page : undefined,
+        origin: syncOrigin,
+      });
+    } catch (error) {
+      setHighlights(previous);
+      reportPdfError(error, "Could not update highlight note.");
+      throw error;
+    }
+  }, [note.id, reportPdfError, store, syncOrigin]);
+
+  const handleDeleteHighlight = useCallback(async (highlightId: string) => {
+    if (isOptimisticHighlightId(highlightId)) return;
+    setActionError(null);
+    const previous = highlightsRef.current;
+    const matched = previous.find((h) => h.id === highlightId);
+    const highlightNoteId = matched?.highlightNoteId;
+    setHighlights((prev) => prev.filter((h) => h.id !== highlightId));
+    try {
+      await deleteNoteHighlight(note.id, highlightId);
+      if (highlightNoteId) {
+        notifyEntityEvent({ kind: "card-deleted", noteId: highlightNoteId });
+      }
+      emitHighlightSyncEvent({
+        type: "deleted",
+        sourceNoteId: note.id,
+        highlightId,
+        highlightNoteId,
+        page: matched?.page && matched.page > 0 ? matched.page : undefined,
+        origin: syncOrigin,
+      });
+    } catch (error) {
+      setHighlights(previous);
+      reportPdfError(error, "Could not delete highlight.");
+      throw error;
+    }
+  }, [note.id, reportPdfError, syncOrigin]);
 
   if (!baseSrc) {
     return (
@@ -655,161 +901,11 @@ function CanvasInlinePdfReader({
         onOpenHighlightCard={surfaceActions.openInSideCards
           ? (highlightNoteId) => surfaceActions.openInSideCards?.(highlightNoteId)
           : undefined}
-        onCreateTextHighlight={async (input) => {
-          setActionError(null);
-          try {
-            const created = await createNoteHighlight(note.id, {
-              kind: "text",
-              page: input.page,
-              quote: input.quote,
-              rects: input.rects,
-              color: input.color,
-              annotation: input.annotation,
-              sourceAssetId: input.sourceAssetId,
-              quotePrefix: input.quotePrefix,
-              quoteSuffix: input.quoteSuffix,
-            });
-            store.seed(created.note);
-            lastOwnCreatedAtRef.current = Date.now();
-            if (input.placeOnCanvas) {
-              surfaceActions.placeNoteOnCanvas?.(created.note.id);
-            }
-            setHighlights((prev) => (prev.some((h) => h.id === created.highlight.id) ? prev : [...prev, created.highlight]));
-            emitHighlightSyncEvent({
-              type: "created",
-              sourceNoteId: note.id,
-              highlightId: created.highlight.id,
-              highlightNoteId: created.note.id,
-              color: created.highlight.color,
-              annotation: input.annotation?.trim() || undefined,
-              page: created.highlight.page > 0 ? created.highlight.page : undefined,
-              origin: syncOrigin,
-            });
-          } catch (error) {
-            reportPdfError(error, "Could not save text highlight.");
-            throw error;
-          }
-        }}
-        onCreateAreaHighlight={async (input) => {
-          setActionError(null);
-          try {
-            const cropFile = new File([input.cropBlob], `area-p${input.page}.png`, { type: "image/png" });
-            const uploaded = await uploadNoteMediaAsset(note.id, cropFile);
-            const created = await createNoteHighlight(note.id, {
-              kind: "area",
-              page: input.page,
-              rects: [input.rect],
-              color: input.color,
-              cropAssetSrc: uploaded.src,
-              annotation: input.annotation,
-              sourceAssetId: input.sourceAssetId,
-            });
-            store.seed(created.note);
-            lastOwnCreatedAtRef.current = Date.now();
-            if (input.placeOnCanvas) {
-              surfaceActions.placeNoteOnCanvas?.(created.note.id);
-            }
-            setHighlights((prev) => (prev.some((h) => h.id === created.highlight.id) ? prev : [...prev, created.highlight]));
-            emitHighlightSyncEvent({
-              type: "created",
-              sourceNoteId: note.id,
-              highlightId: created.highlight.id,
-              highlightNoteId: created.note.id,
-              color: created.highlight.color,
-              annotation: input.annotation?.trim() || undefined,
-              page: created.highlight.page > 0 ? created.highlight.page : undefined,
-              origin: syncOrigin,
-            });
-          } catch (error) {
-            reportPdfError(error, "Could not save area highlight.");
-            throw error;
-          }
-        }}
-        onUpdateHighlightColor={async (highlightId, color) => {
-          setActionError(null);
-          const previous = highlightsRef.current;
-          const matched = previous.find((h) => h.id === highlightId);
-          setHighlights((prev) => prev.map((h) => (h.id === highlightId ? { ...h, color } : h)));
-          try {
-            const updated = await updateNoteHighlight(note.id, highlightId, { color });
-            setHighlights((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
-            emitHighlightSyncEvent({
-              type: "updated",
-              sourceNoteId: note.id,
-              highlightId: updated.id,
-              highlightNoteId: updated.highlightNoteId ?? matched?.highlightNoteId,
-              color: updated.color,
-              page: updated.page > 0 ? updated.page : undefined,
-              origin: syncOrigin,
-            });
-          } catch (error) {
-            setHighlights(previous);
-            reportPdfError(error, "Could not update highlight color.");
-            throw error;
-          }
-        }}
-        onUpdateHighlightAnnotation={async (highlightId, annotation) => {
-          setActionError(null);
-          const previous = highlightsRef.current;
-          const matched = previous.find((h) => h.id === highlightId);
-          const highlightNoteId = matched?.highlightNoteId;
-          if (!highlightNoteId) return;
-          const normalizedAnnotation = annotation.trim();
-          setHighlights((prev) => prev.map((h) => (
-            h.id === highlightId ? { ...h, excerpt: applyAnnotationToHighlightExcerpt(h, normalizedAnnotation) } : h
-          )));
-          try {
-            const cachedDoc = store.readDocument(highlightNoteId);
-            let currentText = cachedDoc ? noteDocumentToMarkdown(cachedDoc) : undefined;
-            if (currentText === undefined) {
-              const loaded = await getNote(highlightNoteId);
-              store.seed(loaded);
-              if (loaded.deletedAt) {
-                throw new Error("Cannot edit a trashed highlight card.");
-              }
-              currentText = noteDocumentToMarkdown(loaded.document);
-            }
-            const nextText = updateHighlightNoteAnnotation(currentText, normalizedAnnotation);
-            store.queue(highlightNoteId, markdownToNoteDocument(nextText));
-            await store.flush(highlightNoteId);
-            emitHighlightSyncEvent({
-              type: "annotation-updated",
-              sourceNoteId: note.id,
-              highlightId,
-              highlightNoteId,
-              annotation: normalizedAnnotation,
-              page: matched?.page && matched.page > 0 ? matched.page : undefined,
-              origin: syncOrigin,
-            });
-          } catch (error) {
-            setHighlights(previous);
-            reportPdfError(error, "Could not update highlight note.");
-            throw error;
-          }
-        }}
-        onDeleteHighlight={async (highlightId) => {
-          setActionError(null);
-          const matched = highlightsRef.current.find((h) => h.id === highlightId);
-          const highlightNoteId = matched?.highlightNoteId;
-          try {
-            await deleteNoteHighlight(note.id, highlightId);
-            if (highlightNoteId) {
-              notifyEntityEvent({ kind: "card-deleted", noteId: highlightNoteId });
-            }
-            setHighlights((prev) => prev.filter((h) => h.id !== highlightId));
-            emitHighlightSyncEvent({
-              type: "deleted",
-              sourceNoteId: note.id,
-              highlightId,
-              highlightNoteId,
-              page: matched?.page && matched.page > 0 ? matched.page : undefined,
-              origin: syncOrigin,
-            });
-          } catch (error) {
-            reportPdfError(error, "Could not delete highlight.");
-            throw error;
-          }
-        }}
+        onCreateTextHighlight={handleCreateTextHighlight}
+        onCreateAreaHighlight={handleCreateAreaHighlight}
+        onUpdateHighlightColor={handleUpdateHighlightColor}
+        onUpdateHighlightAnnotation={handleUpdateHighlightAnnotation}
+        onDeleteHighlight={handleDeleteHighlight}
       />
       {dragGhost && typeof document !== "undefined" && createPortal(
         <div
@@ -827,16 +923,20 @@ function CanvasInlinePdfReader({
   );
 }
 
-export function CanvasNoteCard({
+export const CanvasNoteCard = memo(function CanvasNoteCard({
   element,
   reference,
   entry,
   saveState,
   workspaceId,
   viewport,
+  worldPositioned = false,
+  zoom,
+  dense = false,
   selected,
   editing,
   dropTarget = false,
+  dropIndicatorTop = null,
   fullFoldedTitle = false,
   activationPoint,
   highlightBlockId,
@@ -844,13 +944,12 @@ export function CanvasNoteCard({
   onDocumentChange,
   readDocument,
   onRetry,
-  onRestore,
   onRemoveMissing,
   onAutoResize,
   onNotifySuccess,
   onError,
 }: CanvasNoteCardProps) {
-  const isHighlightCard = (entry.status === "ready" || entry.status === "trashed")
+  const isHighlightCard = entry.status === "ready"
     && entry.note.kind === "highlight";
   const highlightNoteId = isHighlightCard ? entry.note.id : null;
   const [highlightTone, setHighlightTone] = useState<NoteHighlightTone | undefined>(() => (
@@ -880,22 +979,108 @@ export function CanvasNoteCard({
     );
   }, [highlightNoteId]);
 
+  const effectiveZoom = zoom ?? viewport?.zoom ?? 1;
   const folded = reference.compact === true;
   const editable = editing && entry.status === "ready";
-  const detail = noteCardDetail(viewport.zoom, editable);
+  const detail = noteCardDetail(effectiveZoom, editable, { dense, selected });
   const zoomCollapsed = detail === "label" && !editable;
   const collapsed = (folded || zoomCollapsed) && !editable;
-  const frame = noteCardFrame(element, viewport, collapsed);
+  const frame = worldPositioned
+    ? noteCardWorldFrame(element, collapsed)
+    : noteCardFrame(element, viewport ?? { zoom: effectiveZoom, scrollX: 0, scrollY: 0 }, collapsed);
+  const isPdfSourceCard = entry.status === "ready"
+    && entry.note.kind === "source"
+    && extractPrimaryMediaFromDoc(ensureNoteDocument(entry.note.document))?.mediaType === "pdf";
   const bodyMaxHeight = noteCardBodyMaxHeight(element.height, collapsed, reference.heightMode);
   const style = {
     ...frame,
-    ...(!collapsed && (reference.heightMode === "fixed" || !editable) ? { height: element.height } : {}),
+    ...(!collapsed && (reference.heightMode === "fixed" || (!editable && isPdfSourceCard)) ? { height: element.height } : {}),
+    ...(editable ? {} : detail === "summary" || collapsed ? { contain: "layout style paint" } : { contain: "layout style" }),
   } as CSSProperties;
   const frameClass = "absolute border bg-surface text-ink transition-[height,min-height] duration-200 ease-out motion-reduce:transition-none "
     + (reference.shape === "square" ? "rounded-none " : "rounded-lg ")
     + (collapsed ? "overflow-hidden " : "overflow-visible ")
     + (dropTarget ? "border-dashed border-accent bg-tint/40" : selected || editable ? "border-accent/70" : "border-line")
     + (editable ? " pointer-events-auto" : " pointer-events-none");
+
+  const handleRetry = useCallback(() => onRetry(reference.noteId), [onRetry, reference.noteId]);
+  const handleRemoveMissing = useMemo(
+    () => (onRemoveMissing ? () => onRemoveMissing(element.id) : undefined),
+    [element.id, onRemoveMissing],
+  );
+  const handleEscape = useCallback(() => onEditingChange(null), [onEditingChange]);
+  const renderEditor = useCallback((note: Note) => {
+    const pdfMedia = note.kind === "source"
+      ? extractPrimaryMediaFromDoc(ensureNoteDocument(note.document))
+      : null;
+    if (pdfMedia?.mediaType === "pdf") {
+      return (
+        <CanvasInlinePdfReader
+          note={note}
+          src={pdfMedia.src}
+          height={Math.max(360, element.height)}
+          initialPage={pdfPage ?? (pdfMedia.page ?? 1)}
+          onPageChange={setPdfPage}
+          onError={onError}
+          onEscape={handleEscape}
+        />
+      );
+    }
+    const noteDoc = ensureNoteDocument(note.document);
+    const editHighlightView = note.kind === "highlight" ? extractHighlightCardView(noteDoc) : null;
+    return (
+      <div
+        data-note-scroll=""
+        data-highlight-card-body={editHighlightView ? "" : undefined}
+        className={
+          bodyMaxHeight
+            ? "no-scrollbar overflow-y-auto overscroll-contain px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
+            : "overflow-visible px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
+        }
+        style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
+        onWheel={(event) => event.stopPropagation()}
+      >
+        <BlockNoteEditor
+          noteId={note.id}
+          workspaceId={workspaceId}
+          compactGutter
+          document={editHighlightView ? editHighlightView.bodyDocument : noteDoc}
+          minHeight={NOTE_CARD_MIN_HEIGHT - 22}
+          activationPoint={activationPoint}
+          onDocumentChange={(document) => {
+            if (editHighlightView?.sourceBlock && editHighlightView.sourceBlockIndex >= 0) {
+              const content = [...document.content];
+              const insertAt = Math.min(editHighlightView.sourceBlockIndex, content.length);
+              content.splice(insertAt, 0, editHighlightView.sourceBlock);
+              onDocumentChange(note.id, { ...document, content });
+              return;
+            }
+            onDocumentChange(note.id, document);
+          }}
+          readDocument={(id) => {
+            const live = readDocument(id);
+            return live && editHighlightView ? extractHighlightCardView(ensureNoteDocument(live)).bodyDocument : live;
+          }}
+          // +28 = wrapper pt-2.5 (10px) + pb-3 (12px) + 6px breathing room, matching NoteReadView's exact auto-fit height.
+          onResize={(height) => onAutoResize(element.id, Math.max(NOTE_CARD_MIN_HEIGHT, Math.ceil(height + 28)))}
+          onError={onError}
+          onEscape={handleEscape}
+        />
+      </div>
+    );
+  }, [
+    activationPoint,
+    bodyMaxHeight,
+    element.height,
+    element.id,
+    handleEscape,
+    onAutoResize,
+    onDocumentChange,
+    onError,
+    pdfPage,
+    readDocument,
+    workspaceId,
+  ]);
 
   return (
     <article
@@ -922,9 +1107,21 @@ export function CanvasNoteCard({
       onWheel={editable ? (event) => event.stopPropagation() : undefined}
       onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) onEditingChange(null); }}
     >
-      {dropTarget && (
+      {dropTarget && dropIndicatorTop !== null && (
+        <div
+          aria-hidden="true"
+          data-note-drop-indicator=""
+          className="notespace-drop-indicator"
+          style={{
+            top: dropIndicatorTop,
+            left: 14,
+            right: 14,
+          }}
+        />
+      )}
+      {dropTarget && dropIndicatorTop === null && (
         <div className="pointer-events-none absolute top-1.5 right-1.5 z-10 rounded-full border border-accent/40 bg-surface px-2 py-0.5 text-2xs font-medium text-accent">
-          Drop to add line
+          Drop to add
         </div>
       )}
       {saveState === "conflict" && (
@@ -948,7 +1145,7 @@ export function CanvasNoteCard({
         folded={collapsed}
         fullFoldedTitle={fullFoldedTitle && folded}
         detail={detail}
-        zoom={viewport.zoom}
+        zoom={effectiveZoom}
         cardHeight={element.height}
         bodyMaxHeight={bodyMaxHeight}
         highlightBlockId={highlightBlockId}
@@ -957,70 +1154,11 @@ export function CanvasNoteCard({
         onDocumentChange={onDocumentChange}
         onAutoResize={onAutoResize}
         onNotifySuccess={onNotifySuccess}
-        onRetry={() => onRetry(reference.noteId)}
-        onRemoveMissing={onRemoveMissing ? () => onRemoveMissing(element.id) : undefined}
-        onRestore={onRestore ? () => onRestore(reference.noteId) : undefined}
-        renderEditor={(note) => {
-          const pdfMedia = note.kind === "source"
-            ? extractPrimaryMediaFromDoc(ensureNoteDocument(note.document))
-            : null;
-          if (pdfMedia?.mediaType === "pdf") {
-            return (
-              <CanvasInlinePdfReader
-                note={note}
-                src={pdfMedia.src}
-                height={Math.max(360, element.height)}
-                initialPage={pdfPage ?? (pdfMedia.page ?? 1)}
-                onPageChange={setPdfPage}
-                onError={onError}
-                onEscape={() => onEditingChange(null)}
-              />
-            );
-          }
-          const noteDoc = ensureNoteDocument(note.document);
-          const editHighlightView = note.kind === "highlight" ? extractHighlightCardView(noteDoc) : null;
-          return (
-            <div
-              data-highlight-card-body={editHighlightView ? "" : undefined}
-              className={
-                bodyMaxHeight
-                  ? "no-scrollbar overflow-y-auto overscroll-contain px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
-                  : "overflow-visible px-3.5 pt-2.5 pb-3 [&_[data-notespace-block-editor]]:overscroll-contain"
-              }
-              style={bodyMaxHeight ? { maxHeight: bodyMaxHeight } : undefined}
-              onWheel={(event) => event.stopPropagation()}
-            >
-              <MarkdownNoteEditor
-                noteId={note.id}
-                workspaceId={workspaceId}
-                compactGutter
-                document={editHighlightView ? editHighlightView.bodyDocument : noteDoc}
-                minHeight={NOTE_CARD_MIN_HEIGHT}
-                activationPoint={activationPoint}
-                onDocumentChange={(document) => {
-                  if (editHighlightView?.sourceBlock && editHighlightView.sourceBlockIndex >= 0) {
-                    const content = [...document.content];
-                    const insertAt = Math.min(editHighlightView.sourceBlockIndex, content.length);
-                    content.splice(insertAt, 0, editHighlightView.sourceBlock);
-                    onDocumentChange(note.id, { ...document, content });
-                    return;
-                  }
-                  onDocumentChange(note.id, document);
-                }}
-                readDocument={(id) => {
-                  const live = readDocument(id);
-                  return live && editHighlightView ? extractHighlightCardView(ensureNoteDocument(live)).bodyDocument : live;
-                }}
-                // +22 = the wrapper's pt-2.5 (10px) + pb-3 (12px), matching NoteReadView's exact padding.
-                onResize={(height) => onAutoResize(element.id, height + 22)}
-                onError={onError}
-                onEscape={() => onEditingChange(null)}
-              />
-            </div>
-          );
-        }}
+        onRetry={handleRetry}
+        onRemoveMissing={handleRemoveMissing}
+        renderEditor={renderEditor}
       />
       <NoteSaveIndicator state={saveState} />
     </article>
   );
-}
+});

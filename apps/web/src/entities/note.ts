@@ -36,12 +36,59 @@ export type NoteCalloutTone = "note" | "info" | "tip" | "warning" | "danger";
 export type NoteMermaidViewMode = "preview" | "split" | "code";
 export type NoteMediaBlockType = "audio" | "video" | "pdf" | "file" | "embed";
 
+export const NOTE_FONT_FAMILIES = ["sans", "serif", "mono", "display"] as const;
+export type NoteFontFamily = (typeof NOTE_FONT_FAMILIES)[number];
+
+export const NOTE_FONT_SIZES = ["12px", "14px", "16px", "18px", "20px", "24px", "28px", "32px"] as const;
+export type NoteFontSize = `${number}px`;
+
+export const NOTE_LINE_HEIGHTS = ["1.25", "1.5", "1.75", "2"] as const;
+export type NoteLineHeight = (typeof NOTE_LINE_HEIGHTS)[number];
+
+export const NOTE_MAX_INDENT = 6;
+
+const FONT_SIZE_RE = /^(\d{2})px$/;
+const FONT_FAMILY_SET: ReadonlySet<string> = new Set(NOTE_FONT_FAMILIES);
+const LINE_HEIGHT_SET: ReadonlySet<string> = new Set(NOTE_LINE_HEIGHTS);
+
+export function normalizeNoteFontSize(value: unknown): NoteFontSize | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  const match = FONT_SIZE_RE.exec(trimmed);
+  if (!match) return null;
+  const px = Number.parseInt(match[1], 10);
+  if (!Number.isInteger(px) || px < 10 || px > 72) return null;
+  return `${px}px` as NoteFontSize;
+}
+
+export function normalizeNoteFontFamily(value: unknown): NoteFontFamily | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  return FONT_FAMILY_SET.has(trimmed) ? (trimmed as NoteFontFamily) : null;
+}
+
+export function normalizeNoteLineHeight(value: unknown): NoteLineHeight | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return LINE_HEIGHT_SET.has(trimmed) ? (trimmed as NoteLineHeight) : null;
+}
+
+export function normalizeNoteIndent(value: unknown): number | null {
+  const num = typeof value === "number" ? value : typeof value === "string" ? Number.parseInt(value, 10) : Number.NaN;
+  if (!Number.isInteger(num) || num < 0 || num > NOTE_MAX_INDENT) return null;
+  return num;
+}
+
 // Marks
 export type NoteBoldMark = { type: "bold" };
 export type NoteItalicMark = { type: "italic" };
 export type NoteUnderlineMark = { type: "underline" };
 export type NoteStrikeMark = { type: "strike" };
 export type NoteCodeMark = { type: "code" };
+export type NoteSuperscriptMark = { type: "superscript" };
+export type NoteSubscriptMark = { type: "subscript" };
+export type NoteFontSizeMark = { type: "fontSize"; attrs: { size: NoteFontSize } };
+export type NoteFontFamilyMark = { type: "fontFamily"; attrs: { family: NoteFontFamily } };
 export type NoteTextColorMark = { type: "textColor"; attrs: { color: NoteTextColorValue } };
 export type NoteHighlightMark = { type: "highlight"; attrs: { tone: NoteHighlightValue } };
 export type NoteLinkMark = { type: "link"; attrs: { href: string; target?: string } };
@@ -52,6 +99,10 @@ export type NoteMark =
   | NoteUnderlineMark
   | NoteStrikeMark
   | NoteCodeMark
+  | NoteSuperscriptMark
+  | NoteSubscriptMark
+  | NoteFontSizeMark
+  | NoteFontFamilyMark
   | NoteTextColorMark
   | NoteHighlightMark
   | NoteLinkMark;
@@ -98,6 +149,8 @@ export type NoteParagraphNode = {
     bgColor?: NoteHighlightValue | null;
     textColor?: NoteTextColorValue | null;
     textAlign?: NoteTextAlign;
+    lineHeight?: NoteLineHeight | null;
+    indent?: number | null;
   };
   content?: NoteInlineNode[];
 };
@@ -109,6 +162,9 @@ export type NoteHeadingNode = {
     level: 1 | 2 | 3 | 4 | 5 | 6;
     bgColor?: NoteHighlightValue | null;
     textColor?: NoteTextColorValue | null;
+    textAlign?: NoteTextAlign;
+    lineHeight?: NoteLineHeight | null;
+    indent?: number | null;
   };
   content?: NoteInlineNode[];
 };

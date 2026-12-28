@@ -60,7 +60,7 @@ function buildWorkspaceListPath(params: WorkspaceListParams = {}) {
 interface WorkspaceHttpClient {
   getWorkspace(id: string): Promise<Workspace>;
   getWorkspaceCanvas(workspaceId: string): Promise<CanvasState>;
-  updateWorkspaceCanvas(workspaceId: string, canvas: Snapshot, version: number): Promise<CanvasState>;
+  updateWorkspaceCanvas(workspaceId: string, canvas: Snapshot, version: number, options?: { minimalAck?: boolean }): Promise<CanvasState>;
   getMapCanvas(): Promise<CanvasState>;
   updateMapCanvas(canvas: Snapshot, version: number): Promise<CanvasState>;
   listWorkspaces(params?: WorkspaceListParams): Promise<WorkspacePage>;
@@ -97,11 +97,26 @@ export function createWorkspaceHttpClient(
     getWorkspaceCanvas: (workspaceId) =>
       request<CanvasState>(`/api/workspaces/${encodeURIComponent(workspaceId)}/canvas`, undefined, transport),
 
-    updateWorkspaceCanvas: (workspaceId, canvas, version) =>
-      request<CanvasState>(`/api/workspaces/${encodeURIComponent(workspaceId)}/canvas`, {
-        method: "PATCH",
-        ...json({ canvas, version }),
-      }, transport),
+    updateWorkspaceCanvas: async (workspaceId, canvas, version, options) => {
+      const payload = json({ canvas, version });
+      const headers = options?.minimalAck
+        ? { ...payload.headers, "X-Notespace-Ack": "minimal" }
+        : payload.headers;
+      const result = await request<Partial<CanvasState> & { version: number; updatedAt: string }>(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/canvas`,
+        {
+          method: "PATCH",
+          ...payload,
+          headers,
+        },
+        transport,
+      );
+      return {
+        canvas: result.canvas ?? canvas,
+        version: result.version,
+        updatedAt: result.updatedAt,
+      };
+    },
 
     getMapCanvas: () =>
       request<CanvasState>("/api/map/canvas", undefined, transport),

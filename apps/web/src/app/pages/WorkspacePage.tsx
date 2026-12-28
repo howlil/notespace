@@ -5,9 +5,9 @@ import type { Workspace } from "../../entities/workspace";
 import { useStore } from "../../shared/lib/use-store";
 import { AnchoredPopover } from "../../shared/ui";
 import { collapseAncestors } from "../../modules/library";
-import { appShellStore, toggleCanvasFullMode } from "../shell/app-shell-store";
+import { appShellStore, toggleCanvasFullMode } from "../shell/stores/app-shell-store";
 import { openWorkspaceFromCanvas } from "../shell/PersistentAppShell";
-import { closeRightDock, openNoteInSideCards, openRightDockMode, rightDockStore, selectDockNote } from "../shell/right-dock-store";
+import { closeRightDock, openNoteInSideCards, openRightDockMode, rightDockStore, selectDockNote } from "../shell/stores/right-dock-store";
 import { TabHistoryControls } from "../shell/TabHistoryControls";
 import {
   consumePendingPlaceNotes,
@@ -18,7 +18,7 @@ import {
   registerActiveWorkspaceSession,
   setActiveCanvasOutlineItems,
   updateActiveWorkspaceVersion,
-} from "../shell/active-workspace-store";
+} from "../shell/stores/active-workspace-store";
 import type { SideCardOpenOptions } from "../../modules/note-editor";
 import type { WorkspaceShortcutTileDetail } from "../../modules/canvas";
 

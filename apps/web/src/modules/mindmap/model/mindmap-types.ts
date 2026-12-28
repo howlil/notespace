@@ -102,6 +102,7 @@ export type NativeMindmapNode = {
   side?: MindmapNodeSide;
   collapsed?: boolean;
   branchColor?: string;
+  note?: string;
   noteId?: string;
   highlightColor?: NoteHighlightTone;
 };
@@ -221,6 +222,8 @@ function normalizeNode(raw: unknown, fallbackOrder: number): NativeMindmapNode |
     record.side === "left" || record.side === "right" ? (record.side as MindmapNodeSide) : undefined;
   const collapsed = record.collapsed === true ? true : undefined;
   const branchColor = normalizeBranchColor(record.branchColor);
+  const rawNote = typeof record.note === "string" ? record.note : undefined;
+  const note = rawNote && rawNote.trim().length > 0 ? rawNote : undefined;
   const noteId =
     typeof record.noteId === "string" && record.noteId.trim().length > 0
       ? record.noteId.trim()
@@ -237,6 +240,7 @@ function normalizeNode(raw: unknown, fallbackOrder: number): NativeMindmapNode |
     ...(side ? { side } : {}),
     ...(collapsed ? { collapsed } : {}),
     ...(branchColor ? { branchColor } : {}),
+    ...(note ? { note } : {}),
     ...(noteId ? { noteId } : {}),
     ...(highlightColor ? { highlightColor } : {}),
   };

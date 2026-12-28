@@ -743,13 +743,13 @@ func TestExtractCanvasSearchContentHandlesNativeMindmapEnvelopes(t *testing.T) {
 					"nodes": [
 						{"id": "n-1", "parentId": null, "text": "  WrappedRootTopic  ", "order": 0},
 						{"id": "n-2", "parentId": "n-1", "text": "   ", "order": 1},
-						{"id": "n-3", "parentId": "n-1", "text": "WrappedLeafIdea", "order": 2}
+						{"id": "n-3", "parentId": "n-1", "text": "WrappedLeafIdea", "note": "HiddenNodeDetail", "order": 2}
 					]
 				}
 			]
 		}
 	}`
-	if got, want := extractCanvasSearchContent(wrapped), "WrappedRootTopic\nWrappedLeafIdea"; got != want {
+	if got, want := extractCanvasSearchContent(wrapped), "WrappedRootTopic\nWrappedLeafIdea\nHiddenNodeDetail"; got != want {
 		t.Fatalf("wrapped extractCanvasSearchContent() = %q, want %q", got, want)
 	}
 

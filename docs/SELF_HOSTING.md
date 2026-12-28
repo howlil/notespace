@@ -83,7 +83,7 @@ application backup/restore flow for an intentional data transfer.
 - Keep the SQLite volume name and database location stable across upgrades.
 - For remote access, configure a strong `NOTESPACE_PASSWORD`, HTTPS at the reverse proxy, and restrict network exposure to intended users. Do not publish secrets or expose an unauthenticated instance to the internet.
 - Confirm `/api/health` responds before routing traffic. It is intentionally unauthenticated and is not a complete durability check.
-- Export a library backup before updates. The in-app archive round trip is capped at 64 MiB; for larger libraries use a SQLite-safe backup procedure. Stop the application before copying the whole volume, or use a consistent SQLite snapshot method. Copying only the main database file while writes continue is not a safe backup.
+- Export a library backup before updates. The in-app streaming ZIP archive round trip is capped at 2 GiB; for larger libraries use a SQLite-safe backup procedure. Stop the application before copying the whole volume, or use a consistent SQLite snapshot method. Copying only the main database file while writes continue is not a safe backup.
 - Restore is destructive to the current library by design. Test recovery on a separate installation before replacing production data.
 - If troubleshooting startup, inspect `docker compose logs -f`; avoid volume deletion as a repair step.
 

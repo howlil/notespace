@@ -45,7 +45,7 @@ export function WorkspaceEntityIcon({ className, size = 14 }: IconProps) {
 }
 
 /**
- * Consistent note-card glyph representing an atomic Markdown Card / Note entity
+ * Consistent note-card glyph representing an atomic Card / Note entity
  * across tabs, recent items, backlinks, and Card Library views.
  */
 export function CardEntityIcon({ className, size = 14 }: IconProps) {

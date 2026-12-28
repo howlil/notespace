@@ -24,8 +24,8 @@ import {
   type DiagramSelection,
   type StructuredDiagram,
 } from "./model/diagram";
-import { forgetDiagramHistory } from "../../core/canvas-state";
-import { spawnConnectedStructuredNode, type DirectionalSpawnDirection } from "../flowchart/CanvasDirectionalSpawn";
+import { forgetDiagramHistory } from "../../core/model/canvas-state";
+import { spawnConnectedStructuredNode, type DirectionalSpawnDirection } from "../flowchart/model/CanvasDirectionalSpawn";
 import { replaceStructuredDiagramElements } from "./diagram-excalidraw";
 import { ensureEraserDiagramIconFiles } from "./eraser-icon-files";
 

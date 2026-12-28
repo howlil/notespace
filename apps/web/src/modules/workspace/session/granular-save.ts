@@ -19,7 +19,8 @@ export function saveWorkspaceCanvas(
 ) {
   const deps: GranularSaveDependencies = {
     getCanvas: getWorkspaceCanvas,
-    updateCanvas: updateWorkspaceCanvas,
+    updateCanvas: (id, snapshot, expectedVersion) =>
+      updateWorkspaceCanvas(id, snapshot, expectedVersion, { minimalAck: true }),
     publishConflict: onConflict ?? (() => {}),
   };
   return saveWorkspaceCanvasWith(

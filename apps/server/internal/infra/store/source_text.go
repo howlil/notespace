@@ -13,7 +13,19 @@ import (
 
 const currentAssetSHASQL = `(SELECT a.blob_sha256 FROM workspace_assets a WHERE a.id=st.asset_id ORDER BY a.staged ASC, a.created_at ASC LIMIT 1)`
 
-func encodeSourceTextPages(pages []domain.SourceTextPage) (string, error) {
+type sourceTextPagesEnvelope struct {
+	Pages   []domain.SourceTextPage        `json:"pages,omitempty"`
+	Outline []domain.SourceTextOutlineItem `json:"outline,omitempty"`
+}
+
+func encodeSourceTextPages(pages []domain.SourceTextPage, outline []domain.SourceTextOutlineItem) (string, error) {
+	if len(outline) > 0 {
+		raw, err := json.Marshal(sourceTextPagesEnvelope{Pages: pages, Outline: outline})
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	}
 	if pages == nil {
 		return "", nil
 	}
@@ -24,16 +36,23 @@ func encodeSourceTextPages(pages []domain.SourceTextPage) (string, error) {
 	return string(raw), nil
 }
 
-func decodeSourceTextPages(raw string) []domain.SourceTextPage {
+func decodeSourceTextPages(raw string) ([]domain.SourceTextPage, []domain.SourceTextOutlineItem) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil
+		return nil, nil
+	}
+	if strings.HasPrefix(raw, "{") {
+		var env sourceTextPagesEnvelope
+		if err := json.Unmarshal([]byte(raw), &env); err == nil {
+			return env.Pages, env.Outline
+		}
+		return nil, nil
 	}
 	var pages []domain.SourceTextPage
 	if err := json.Unmarshal([]byte(raw), &pages); err != nil {
-		return nil
+		return nil, nil
 	}
-	return pages
+	return pages, nil
 }
 
 // GetNoteSourceText reports whether extracted text exists for the note and whether it still
@@ -62,7 +81,21 @@ func (s *Store) GetNoteSourceText(ctx context.Context, noteID string) (domain.So
 		}
 		out.Indexed = true
 		out.Current = currentSHA.Valid && currentSHA.String == out.SourceSHA256 && out.SourceSHA256 != ""
-		out.HasPages = strings.TrimSpace(pagesJSON) != ""
+		pages, outline := decodeSourceTextPages(pagesJSON)
+		out.HasPages = len(pages) > 0 || (strings.TrimSpace(pagesJSON) != "" && !strings.HasPrefix(strings.TrimSpace(pagesJSON), "{"))
+		out.HasOutline = len(outline) > 0
+		if out.Indexed && out.Current {
+			if emb := s.currentEmbedder(); emb != nil {
+				_ = tx.QueryRowContext(ctx, `
+					SELECT COUNT(c.id), COUNT(e.chunk_id)
+					FROM knowledge_chunks c
+					LEFT JOIN chunk_embeddings e
+						ON e.chunk_id = c.id AND e.model = ? AND e.content_hash = c.content_hash
+					WHERE c.note_id = ? AND c.source_kind = ?`,
+					emb.ModelID(), noteID, domain.ChunkKindSourcePDF,
+				).Scan(&out.EmbeddingTotalChunks, &out.EmbeddingReadyChunks)
+			}
+		}
 		return nil
 	})
 	return out, err
@@ -77,7 +110,7 @@ func (s *Store) PutNoteSourceText(ctx context.Context, noteID string, req domain
 	if !domain.ValidID(noteID, domain.MaxNoteIDLength) || !domain.ValidSourceTextRequest(req) {
 		return domain.SourceText{}, domain.ErrNoteInvalid
 	}
-	pagesJSON, err := encodeSourceTextPages(req.Pages)
+	pagesJSON, err := encodeSourceTextPages(req.Pages, req.Outline)
 	if err != nil {
 		return domain.SourceText{}, err
 	}
@@ -126,10 +159,13 @@ func (s *Store) PutNoteSourceText(ctx context.Context, noteID string, req domain
 		}
 		out = domain.SourceText{
 			NoteID: noteID, AssetID: req.AssetID, SourceSHA256: sha, PageCount: req.PageCount,
-			Indexed: true, Current: true, HasPages: pagesJSON != "", UpdatedAt: now,
+			Indexed: true, Current: true, HasPages: len(req.Pages) > 0, HasOutline: len(req.Outline) > 0, UpdatedAt: now,
 		}
 		return nil
 	})
+	if err == nil {
+		s.enqueueKnowledgeIngest(noteID)
+	}
 	return out, err
 }
 
@@ -147,7 +183,7 @@ func snapshotNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.No
 		if err := rows.Scan(&item.NoteID, &item.AssetID, &item.SourceSHA256, &item.PageCount, &item.Text, &pagesJSON, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
-		item.Pages = decodeSourceTextPages(pagesJSON)
+		item.Pages, item.Outline = decodeSourceTextPages(pagesJSON)
 		items = append(items, item)
 	}
 	return items, rows.Err()
@@ -155,7 +191,7 @@ func snapshotNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX) ([]domain.No
 
 func restoreNoteSourceTextsTx(ctx context.Context, tx sqlite.DBTX, items []domain.NoteSourceText) error {
 	for _, item := range items {
-		pagesJSON, err := encodeSourceTextPages(item.Pages)
+		pagesJSON, err := encodeSourceTextPages(item.Pages, item.Outline)
 		if err != nil {
 			return err
 		}

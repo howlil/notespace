@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { useStore } from "../../../shared/lib/use-store";
-import { desktopCloseStore, setDesktopCloseStatus } from "../desktop-store";
+import { desktopCloseStore, setDesktopCloseStatus } from "../lifecycle/desktop-store";
 import type { DesktopPlatform } from "./desktop-platform";
 
 type WindowAction = "minimize" | "maximize" | "close";

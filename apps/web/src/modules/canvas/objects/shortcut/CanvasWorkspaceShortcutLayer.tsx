@@ -14,6 +14,7 @@ import {
 
 type ShortcutViewport = { scrollX: number; scrollY: number; zoom: number };
 const DEFAULT_SHORTCUT_VIEWPORT: ShortcutViewport = { scrollX: 0, scrollY: 0, zoom: 1 };
+const SHORTCUT_CULL_THRESHOLD = 100;
 
 export type WorkspaceShortcutTileDetail = {
   workspace: {
@@ -135,7 +136,9 @@ export const CanvasWorkspaceShortcutLayer = memo(function CanvasWorkspaceShortcu
   }), [elements]);
 
   const visibleShortcuts = useMemo(() => {
-    if (layerSize.width <= 0 || layerSize.height <= 0) return shortcuts;
+    if (shortcuts.length <= SHORTCUT_CULL_THRESHOLD || layerSize.width <= 0 || layerSize.height <= 0) {
+      return shortcuts;
+    }
     return shortcuts.filter(({ element, reference }) => {
       if (selectedElementId === element.id || workspaceTileDetails?.get(reference.targetWorkspaceId)?.editing) {
         return true;

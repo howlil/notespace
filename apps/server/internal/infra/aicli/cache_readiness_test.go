@@ -190,9 +190,13 @@ func TestProbeAndGenerate_ClassifyAuthRequired_AndRejectInvalidEffort(t *testing
 
 func TestMergePathEntriesAndCodexLocalConfig(t *testing.T) {
 	sep := string(os.PathListSeparator)
+	base := t.TempDir()
+	toolsDir := filepath.Join(base, "Tools")
+	binDir := filepath.Join(base, "Bin")
+	extraDir := filepath.Join(base, "Extra")
 	merged := mergePathEntries(
-		filepath.Join("C:", "Tools")+sep+filepath.Join("C:", "Bin")+string(filepath.Separator),
-		filepath.Join("C:", "Bin")+sep+filepath.Join("C:", "Extra"),
+		toolsDir+sep+binDir+string(filepath.Separator),
+		binDir+sep+extraDir,
 	)
 	if len(merged) != 3 {
 		t.Fatalf("expected 3 deduplicated entries, got %v", merged)
